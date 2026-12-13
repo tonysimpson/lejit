@@ -4988,6 +4988,45 @@ word_real(PsycoObject *po, vinfo_t *v)
     return true;
 }
 
+static vinfo_t *
+block_value(PsycoObject *po, vinfo_t *block, vinfo_t *lender, bool taken);
+
+/* Shared virtual instance v, after the call, the block a frame of the
+   call made through its word at stack depth 'word', with the word's
+   count: compact, its layout and class read from the block's head, so
+   that a slot access after the call promotes the layout, and an instance
+   dropped after the call costs no more than its block's count; real
+   where C code made the block real. False on an error. */
+static bool
+word_compact(PsycoObject *po, vinfo_t *v, int word)
+{
+    vinfo_t *taken = block_value(
+        po, vinfo_new(RunTime_NewStack(word, false, false)), NULL, true);
+    PyTypeObject *tp = instance_type(v);
+    int i;
+    if (taken == NULL)
+        return false;
+    vinfo_array_shrink(po, v, 0);
+    if (!is_virtualtime(taken->source)) {
+        /* its class a hint, as word_real's */
+        vinfo_move(po, v, taken);
+        Py_INCREF(tp);
+        if (v->type_hint != NULL)
+            sk_decref(v->type_hint);
+        v->type_hint = sk_new((long)tp, SkFlagPyObj);
+        return true;
+    }
+    /* v, in place, for every holder of it */
+    vinfo_array_grow(v, taken->array->count);
+    for (i = 0; i < taken->array->count; i++) {
+        v->array->items[i] = taken->array->items[i];
+        taken->array->items[i] = NULL;
+    }
+    v->source = taken->source;
+    vinfo_decref(taken, po);
+    return true;
+}
+
 /* Shared virtual instance v (iINST_WORD) made compact as 'block', owned:
    its word takes the block where it is still empty, which it nearly
    always is, as no other frame of the call has needed the object; 1 then,
@@ -5758,18 +5797,13 @@ PsycoInstance_Take(PsycoObject *po, vinfo_t *v, int word, long saved,
     }
     vinfo_decref(w, po);
     if (runtime_condition_f(po, cc)) {
-        /* a frame of the call made it compact; where this frame pushed
-           the word, the word's count goes after */
-        if (word < 0)
-            holder_drop(po, v, saved);
-        if (!word_real(po, v))
-            return false;
-        if (word >= 0) {
-            w = vinfo_new(RunTime_NewStack(word, true, false));
-            block_word(w);
-            vinfo_decref(w, po);
-        }
-        return true;
+        /* a frame of the call made it compact. Where this frame pushed
+           the word, v takes the block with the word's count; else the
+           frame that pushed it holds the count, and v is made real */
+        if (word >= 0)
+            return word_compact(po, v, word);
+        holder_drop(po, v, saved);
+        return word_real(po, v);
     }
     /* the fields the call wrote, as they were when it returned */
     for (s = 0; written != NULL && s < written->array->count; s++) {

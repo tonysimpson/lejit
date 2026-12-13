@@ -606,7 +606,8 @@ PsycoInstance_MakeCompactBut(PsycoObject *po, vinfo_array_t *a,
    stack depth 'word', with the count it owns, for the call's record (a
    hand-off lets go of it). PsycoInstance_Take, after the call, for v
    shared by it: v becomes the block the word holds, if a frame of the
-   call made one, else stays virtual with the fields the call wrote
+   call made one (compact where this frame pushed the word, else real
+   from it), else stays virtual with the fields the call wrote
    ('written': NULL, or one new value or NULL per slot), the frame's
    alone again where it pushed the word at stack depth 'word' (else
    'word' is -1, and v stays shared with the frame that did, written in
