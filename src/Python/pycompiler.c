@@ -1235,6 +1235,49 @@ PsycoException_MakeHandled(PsycoObject *po)
     return handled_walk(po, &po->vlocals, 0, NULL);
 }
 
+/* whether releasing 'v' may free an object whose finaliser runs Python:
+   its last holder, a run-time reference of a type whose dealloc may run
+   Python, or a virtual one holding such */
+static bool
+frees_finaliser(vinfo_t *v, int depth)
+{
+    int i;
+    if (v == NULL || v->refcount != 1 || depth > 4)
+        return false;
+    if (is_runtime(v->source))
+        return has_rtref(v->source) &&
+               psyco_dealloc_may_run_python(Psyco_KnownType(v));
+    for (i = 0; i < v->array->count; i++)
+        if (frees_finaliser(v->array->items[i], depth + 1))
+            return true;
+    return false;
+}
+
+/* whether the instruction 'in' may free an object with a finaliser, which
+   may read the thread's handled exception: an item the handler pushed,
+   or a local it stores over or deletes */
+static bool
+drops_finaliser(PsycoObject *po, le_instr_t in)
+{
+    vinfo_t **stack = po->vlocals.items + po->pr.stack_base;
+    int i;
+    for (i = po->pr.stack_level - 1; i >= 0 && !handled_is(stack[i]); i--)
+        if (frees_finaliser(stack[i], 0))
+            return true;
+    switch (in.op) {
+        case STORE_FAST:
+        case DELETE_FAST:
+            return frees_finaliser(LOC_LOCALS_PLUS[in.arg], 0);
+        case STORE_FAST_LOAD_FAST:
+            return frees_finaliser(LOC_LOCALS_PLUS[in.arg >> 4], 0);
+        case STORE_FAST_STORE_FAST:
+            return frees_finaliser(LOC_LOCALS_PLUS[in.arg >> 4], 0) ||
+                   frees_finaliser(LOC_LOCALS_PLUS[in.arg & 15], 0);
+        default:
+            return false;
+    }
+}
+
 /* the exception of the innermost marker, or NULL for none (borrowed) */
 static vinfo_t *
 handled_innermost(PsycoObject *po)
@@ -12272,8 +12315,11 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 if (!resume_if_tracing(po, next_instr, &unwound))
                     break;
             }
-            /* no handled exception stays virtual into a merge point */
-            if (po->pr.handled && mp->bytecode_position == next_instr &&
+            /* no handled exception stays virtual into a merge point, nor
+               into a free that may run a finaliser */
+            if (po->pr.handled &&
+                (mp->bytecode_position == next_instr ||
+                 drops_finaliser(po, le_instr(bytecode, next_instr))) &&
                 !PsycoException_MakeHandled(po))
                 break;
             /* no pieces list lives on where code could change its sources,

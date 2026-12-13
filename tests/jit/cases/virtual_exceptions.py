@@ -657,6 +657,33 @@ def attr_miss_chained(n):
     return out
 
 
+# a finaliser run by a free in a handler sees the handled exception
+
+class Fin:
+    def __init__(self, out):
+        self.out = out
+
+    def __del__(self):
+        self.out.append(exc_info()[0])
+
+
+def finaliser_in_handler(n):
+    out = []
+    for i in range(n):
+        x = Fin(out)
+        try:
+            raise KeyError(i)
+        except KeyError:
+            x = None
+        y = [Fin(out)]
+        try:
+            raise ValueError(i)
+        except ValueError:
+            del y
+        out.append('after')
+    return out
+
+
 CASES = [
     ('caught_unseen', [(5,)], {}),
     ('caught_as', [(3,)], {}),
@@ -700,4 +727,5 @@ CASES = [
     ('attr_miss_unseen', [(20,)], {}),
     ('attr_miss_escapes', [(3,)], {}),
     ('attr_miss_chained', [(3,)], {}),
+    ('finaliser_in_handler', [(3,)], {}),
 ]
