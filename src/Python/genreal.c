@@ -235,6 +235,12 @@ le_gen_real_of_words(le_gen_words_t *w)
     return r;
 }
 
+DEFINEFN bool
+le_gen_words_real(le_gen_words_t *w)
+{
+    return (((real_tail_t *)w)->real & LE_COMPACT_TAG) != 0;
+}
+
 DEFINEFN PyObject *
 le_gen_holder_of_words(le_gen_words_t *w, le_compact_t **block)
 {
@@ -927,8 +933,10 @@ le_gen_make_real(le_compact_t *c)
     LE_STAT(le_stat_gen_real++);
     w = le_gen_real_words((PyObject *)gen);
     *w = *from;
-    if (w->stack != le_gen_no_stack)
+    if (w->stack != le_gen_no_stack) {
         LE_GEN_TOP(w->stack)->owner = w;
+        le_gen_body_rekey(LE_GEN_FRAME_BASE(w->stack));
+    }
     if (state == LE_GEN_CREATED) {
         params_put(gen, func, BLOCK_PARAMS(c), n);
     }
@@ -1665,6 +1673,12 @@ gen_traverse(PyObject *g, visitproc visit, void *arg)
        parameters too */
     if (state == LE_GEN_CREATED) {
         int err = le_gen_unstarted_frame_visit(w, visit, arg);
+        if (err)
+            return err;
+    }
+    /* the frame object its body keeps */
+    {
+        int err = le_gen_kept_frame_visit(w, visit, arg);
         if (err)
             return err;
     }

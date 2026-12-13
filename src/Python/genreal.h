@@ -9,6 +9,9 @@
    NULL with an exception */
 EXTERNFN PyObject *
 le_gen_real_of_words(le_gen_words_t *w);
+/* whether the words 'w' are a real generator's, not a block's */
+EXTERNFN bool
+le_gen_words_real(le_gen_words_t *w);
 /* what keeps the words 'w': the real generator (borrowed), or NULL and
    in *block its compact block */
 EXTERNFN PyObject *
