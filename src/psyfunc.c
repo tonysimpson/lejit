@@ -1965,11 +1965,207 @@ args_gens_compact(PsycoObject *po, vinfo_array_t *a)
     return 0;
 }
 
+/***************************************************************/
+/***   Pending generators passed into calls                    ***/
+
+/* A compact generator's code, a fixed item where the code that made it
+   knows it (psyco_gen_make_compact) */
+#define iGENCOMPACT_CODE (iCOMPACT_LENDER + 2)
+
+DEFINEFN vinfo_t *
+psyco_gen_word(vinfo_t *v)
+{
+    int k = PsycoGenexpr_Check(v)     ? iGENEXPR_WORD
+            : PsycoInlineGen_Check(v) ? iINLGEN_WORD
+                                      : -1;
+    return k >= 0 && v->array->count > k ? v->array->items[k] : NULL;
+}
+
+#define GENWORD_word FMUT(DEF_ARRAY(long, 0))
+/* the second word: set once the generator has ended */
+#define GENWORD_ENDED ((long)sizeof(long))
+
+static void
+cimpl_gen_word_put(le_compact_t **word, le_compact_t *block)
+{
+    le_compact_count((uintptr_t)block | LE_COMPACT_TAG);
+    *word = block;
+}
+
+/* the generator whose identity word's address is 'vword' made compact as
+   block 'vblock': the word takes the block, counted, for the caller
+   (take_gen_word) */
+static bool
+gen_word_put(PsycoObject *po, vinfo_t *vword, vinfo_t *vblock)
+{
+    return psyco_generic_call(po, cimpl_gen_word_put,
+                              CfNoReturnValue | CfNoPython | CfNoBlock, "vv",
+                              vword, vblock) != NULL;
+}
+
+/* the generator whose identity word's address is 'vword' has ended in
+   this frame's loop */
+static bool
+gen_word_end(PsycoObject *po, vinfo_t *vword)
+{
+    vinfo_t *one = vinfo_new(CompileTime_New(1));
+    bool ok =
+        psyco_put_field_offset(po, vword, GENWORD_word, GENWORD_ENDED, one);
+    vinfo_decref(one, po);
+    return ok;
+}
+
+/* the places that hold 'vgen' among 'n' 'items', at any depth, counted in
+   '*found': false where one is one Python can see ('seen': a frame's
+   local), or another generator, which could step it */
+static bool
+gen_refs_hidden(vinfo_t *vgen, vinfo_t **items, int n, bool seen, int depth,
+                int *found)
+{
+    int i;
+    for (i = 0; i < n; i++) {
+        vinfo_t *vi = items[i];
+        if (vi == NULL)
+            continue;
+        if (vi == vgen) {
+            if (seen)
+                return false;
+            (*found)++;
+            continue;
+        }
+        if (!is_virtualtime(vi->source) || vi->array == NullArray ||
+            depth >= NESTED_WEIGHT_END)
+            continue;
+        if (!gen_refs_hidden(
+                vgen, vi->array->items, vi->array->count,
+                seen || PsycoGenexpr_Check(vi) || PsycoInlineGen_Check(vi),
+                depth + 1, found))
+            return false;
+    }
+    return true;
+}
+
+/* whether local 'i' of the frame being compiled is dead at merge point
+   'mp' (mergepoints.c:_find_dead_locals) */
+static bool
+local_dead_at(mergepoint_t *mp, int i)
+{
+    int k, n;
+    const int *dead;
+    bool either;
+    if (mp == NULL)
+        return false;
+    dead = mp_dead(mp, &n);
+    for (k = 0; k < n; k++)
+        if (psyco_dead_local(dead[k], &either) == i)
+            return true;
+    return false;
+}
+
+/* Whether nothing Python can see holds 'vgen' but what the frame being
+   compiled steps it from: frames show their locals, not their value
+   stacks, and LeJIT's standins show no frame (frames.c:le_walk_next).
+   Every place holding it at every level is one of: a value stack's item;
+   a standin's local; a local of the frame being compiled that is dead at
+   its merge point 'mp' (NULL: none is dead). With 'exact', those must be
+   all that hold it, as its count says. */
+static bool
+gen_holders_hidden(PsycoObject *po, vinfo_t *vgen, mergepoint_t *mp,
+                   bool exact)
+{
+    int level, found = 0;
+    for (level = 0; level <= po->pr.inline_depth; level++) {
+        PyCodeObject *co = psyco_level_code(po, level);
+        vinfo_t **vl = psyco_level_vlocals(po, level) + INDEX_LOC_LOCALS_PLUS;
+        int n = psyco_level_vlocals_count(po, level) - INDEX_LOC_LOCALS_PLUS;
+        int nlocals = le_code_nlocalsplus(co), i;
+        bool standin = le_standin_code(co);
+        for (i = 0; i < n; i++)
+            if (vl[i] != NULL &&
+                !gen_refs_hidden(vgen, &vl[i], 1,
+                                 i < nlocals && !standin &&
+                                     !(level == po->pr.inline_depth &&
+                                       local_dead_at(mp, i)),
+                                 0, &found))
+                return false;
+    }
+    return !exact || found == vgen->refcount;
+}
+
+/* Whether pending generator 'v' can cross a call that isn't inlined as
+   itself (share_gen): a generator, not shared already, that no frame
+   shows */
+static bool
+gen_shareable(PsycoObject *po, vinfo_t *v)
+{
+    PyCodeObject *co;
+    if (!PsycoGenexpr_Check(v) || psyco_gen_word(v) != NULL)
+        return false;
+    co = pending_code(v);
+    return pending_steppable(co) && gen_holders_hidden(po, v, NULL, false);
+}
+
+/* What pending generator 'v' crossing a call holds goes as a callee's
+   arguments do, as the callee's copy of it is the one that runs: lists and
+   iterators compact or real, so the caller sees what the generator does
+   to them */
+static bool
+gen_crossing_settle(PsycoObject *po, vinfo_t *v)
+{
+    vinfo_t *args = v->array->items[iGENEXPR_ARGS];
+    vinfo_t *viter = v->array->items[iGENEXPR_ITER];
+    if (args != NULL && !args_settle(po, args->array, tuple_or_compact_spared,
+                                     NESTED_WEIGHT_END))
+        return false;
+    if (viter != NULL && is_virtualtime(viter->source) &&
+        !tuple_or_compact_spared(viter) && !PsycoCompact_Ready(po, viter))
+        return false;
+    return true;
+}
+
 #define MAX_SHARED_TUPLES 8
 struct shared_tuple_s {
     vinfo_t *v;
     int word; /* the identity word's stack depth */
 };
+
+/* Pending generator 'v', passed into a call that isn't inlined, crosses
+   it as itself where it can ('gens': the callee's entry isn't capped;
+   gen_shareable), its identity word two words pushed as NULL, the block
+   word above the ended word, with the block word's address above them:
+   the callee compiles it into its loop, or makes it compact through the
+   word (gen_word_put, gen_word_end), and the caller takes what it did
+   from the word (take_gen_word). Anything else makes it compact, or real,
+   as before. */
+static bool
+share_gen(PsycoObject *po, vinfo_t *v, bool gens,
+          struct shared_tuple_s *shared, int *n)
+{
+    int r;
+    if (gens && *n < MAX_SHARED_TUPLES && gen_shareable(po, v)) {
+        if (!gen_crossing_settle(po, v))
+            return false;
+        BEGIN_CODE
+        PUSH_I8(0);
+        psyco_inc_stackdepth(po);
+        PUSH_I8(0);
+        psyco_inc_stackdepth(po);
+        shared[*n].word = po->stack_depth;
+        PUSH_R(REG_X64_RSP);
+        psyco_inc_stackdepth(po);
+        END_CODE
+        vinfo_array_grow(v, iGENEXPR_WORD + 1);
+        v->array->items[iGENEXPR_WORD] =
+            vinfo_new(RunTime_NewStack(po->stack_depth, false, false));
+        vinfo_incref(v);
+        shared[(*n)++].v = v;
+        return true;
+    }
+    if (!pending_spared(v))
+        return true;
+    r = psyco_gen_make_compact(po, v);
+    return r > 0 || (r == 0 && compute_vinfo(v, po));
+}
 
 /* each plain virtual tuple in 'a', at any depth, shared with a new word,
    pushed as NULL with its address above it; past MAX_SHARED_TUPLES, forced.
@@ -1978,13 +2174,20 @@ struct shared_tuple_s {
    items are shared. */
 static bool
 share_tuples(PsycoObject *po, vinfo_array_t *a, vinfo_t *own,
-             struct shared_tuple_s *shared, int *n)
+             struct shared_tuple_s *shared, int *n, bool gens)
 {
     int i;
     for (i = 0; i < a->count; i++) {
         vinfo_t *vi = a->items[i];
         if (vi == NULL || !is_virtualtime(vi->source))
             continue;
+        if (PsycoGenexpr_Check(vi)) {
+            /* a callee's parameter ('gens' at the top level); one held
+               by another value goes compact */
+            if (!share_gen(po, vi, gens, shared, n))
+                return false;
+            continue;
+        }
         if (vi != own && PsycoTuple_IsPlain(vi)) {
             if (*n == MAX_SHARED_TUPLES) {
                 if (!compute_vinfo(vi, po))
@@ -2003,7 +2206,7 @@ share_tuples(PsycoObject *po, vinfo_array_t *a, vinfo_t *own,
             vinfo_incref(vi);
             shared[(*n)++].v = vi;
         }
-        if (!share_tuples(po, vi->array, NULL, shared, n))
+        if (!share_tuples(po, vi->array, NULL, shared, n, false))
             return false;
     }
     return true;
@@ -2016,7 +2219,7 @@ static bool
 tuple_compact_or_shared_spared(vinfo_t *v)
 {
     return tuple_or_compact_spared(v) || PsycoInstance_IsShared(v) ||
-           PsycoInstance_Shareable(v);
+           PsycoInstance_Shareable(v) || pending_spared(v);
 }
 
 /* whether a callee's entry has had as many blocks as its cap allows, so
@@ -2111,12 +2314,21 @@ take_instances(PsycoObject *po, struct shared_instances_s *sh, bool emit,
     return ok;
 }
 
+static void
+take_gen_word(PsycoObject *po, vinfo_t *v, int word);
+
 /* the word at stack depth 'word' made plain again if still NULL, else its
-   object, with its reference, becomes the tuple 'v' */
+   object, with its reference, becomes the tuple 'v'; a generator's as
+   take_gen_word says */
 static void
 take_word(PsycoObject *po, vinfo_t *v, int word)
 {
-    vinfo_t *vw = vinfo_new(RunTime_NewStack(word, false, false));
+    vinfo_t *vw;
+    if (PsycoGenexpr_Check(v)) {
+        take_gen_word(po, v, word);
+        return;
+    }
+    vw = vinfo_new(RunTime_NewStack(word, false, false));
     condition_code_t cc = integer_non_null(po, vw);
     if (runtime_condition_f(po, cc)) {
         vw->source = add_rtref(vw->source);
@@ -2128,8 +2340,39 @@ take_word(PsycoObject *po, vinfo_t *v, int word)
     }
 }
 
-/* the shared tuple in 'a', at any depth, whose identity word is at stack
-   depth 'word' (its address was pushed just above it) */
+/* After a call that shared pending generator 'v' (share_gen), what its
+   callee did, from the word at stack depth 'word' and the ended word under
+   it: made it compact, so 'v' becomes that block, with the word's count;
+   ran it to its end, so 'v' has ended (PsycoInlineGen_Ended); or neither,
+   so 'v' is still pending, this frame's alone again */
+static void
+take_gen_word(PsycoObject *po, vinfo_t *v, int word)
+{
+    PyCodeObject *co = pending_code(v);
+    vinfo_t *vw = vinfo_new(RunTime_NewStack(word, false, false));
+    condition_code_t cc = integer_non_null(po, vw);
+    vinfo_setitem(po, v, iGENEXPR_WORD, NULL);
+    if (runtime_condition_f(po, cc)) {
+        le_layout_t *layout = le_gen_layout(co);
+        vinfo_t *vcode = v->array->items[iGENEXPR_CODE];
+        if (layout == NULL)
+            OUT_OF_MEMORY();
+        vinfo_incref(vcode);
+        PsycoCompact_Become(po, v, vw, layout);
+        vinfo_array_grow(v, iGENCOMPACT_CODE + 1);
+        v->array->items[iGENCOMPACT_CODE] = vcode;
+        return;
+    }
+    vinfo_decref(vw, po);
+    vw = vinfo_new(RunTime_NewStack(word - (int)GENWORD_ENDED, false, false));
+    cc = integer_non_null(po, vw);
+    vinfo_decref(vw, po);
+    if (runtime_condition_f(po, cc))
+        PsycoInlineGen_Ended(po, v);
+}
+
+/* the shared tuple or generator in 'a', at any depth, whose identity word
+   is at stack depth 'word' (its address was pushed just above it) */
 static vinfo_t *
 find_shared(vinfo_array_t *a, int word)
 {
@@ -2138,6 +2381,13 @@ find_shared(vinfo_array_t *a, int word)
         vinfo_t *vi = a->items[i], *found;
         if (vi == NULL || !is_virtualtime(vi->source))
             continue;
+        if (PsycoGenexpr_Check(vi)) {
+            vinfo_t *vaddr = psyco_gen_word(vi);
+            if (vaddr != NULL &&
+                getstack(vaddr->source) == word + (int)sizeof(long))
+                return vi;
+            continue;
+        }
         if (PsycoTuple_IsShared(vi)) {
             vinfo_t *vaddr = vi->array->items[vi->array->count - 1];
             if (getstack(vaddr->source) == word + (int)sizeof(long))
@@ -2160,7 +2410,10 @@ take_shared_tuples(PsycoObject *po, struct shared_tuple_s *shared, int n)
         if (po->pr.shared_pending == LE_SHARED_PENDING)
             take_word(po, shared[k].v, shared[k].word);
         else
-            po->pr.shared_words[po->pr.shared_pending++] = shared[k].word;
+            /* a generator's as its negative */
+            po->pr.shared_words[po->pr.shared_pending++] =
+                PsycoGenexpr_Check(shared[k].v) ? -shared[k].word
+                                                : shared[k].word;
         vinfo_decref(shared[k].v, po);
     }
 }
@@ -2176,12 +2429,18 @@ psyco_take_shared_tuples(PsycoObject *po)
 {
     while (po->pr.shared_pending > 0) {
         int word = po->pr.shared_words[--po->pr.shared_pending];
-        vinfo_t *v = find_shared(&po->vlocals, word);
+        bool gen = word < 0;
+        vinfo_t *v = find_shared(&po->vlocals, gen ? -word : word);
+        if (gen)
+            word = -word;
         if (v != NULL)
             take_word(po, v, word);
         else {
+            /* a generator's word holds a block */
             vinfo_t *vw = vinfo_new(RunTime_NewStack(word, true, false) |
                                     RunTime_MaybeNull);
+            if (gen)
+                PsycoCompact_Owned(po, vw);
             vinfo_decref(vw, po);
         }
     }
@@ -2346,16 +2605,17 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
        that isn't inlined makes its arguments' instances compact, as the
        ones it may hold through the frame are below. */
     share = !inlining && !generator && !entry_capped(po, &fncall);
-    if (inlining ? !args_settle(po, arg_tuple->array, instance_spared,
-                                NESTED_WEIGHT_END)
-                 : !generator &&
-                       (args_gens_compact(po, arg_tuple->array) < 0 ||
-                        (!share && PsycoInstance_MakeCompact(
-                                       po, arg_tuple->array) < 0) ||
-                        !args_settle(po, arg_tuple->array,
-                                     share ? tuple_compact_or_shared_spared
-                                           : tuple_or_compact_spared,
-                                     NESTED_WEIGHT_END))) {
+    if (inlining
+            ? !args_settle(po, arg_tuple->array, instance_spared,
+                           NESTED_WEIGHT_END)
+            : !generator &&
+                  ((!share && args_gens_compact(po, arg_tuple->array) < 0) ||
+                   (!share &&
+                    PsycoInstance_MakeCompact(po, arg_tuple->array) < 0) ||
+                   !args_settle(po, arg_tuple->array,
+                                share ? tuple_compact_or_shared_spared
+                                      : tuple_or_compact_spared,
+                                NESTED_WEIGHT_END))) {
         vinfo_decref(vbuiltins, po);
         return NULL;
     }
@@ -2596,10 +2856,14 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
             return NULL;
         }
         Psyco_ForgetClasses(po);
-        if (!share_tuples(po, fncall.inputvinfos, own, shared, &nshared)) {
+        if (!share_tuples(po, fncall.inputvinfos, own, shared, &nshared,
+                          share)) {
             /* no frame has seen the words */
             while (nshared--) {
-                PsycoTuple_Unshare(po, shared[nshared].v, NULL);
+                if (PsycoGenexpr_Check(shared[nshared].v))
+                    vinfo_setitem(po, shared[nshared].v, iGENEXPR_WORD, NULL);
+                else
+                    PsycoTuple_Unshare(po, shared[nshared].v, NULL);
                 vinfo_decref(shared[nshared].v, po);
             }
             take_instances(po, &shi, false, NULL);
@@ -3189,9 +3453,6 @@ agen_resumed(PsycoObject *po, PyCodeObject *co, vinfo_t *vwords, vinfo_t *vres,
     return NULL;
 }
 
-/* A compact generator's code, a fixed item where the code that made it
-   knows it (psyco_gen_make_compact) */
-#define iGENCOMPACT_CODE (iCOMPACT_LENDER + 2)
 #define GENBLOCK_word FMUT(DEF_ARRAY(long, 0))
 #define GENBLOCK_SLOT(s) \
     ((long)offsetof(le_compact_t, slots) + (long)(s) * (long)sizeof(long))
@@ -3292,6 +3553,9 @@ psyco_gen_make_compact(PsycoObject *po, vinfo_t *vgen)
         vinfo_decref(v, po);
     }
     vinfo_xdecref(viter, po);
+    /* one its caller shares: the caller's word takes the block too */
+    if (ok && psyco_gen_word(vgen) != NULL)
+        ok = gen_word_put(po, psyco_gen_word(vgen), vblock);
     if (!ok) {
         vinfo_decref(vblock, po);
         return -1;
@@ -3980,22 +4244,29 @@ psyco_gen_send_status(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg,
     return gen_send(po, vgen, varg, NULL, out, LE_C_NONE);
 }
 
+static bool
+pending_bindable(PsycoObject *po, vinfo_t *v);
+
 /* whether psyco_call_genexpr can run 'v', a pending generator or
    coroutine */
 static bool
 pending_runnable(PsycoObject *po, vinfo_t *v)
 {
-    vinfo_t *vfunc, *closure, *args, *vbuiltins;
-    PyCodeObject *co;
-    int nfrees;
-    if (!PsycoGenexpr_Check(v))
-        return false;
     /* only a temporary: the stack and the argument tuple hold it. A
        generator something else can still use must stay one object, which
        after a partial run (any, all, an exception) keeps its position, inner
        loops included */
-    if (v->refcount > 2)
-        return false;
+    return PsycoGenexpr_Check(v) && v->refcount <= 2 &&
+           pending_bindable(po, v);
+}
+
+/* whether a pending generator's frame can be bound now (genexpr_bind) */
+static bool
+pending_bindable(PsycoObject *po, vinfo_t *v)
+{
+    vinfo_t *vfunc, *closure, *args, *vbuiltins;
+    PyCodeObject *co;
+    int nfrees;
     vfunc = v->array->items[iGENEXPR_FUNC];
     args = v->array->items[iGENEXPR_ARGS];
     if (args == NULL || PsycoTuple_Load(args) < 0)
@@ -4233,11 +4504,26 @@ loop_cannot_pause(PsycoObject *po)
     return true;
 }
 
+/* whether the loop being compiled holds pending generator 'vgen' as far
+   as Python can see: nothing else holds it, or nothing Python can see
+   (gen_holders_hidden), where a local the loop's merge point says is dead
+   counts as unseen */
+static bool
+gen_loop_holds(PsycoObject *po, vinfo_t *vgen)
+{
+    mergepoint_t *mp = NULL;
+    if (vgen->refcount == 1)
+        return true;
+    if (le_instr(le_code(po->pr.co), po->pr.next_instr).op == FOR_ITER)
+        mp = psyco_exact_merge_point(po->pr.merge_points, po->pr.next_instr);
+    return gen_holders_hidden(po, vgen, mp, true);
+}
+
 /* whether the instruction being compiled, which steps the pending
    generator 'vgen' first, can compile it into the loop one level further
-   in: it is the only thing holding it, which nothing in the loop can
-   reach (an escape would need it made real paused at its yield:
-   compute_inline_gen); the code qualifies
+   in: nothing Python can see holds it but the loop (gen_loop_holds), and
+   what compiled code holds it by goes on with it as it ends or pauses
+   (compute_inline_gen); the code qualifies
    (mergepoints.c:inlinable_generator) and isn't already on the chain of
    inlined frames from level 'first_level' in, which bounds recursion;
    there is room for another level. A FOR_ITER's or an UNPACK_SEQUENCE's
@@ -4249,8 +4535,8 @@ gen_inlinable(PsycoObject *po, vinfo_t *vgen, int first_level)
     PyCodeObject *co;
     co_report_t *mps;
     int k;
-    if (po->pr.inline_depth >= LE_INLINE_DEPTH || vgen->refcount != 1 ||
-        !pending_runnable(po, vgen))
+    if (po->pr.inline_depth >= LE_INLINE_DEPTH || !PsycoGenexpr_Check(vgen) ||
+        !gen_loop_holds(po, vgen) || !pending_bindable(po, vgen))
         return 0;
     co = pending_code(vgen);
     mps = psyco_get_merge_points(co);
@@ -4554,6 +4840,12 @@ inlgen_pause(PsycoObject *po, vinfo_t *vgen)
     layout = le_gen_layout(co);
     if (layout == NULL)
         OUT_OF_MEMORY();
+    /* one its caller shares: the caller's word takes the block too */
+    if (psyco_gen_word(vgen) != NULL &&
+        !gen_word_put(po, psyco_gen_word(vgen), vblock)) {
+        vinfo_decref(vblock, po);
+        return false;
+    }
     /* what is known of it goes, its words with it */
     PsycoCompact_Become(po, vgen, vblock, layout);
     vinfo_array_grow(vgen, iGENCOMPACT_CODE + 1);
@@ -4588,6 +4880,10 @@ psyco_gen_inline_ended(PsycoObject *po, vinfo_t *result)
     vinfo_t *vgen = psyco_gen_inline_stepped(po);
     psyco_assert(PsycoInlineGen_Check(vgen));
     PsycoInlineGen_SetPlace(po, vgen, INLGEN_ENDED);
+    /* one its caller shares: the caller learns it has ended (a store to
+       a word known to be there, which can't fail) */
+    if (psyco_gen_word(vgen) != NULL)
+        (void)gen_word_end(po, psyco_gen_word(vgen));
     /* a yield from's value; a for loop drops it at once */
     if (result != NULL && !psyco_gen_inline_by_loop(po)) {
         vinfo_incref(result);

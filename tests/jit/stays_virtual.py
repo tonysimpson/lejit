@@ -18,6 +18,8 @@ map object either, and a zip of a generator, a tuple and a range
 (zip_mixed), and generator expressions a for loop steps over zip
 (zip_genexpr) and enumerate (enumerate_genexpr) of a tuple, one summed
 (sum_enumerate_genexpr) or given to a function (genexpr_to_call); or a
+generator given to a call that isn't inlined (generator_to_call) or to
+any() and all() (generator_to_builtins); or a
 closure given to a call that isn't inlined (closure_to_call); or a
 generator with two yields that list.extend()
 (extend_generator) or dict() (dict_generator) runs, or max() with a key
@@ -346,6 +348,30 @@ def consumed(it):
     for x in it:
         s += x
     return s
+
+
+def consumed_deep(it, depth):
+    # recursive, so not inlined into the caller
+    if depth:
+        return consumed_deep(it, depth - 1)
+    s = 0
+    for x in it:
+        s += x
+    return s
+
+
+def generator_to_call(n):
+    a = 0
+    for i in range(n):
+        a += consumed_deep(pairs(3), 0)
+    return a
+
+
+def generator_to_builtins(n):
+    a = 0
+    for i in range(n):
+        a += any(pairs(3)) + all(pairs(3))
+    return a
 
 
 def genexpr_to_call(n):
@@ -833,7 +859,8 @@ LOOPS = [fast_class, point, contains_hash, id_compare, id_compact_tree, for_gene
          zip_generators,
          enumerate_generator, map_generator, yield_from, try_generator,
          called_in_generator, zip_mixed, zip_genexpr, enumerate_genexpr,
-         sum_enumerate_genexpr, genexpr_to_call, closure_to_call,
+         sum_enumerate_genexpr, genexpr_to_call, generator_to_call,
+         generator_to_builtins, closure_to_call,
          extend_generator, dict_generator, max_key_generator,
          update_generator, generator_walk, compact_tree, compact_floats, returned_tree,
          rebuilt_walk, unlinked_walk, dead_at_head, branched_init, joined_calls,

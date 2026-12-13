@@ -3106,13 +3106,30 @@ psyco_forget_dead_vars(PsycoObject *po, mergepoint_t *mp, bool unfix)
    nor an id int, which would make its object real; nor a compact
    instance, or a link or None, which is no virtual object: it is one
    block, the same in every state, made real only where C code reaches
-   it. */
+   it. Nor a value that is or holds a generator pending or compiled into
+   a loop, which a loop may still step there (psyfunc.c:gen_loop_holds). */
+static bool
+holds_loop_gen(vinfo_t *vi, int depth)
+{
+    int i;
+    if (vi == NULL || !is_virtualtime(vi->source))
+        return false;
+    if (PsycoInlineGen_Check(vi) || PsycoGenexpr_Check(vi))
+        return true;
+    if (depth >= 3)
+        return false;
+    for (i = 0; i < vi->array->count; i++)
+        if (holds_loop_gen(vi->array->items[i], depth + 1))
+            return true;
+    return false;
+}
+
 static bool
 made_real_when_dead(vinfo_t *vi)
 {
     source_virtual_t *sv;
     if (vi == NULL || !is_virtualtime(vi->source) ||
-        psyco_block_word(vi) != NULL)
+        psyco_block_word(vi) != NULL || holds_loop_gen(vi, 0))
         return false;
     if (psyco_frame_word_index(vi) >= 0)
         return false;

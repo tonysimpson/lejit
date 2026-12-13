@@ -1605,7 +1605,9 @@ frame_catches(PsycoObject *po)
    (frames.c:view_sync). A virtual value no map can give (a list,
    which is mutable) is made real as it becomes a local, so that a read
    finds it, as CPython's frame holds the object; a virtual instance goes
-   compact instead, a block that a read makes real where it is. */
+   compact instead, a block that a read makes real where it is, and so
+   does a pending generator passed into a call, as it would have before
+   the call. */
 static bool
 end_local_readable(PsycoObject *po, vinfo_t *v)
 {
@@ -1613,6 +1615,11 @@ end_local_readable(PsycoObject *po, vinfo_t *v)
     int r;
     if (!frame_catches(po) || psyco_record_reads(v, 0))
         return true;
+    if (PsycoGenexpr_Check(v) && psyco_gen_word(v) != NULL) {
+        r = psyco_gen_make_compact(po, v);
+        if (r != 0)
+            return r > 0;
+    }
     a = array_new(1);
     a->items[0] = v;
     r = PsycoInstance_MakeCompact(po, a);

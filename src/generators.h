@@ -466,6 +466,11 @@ le_gen_new_running(PyFunctionObject *func);
    finished, as its own end finishes one */
 EXTERNFN void
 le_gen_real_finished(PyObject *g);
+/* a real generator of 'func' that has finished, standing for one compiled
+   into its loop that ended there (pfuncobject.c:compute_inline_gen); a new
+   reference, or NULL with an exception */
+EXTERNFN PyObject *
+le_gen_new_finished(PyObject *func);
 /* whether 'g' is a real generator of ours (the marker) */
 EXTERNFN bool
 le_gen_is_ours(PyObject *g);

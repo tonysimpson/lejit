@@ -273,6 +273,15 @@ compute_genexpr(PsycoObject *po, vinfo_t *v)
 {
     vinfo_t *f, *a, *g;
     int i;
+    /* one its caller shares goes compact through its word first, then
+       real from the block, the object both frames hold */
+    if (psyco_gen_word(v) != NULL) {
+        int r = psyco_gen_make_compact(po, v);
+        if (r < 0)
+            return false;
+        if (r > 0)
+            return compute_vinfo(v, po);
+    }
     f = vinfo_getitem(v, iGENEXPR_FUNC);
     a = vinfo_getitem(v, iGENEXPR_ARGS);
     if (f == NULL || a == NULL)
@@ -300,7 +309,7 @@ PsycoGenexpr_New(vinfo_t *vfunc, vinfo_t *params, vinfo_t *vglobals,
                  PyCodeObject *co, bool untested, vinfo_t *viter)
 {
     vinfo_t *r = vinfo_new(VirtualTime_New(&psyco_pending_genexpr));
-    r->array = array_new(iGENEXPR_ITER + 1);
+    r->array = array_new(iGENEXPR_WORD + 1);
     r->array->items[iOB_TYPE] = vinfo_new(CompileTime_New(
         (long)((co->co_flags & CO_ASYNC_GENERATOR) ? &PyAsyncGen_Type
                : (co->co_flags & CO_COROUTINE)     ? &PyCoro_Type
@@ -335,7 +344,27 @@ static source_virtual_t psyco_inline_gen;
 static bool
 compute_inline_gen(PsycoObject *po, vinfo_t *v)
 {
-    return psyco_gen_inline_compute(po, v);
+    vinfo_t *f, *g;
+    if (PsycoInlineGen_Place(v) != INLGEN_ENDED)
+        return psyco_gen_inline_compute(po, v);
+    /* ended: a generator of its function that has finished, as nothing
+       of it is left to run */
+    f = v->array->items[iINLGEN_FUNC];
+    if (!compute_vinfo(f, po))
+        return false;
+    g = psyco_generic_call(po, le_gen_new_finished, CfCommonNewRefPyObject,
+                           "v", f);
+    if (g == NULL)
+        return false;
+    vinfo_move(po, v, g);
+    return true;
+}
+
+DEFINEFN void
+PsycoInlineGen_Ended(PsycoObject *po, vinfo_t *v)
+{
+    PsycoInlineGen_FromPending(po, v, 0);
+    PsycoInlineGen_SetPlace(po, v, INLGEN_ENDED);
 }
 
 DEFINEFN void
@@ -352,6 +381,10 @@ PsycoInlineGen_FromPending(PsycoObject *po, vinfo_t *v, int nwords)
     v->array->items[iINLGEN_DEPTH] = psyco_vi_Zero();
     v->array->items[iINLGEN_ESCAPES] =
         vinfo_new(CompileTime_NewSk(sk_new(0, SkFlagFixed)));
+    if (old->count > iGENEXPR_WORD) {
+        v->array->items[iINLGEN_WORD] = old->items[iGENEXPR_WORD];
+        old->items[iGENEXPR_WORD] = NULL;
+    }
     vinfo_xdecref(old->items[iGENEXPR_ARGS], po);
     vinfo_xdecref(old->items[iGENEXPR_GLOBALS], po);
     vinfo_xdecref(old->items[iGENEXPR_ITER], po);
