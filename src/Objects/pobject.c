@@ -5551,7 +5551,8 @@ PsycoCompact_Settle(PsycoObject *po, vinfo_t *v)
    real object is a new reference; the block's, where the frame owned
    one, goes as the block's word is let go. Making it real lets go of the
    links of every block made real with it, so borrowed blocks are owned
-   first. */
+   first. The frame's other values of a standin's class are then checked
+   (standin_holders_check). */
 static bool
 compact_real(PsycoObject *po, vinfo_t *v);
 
@@ -5559,7 +5560,25 @@ static bool
 gens_walk(PsycoObject *po, vinfo_array_t *a, int depth);
 
 static bool
+standin_holders_check(PsycoObject *po, vinfo_array_t *a, int depth,
+                      vinfo_array_t **seen);
+
+/* compact_real without that check, for walks that check every holder */
+static bool
+compact_made_real(PsycoObject *po, vinfo_t *v);
+
+static bool
 compact_real(PsycoObject *po, vinfo_t *v)
+{
+    vinfo_array_t *seen = NullArray;
+    bool ok = compact_made_real(po, v) &&
+              standin_holders_check(po, &po->vlocals, 0, &seen);
+    array_release(seen);
+    return ok;
+}
+
+static bool
+compact_made_real(PsycoObject *po, vinfo_t *v)
 {
     PyTypeObject *tp = compact_type(v);
     vinfo_t *r;
@@ -6212,7 +6231,7 @@ gen_made_real(PsycoObject *po, vinfo_t *v)
             : compact_head_tagged(po, v);
     if (cc == CC_ERROR)
         return false;
-    return !runtime_condition_f(po, cc) || compact_real(po, v);
+    return !runtime_condition_f(po, cc) || compact_made_real(po, v);
 }
 
 /* gen_made_real for each generator's block in 'a' */
@@ -6286,7 +6305,60 @@ after_call_walk(PsycoObject *po, vinfo_array_t *a, int depth,
         cc = compact_reread(po, v);
         if (cc == CC_ERROR)
             return false;
-        if (runtime_condition_f(po, cc) && !compact_real(po, v))
+        if (runtime_condition_f(po, cc) && !compact_made_real(po, v))
+            return false;
+    }
+    return true;
+}
+
+/* the class of compact instance v as its layout, last checked, says, or
+   as known; NULL where neither is known */
+static PyTypeObject *
+compact_class(vinfo_t *v)
+{
+    vinfo_t *vl = v->array->items[iCOMPACT_LAYOUT];
+    if (is_compiletime(vl->source))
+        return ((le_layout_t *)CompileTime_Get(vl->source)->value)->tp;
+    return compact_type(v);
+}
+
+/* After a block is made real here, each other compact instance of a
+   standin's class in 'a' has its head checked, and is made real if its
+   block was: a standin's block is made real as the builtin's object, so
+   its class doesn't stay. The block made real may be one of them, held
+   through a value of its own where a merge point's state didn't share
+   them, or hold one. Others keep their class made real and are checked at
+   their next slot access (compact_check_head). */
+static bool
+standin_holders_check(PsycoObject *po, vinfo_array_t *a, int depth,
+                      vinfo_array_t **seen)
+{
+    int i;
+    for (i = 0; i < a->count; i++) {
+        vinfo_t *v = a->items[i];
+        PyTypeObject *tp;
+        condition_code_t cc;
+        if (v == NULL)
+            continue;
+        if (!PsycoInstance_IsCompact(v)) {
+            if (v->array != NullArray && depth < NESTED_WEIGHT_END &&
+                !standin_holders_check(po, v->array, depth + 1, seen))
+                return false;
+            continue;
+        }
+        tp = compact_class(v);
+        if (tp == NULL || le_standin_builtin((PyObject *)tp) == NULL ||
+            seen_before(seen, v))
+            continue;
+        cc = compact_moved(po, v);
+        if (cc == CC_ERROR)
+            return false;
+        if (!runtime_condition_f(po, cc))
+            continue;
+        cc = compact_reread(po, v);
+        if (cc == CC_ERROR)
+            return false;
+        if (runtime_condition_f(po, cc) && !compact_made_real(po, v))
             return false;
     }
     return true;
