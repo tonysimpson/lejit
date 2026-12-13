@@ -88,6 +88,9 @@ DEFINEFN le_compact_t *
 le_block_alloc(le_block_class_t *k)
 {
     le_compact_t *c = k->free;
+    /* compiled code releasing the GIL makes its blocks first
+       (mechanisms/gil.h) */
+    extra_assert(PyGILState_Check());
     if (c != NULL) {
         k->free = (le_compact_t *)c->head;
         return c;
