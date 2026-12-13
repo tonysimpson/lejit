@@ -3,7 +3,9 @@
  * (compact.h), after Armin Rigo's compact objects in Psyco 1.5. Blocks
  * come from the object allocator, called directly (blockmem.c); a block's
  * first id() reserves memory for its real object, which it is made in,
- * so that id() is the same before and after. Item arrays and set tables
+ * so that id() is the same before and after, and gives it a weak cell,
+ * through which the id names it without holding it. Item arrays and set
+ * tables
  * come from CPython's own allocator (PyMem_Malloc: pymalloc, with large
  * ones from the C library), and every one is freed by LeJIT. They are
  * not objects, so they are taken from the memory domain, not the object
@@ -97,7 +99,7 @@ array_give(void *p, size_t n)
         PyMem_Free(p);
 }
 
-/* the arrays kept for reuse given back to CPython's allocator, as
+/* the arrays and blocks kept for reuse given back to the allocator, as
    CPython empties its own free lists at a full collection */
 static void
 free_lists_release(void)
@@ -112,6 +114,7 @@ free_lists_release(void)
 #if ALL_CHECKS
     quarantine_drain();
 #endif
+    le_blocks_release();
 }
 
 #define SET_TABLE_WORDS(mask) \
@@ -236,6 +239,25 @@ list_release(le_compact_t *c, le_layout_t *l)
     b->size = b->allocated = 0;
 }
 
+/* a cell an id mark held let go of */
+static inline void
+id_mark_drop(uintptr_t cell)
+{
+    if (cell != 0)
+        Le_DECREF(cell | LE_COMPACT_TAG);
+}
+
+/* a set's id marks, n of them, freed, each cell let go of */
+static void
+ids_give(uintptr_t *ids, size_t n)
+{
+    size_t i;
+    if (ids == NULL)
+        return;
+    for (i = 0; i < n; i++) id_mark_drop(ids[i]);
+    array_give(ids, n);
+}
+
 /* the table and id marks of set block c freed, as it is */
 static inline void
 set_arrays_free(le_compact_t *c)
@@ -243,8 +265,7 @@ set_arrays_free(le_compact_t *c)
     le_compact_set_t *b = (le_compact_set_t *)c;
     if (b->table != NULL)
         array_give(b->table, SET_TABLE_WORDS(b->mask));
-    if (b->ids != NULL)
-        array_give(b->ids, b->mask + 1);
+    ids_give(b->ids, b->mask + 1);
     b->table = NULL;
     b->ids = NULL;
     b->used = 0;
@@ -1776,36 +1797,133 @@ layout_reserves(le_layout_t *l)
         l->rsize = real_size(l, &l->presize);
 }
 
+/*** Weak cells (compact.h:LE_CELL_TARGET) ***/
+
+/* the layout of every cell: two raw words, holding no reference, never
+   made real; made once, kept for good, and in no class's list of layouts,
+   so nothing widens or deprecates it */
+static le_layout_t *cell_layout = NULL;
+static PyTypeObject cell_type = {
+    PyVarObject_HEAD_INIT(NULL, 0).tp_name = "lejit weak cell",
+    .tp_flags = Py_TPFLAGS_DEFAULT,
+};
+static const le_storage_t cell_storage = {.slots = true};
+
+static le_layout_t *
+cell_layout_get(void)
+{
+    le_layout_t *l;
+    if (cell_layout != NULL)
+        return cell_layout;
+    if ((l = layout_alloc()) == NULL) {
+        PyErr_NoMemory();
+        return NULL;
+    }
+    memset(l, 0, sizeof(*l));
+    l->tp = &cell_type;
+    l->nslots = 2;
+    l->storage = &cell_storage;
+    memset(l->kinds, LE_SLOT_UNSET, sizeof(l->kinds));
+    l->kinds[LE_CELL_TARGET] = l->kinds[LE_CELL_ADDRESS] = LE_SLOT_INT;
+    l->nset = 2;
+    l->raw = block_size(l);
+    if ((l->cls = le_block_class(block_size(l) * sizeof(uintptr_t))) == NULL)
+        return NULL;
+    cell_layout = l;
+    return l;
+}
+
+DEFINEFN bool
+le_block_is_cell(le_compact_t *c)
+{
+    return c != NULL && !(c->head & LE_COMPACT_TAG) && cell_layout != NULL &&
+           LAYOUT_OF(c) == cell_layout;
+}
+
+/* the id block c, not made real, has: its cell's address */
+static inline uintptr_t
+id_of(le_compact_t *c)
+{
+    return ((le_compact_t *)c->id)->slots[LE_CELL_ADDRESS];
+}
+
+static inline void
+block_release(le_compact_t *c, le_layout_t *l);
+
+/* block c's cell emptied and c's count on it let go, as c dies or is
+   made real: an id int holding the cell then reads nothing of c */
+static void __attribute__((noinline))
+cell_let_go(le_compact_t *c)
+{
+    le_compact_t *cell = (le_compact_t *)c->id;
+    c->id = 0;
+    cell->slots[LE_CELL_TARGET] = 0;
+    LE_VERIFY(le_verify_unlink((uintptr_t)cell | LE_COMPACT_TAG,
+                               "a block's cell let go"));
+    if (--cell->meta == 0)
+        block_release(cell, cell_layout);
+}
+
+DEFINEFN int
+le_compact_id_set(le_compact_t *c, uintptr_t address)
+{
+    le_layout_t *l = cell_layout_get();
+    le_compact_t *cell;
+    if (l == NULL || (cell = LeBlock_New(l)) == NULL) {
+        PyErr_Clear();
+        return -1;
+    }
+    cell->slots[LE_CELL_TARGET] = (uintptr_t)c;
+    cell->slots[LE_CELL_ADDRESS] = address;
+    c->id = (uintptr_t)cell; /* the block's count on it, LeBlock_New's */
+    return 0;
+}
+
+DEFINEFN le_compact_t *
+le_compact_cell(le_compact_t *c)
+{
+    le_layout_t *l;
+    char *p;
+    if (c->head & LE_COMPACT_TAG)
+        return NULL;
+    if (c->id != 0)
+        return (le_compact_t *)c->id;
+    l = LAYOUT_OF(c);
+    if (l->rsize == 0 || (p = le_reserve(l->rsize)) == NULL)
+        return NULL;
+    if (le_compact_id_set(c, (uintptr_t)(p + l->presize)) < 0) {
+        le_reserve_free(p);
+        return NULL;
+    }
+    return (le_compact_t *)c->id;
+}
+
 /* block c's reservation, of layout l, armed for its real object */
 static le_armed_t
 reservation_arm(le_compact_t *c, le_layout_t *l)
 {
     size_t presize, size = real_size(l, &presize);
     psyco_assert(presize == l->presize && size <= l->rsize);
-    return le_build_arm((char *)c->id - presize, size);
+    return le_build_arm((char *)id_of(c) - presize, size);
 }
 
 DEFINEFN uintptr_t
 le_compact_address(le_compact_t *c)
 {
-    le_layout_t *l;
-    char *p;
+    le_compact_t *cell;
     if (c->head & LE_COMPACT_TAG)
         return LE_COMPACT_POINTER(c->head);
-    if (c->id != 0)
-        return c->id;
-    l = LAYOUT_OF(c);
-    if (l->rsize == 0 || (p = le_reserve(l->rsize)) == NULL)
-        return 0;
-    c->id = (uintptr_t)(p + l->presize);
-    return c->id;
+    cell = le_compact_cell(c);
+    return cell != NULL ? cell->slots[LE_CELL_ADDRESS] : 0;
 }
 
 DEFINEFN int
-le_compact_id_real(uintptr_t id, le_compact_t *c)
+le_compact_id_real(le_compact_t *cell)
 {
     PyObject *r;
-    if (c == NULL || (c->head & LE_COMPACT_TAG) || c->id != id)
+    le_compact_t *c;
+    if (cell == NULL ||
+        (c = (le_compact_t *)cell->slots[LE_CELL_TARGET]) == NULL)
         return 0;
     r = le_compact_real(c);
     if (r == NULL)
@@ -1962,7 +2080,7 @@ reserved_move(le_compact_t *c, PyObject *r)
     was = reservation_arm(c, l);
     t = tp->tp_itemsize ? (PyObject *)_PyObject_GC_NewVar(tp, Py_SIZE(r))
                         : _PyObject_GC_New(tp);
-    psyco_assert(le_build_disarm(was) && (uintptr_t)t == c->id);
+    psyco_assert(le_build_disarm(was) && (uintptr_t)t == id_of(c));
     memcpy((char *)t + head, (char *)r + head, size - head);
     if (tracked)
         PyObject_GC_Track(t);
@@ -1975,7 +2093,7 @@ reserved_move(le_compact_t *c, PyObject *r)
    takes the object from a free list, it is moved there. A face anywhere
    else would make the id given out wrong, so that stops. A face that
    failed after it was given the memory freed it: the block then has no
-   id, as before its first. */
+   id, as before its first, and its cell is let go. */
 static PyObject *
 face_at_id(le_compact_t *c, le_layout_t *l)
 {
@@ -1989,22 +2107,25 @@ face_at_id(le_compact_t *c, le_layout_t *l)
     given = le_build_disarm(was);
     if (r == NULL) {
         if (given)
-            c->id = 0;
+            cell_let_go(c);
         return NULL;
     }
     if (given) {
-        psyco_assert((uintptr_t)r == c->id);
+        psyco_assert((uintptr_t)r == id_of(c));
         return r;
     }
     psyco_assert(l->storage->movable);
     return reserved_move(c, r);
 }
 
-/* block c, of layout l, made real as r: its head forwards to r, and its
-   id word holds its class, which it goes back to once freed */
+/* block c, of layout l, made real as r: its head forwards to r, its cell
+   let go, as r lives at its id, and its id word holds its class, which it
+   goes back to once freed */
 static inline void
 head_real(le_compact_t *c, le_layout_t *l, PyObject *r)
 {
+    if (c->id != 0)
+        cell_let_go(c);
     c->id = (uintptr_t)l->cls;
     c->head = (uintptr_t)r | LE_COMPACT_TAG;
 }
@@ -2419,15 +2540,23 @@ close_later(le_compact_t *c)
     early_ref((PyObject *)((uintptr_t)c | LE_COMPACT_TAG));
 }
 
+/* block c's reservation, of layout l, given back, and its cell let go */
+static void __attribute__((noinline))
+id_release(le_compact_t *c, le_layout_t *l)
+{
+    le_reserve_free((char *)id_of(c) - l->presize);
+    cell_let_go(c);
+}
+
 /* block c, not made real, of layout l, its count zero and what it held
-   let go: off the list, its reservation given back, and back to its
-   class */
+   let go: off the list, its reservation given back and its cell let go,
+   and back to its class */
 static inline void
 block_release(le_compact_t *c, le_layout_t *l)
 {
     list_leave(c);
     if (c->id != 0)
-        le_reserve_free((char *)c->id - l->presize);
+        id_release(c, l);
 #if ALL_CHECKS
     quarantine(c, block_size(l), l->cls);
 #else
@@ -3963,8 +4092,11 @@ set_add(le_compact_set_t *c, uintptr_t key, Py_hash_t hash, uintptr_t id)
     bool was_empty = e->hash == -1;
     if (found) {
         /* the block of that id now: the one before has died */
-        if (id != 0 && c->ids != NULL)
+        if (id != 0 && c->ids != NULL) {
+            Le_INCREF(id | LE_COMPACT_TAG);
+            id_mark_drop(c->ids[i]);
             c->ids[i] = id;
+        }
         return 0;
     }
     if (id != 0 && c->ids == NULL) {
@@ -3974,6 +4106,8 @@ set_add(le_compact_set_t *c, uintptr_t key, Py_hash_t hash, uintptr_t id)
     }
     e->hash = hash;
     e->key = key;
+    if (id != 0)
+        Le_INCREF(id | LE_COMPACT_TAG);
     if (c->ids != NULL)
         c->ids[i] = id;
     return set_added(c, was_empty);
@@ -4050,10 +4184,8 @@ le_set_clear(le_compact_set_t *c)
             c->table[i].key = 0;
         }
     }
-    if (c->ids != NULL) {
-        array_give(c->ids, oldmask + 1);
-        c->ids = NULL;
-    }
+    ids_give(c->ids, oldmask + 1);
+    c->ids = NULL;
     c->used = 0;
     c->fill = 0;
     /* as set_clear_internal: the keys let go of once the set is empty, in
@@ -4086,8 +4218,10 @@ set_delete(le_compact_set_t *c, size_t i)
     bool objects = set_of_objects(c);
     e->hash = 0;
     e->key = objects ? 0 : 1;
-    if (c->ids != NULL)
+    if (c->ids != NULL) {
+        id_mark_drop(c->ids[i]);
         c->ids[i] = 0;
+    }
     c->used--;
     if (objects)
         key_drop(w);
@@ -4167,8 +4301,8 @@ le_set_copy(le_compact_set_t *c, le_layout_t *layout)
         r->table[j] = c->table[i];
         if (objects)
             word_ref(c->table[i].key);
-        if (c->ids != NULL)
-            r->ids[j] = c->ids[i];
+        if (c->ids != NULL && (r->ids[j] = c->ids[i]) != 0)
+            Le_INCREF(r->ids[j] | LE_COMPACT_TAG);
     }
     r->used = r->fill = c->used;
     return r;
@@ -4347,8 +4481,8 @@ set_widen(le_compact_set_t *c)
         boxed[i] = NULL;
         if (!entry_live(e, false))
             continue;
-        if ((c->ids != NULL && c->ids[i] != 0 &&
-             le_compact_id_real(e->key, (le_compact_t *)c->ids[i]) < 0) ||
+        if ((c->ids != NULL &&
+             le_compact_id_real((le_compact_t *)c->ids[i]) < 0) ||
             (boxed[i] = PyLong_FromLong((long)e->key)) == NULL) {
             while (i > 0) Py_XDECREF(boxed[--i]);
             PyMem_Free(boxed);
@@ -4361,10 +4495,8 @@ set_widen(le_compact_set_t *c)
         e->key = (uintptr_t)boxed[i];
     }
     PyMem_Free(boxed);
-    if (c->ids != NULL) {
-        array_give(c->ids, n);
-        c->ids = NULL;
-    }
+    ids_give(c->ids, n);
+    c->ids = NULL;
     c->head = (uintptr_t)to | (c->head & LE_INDEX_MASK);
     return 0;
 }
@@ -4536,7 +4668,7 @@ set_fill(le_compact_t *c, le_layout_t *l, PyObject *face, le_fill_t *f)
     }
     for (i = 0; i < size; i++) {
         PyObject *key;
-        le_compact_t *owner;
+        le_compact_t *cell, *owner;
         le_set_entry_t *e = &b->table[i];
         if (e->hash == -1)
             continue;
@@ -4557,9 +4689,10 @@ set_fill(le_compact_t *c, le_layout_t *l, PyObject *face, le_fill_t *f)
             Py_INCREF(key);
         }
         else {
-            owner = b->ids != NULL ? (le_compact_t *)b->ids[i] : NULL;
-            if (owner != NULL && !(owner->head & LE_COMPACT_TAG) &&
-                owner->id == e->key && real_of(owner, f) == NULL)
+            cell = b->ids != NULL ? (le_compact_t *)b->ids[i] : NULL;
+            owner = cell != NULL ? (le_compact_t *)cell->slots[LE_CELL_TARGET]
+                                 : NULL;
+            if (owner != NULL && real_of(owner, f) == NULL)
                 return -1;
             key = PyLong_FromLong((long)e->key);
             if (key == NULL)

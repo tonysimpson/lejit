@@ -6,7 +6,7 @@
  * started later doesn't see them; where tracemalloc traced then, from
  * whatever object allocator is in at the time, as tracemalloc's hook fails
  * once it is stopped. Each size's freed blocks are kept on a list, which
- * compiled code pops and pushes inline, and never given back.
+ * compiled code pops and pushes inline, and given back at gc.collect().
  *
  * A block has no address of its own that Python sees. Its first id()
  * reserves memory for its real object from the same allocator, not
@@ -99,6 +99,18 @@ le_block_alloc(le_block_class_t *k)
     if (c == NULL)
         PyErr_NoMemory();
     return c;
+}
+
+DEFINEFN void
+le_blocks_release(void)
+{
+    le_block_class_t *k;
+    for (k = classes; k != NULL; k = k->next)
+        while (k->free != NULL) {
+            le_compact_t *c = k->free;
+            k->free = (le_compact_t *)c->head;
+            found.free(found.ctx, c);
+        }
 }
 
 DEFINEFN void *

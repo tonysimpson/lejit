@@ -2,11 +2,11 @@
  * Compact sets (compact.h:le_compact_set_t). A set compiled code makes
  * goes compact as it is made, and stays so while its keys are of kinds it
  * can hold: ints (each an int that fits a C long, or the id() of a
- * virtual or compact instance, which the set then keeps compact, with the
- * address its id() gave), and, once it holds anything else, objects: a
- * real object hashed without running code here, or an instance whose
- * class hashes by address (its id(), which keeps it compact) or with a
- * Python __hash__, compiled. Its table is CPython's, so `len`, `in`,
+ * virtual or compact instance, with the instance's weak cell, so that the
+ * instance stays compact and dies as CPython's would), and, once it holds
+ * anything else, objects: a real object hashed without running code here, or
+ * an instance whose class hashes by address (its id(), which keeps it compact)
+ * or with a Python __hash__, compiled. Its table is CPython's, so `len`, `in`,
  * `add`, `discard`, `remove` and iteration are done on the block, with
  * the comparisons CPython makes, in its order, and its order is the real
  * set's. Anything else (an unhashable key, a method this file doesn't
@@ -99,7 +99,8 @@ long_hash(PsycoObject *po, vinfo_t *w)
 
 /* What a compact set of ints keeps for v: 1, its key's word in *pkey and
    its hash in *phash, each a new reference, and in *pid, where v is an id
-   int, its block's word (borrowed), else NULL; 0 where v is not an int the
+   int, its block's weak cell (borrowed; the set counts its own), else
+   NULL; 0 where v is not an int the
    set can keep so; -1 on an error. */
 static int
 set_key(PsycoObject *po, vinfo_t *v, vinfo_t **pkey, vinfo_t **phash,
@@ -107,7 +108,7 @@ set_key(PsycoObject *po, vinfo_t *v, vinfo_t **pkey, vinfo_t **phash,
 {
     vinfo_t *w;
     int kind;
-    *pid = PsycoLong_IsId(v) ? v->array->items[iID_BLOCK] : NULL;
+    *pid = PsycoLong_IsId(v) ? v->array->items[iID_CELL] : NULL;
     if (*pid != NULL) {
         /* an address, below the hash modulus: its own hash */
         w = v->array->items[iLONG_VALUE];
@@ -1082,7 +1083,7 @@ cset_key_at(PsycoObject *po, vinfo_t *set, le_layout_t *l, vinfo_t *i)
         vinfo_decref(mark, po);
         return PsycoCompact_RawValue(key, LE_SLOT_INT);
     }
-    r = PsycoLong_Id(key, mark);
+    r = PsycoLong_Id(po, key, mark);
     vinfo_decref(mark, po);
     vinfo_decref(key, po);
     return r;

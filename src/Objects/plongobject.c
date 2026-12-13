@@ -33,16 +33,17 @@
 
 /* id ints (psyco_computed_id): id() of a compact instance, the address
    its object has once real (Objects/pobject.c:
-   PsycoInstance_CompactAddress), with its block's word. It holds nothing:
-   the instance dies as CPython's object would. Compared or hashed, it is
-   its address, and it moves as itself through locals, compiled calls and
-   compact sets. Anything else, arithmetic included, is an escape: C code
-   may read the address, so the block, where it is still alive, compact
-   and of that id, is made real at run time (compact.c:le_compact_id_real)
-   and the frame's compact instances are tested again for it, after which
-   it is a plain int. */
+   PsycoInstance_CompactAddress), with its block's weak cell, counted
+   (compact.h:LE_CELL_TARGET). It holds the cell, not the block: the
+   instance dies as CPython's object would, and its cell is emptied then.
+   Compared or hashed, it is its address, and it moves as itself through
+   locals, compiled calls and compact sets. Anything else, arithmetic
+   included, is an escape: C code may read the address, so the cell's
+   block, where it is still alive and compact, is made real at run time
+   (compact.c:le_compact_id_real) and the frame's compact instances are
+   tested again for it, after which it is a plain int. */
 DEFINEFN vinfo_t *
-PsycoLong_Id(vinfo_t *address, vinfo_t *block)
+PsycoLong_Id(PsycoObject *po, vinfo_t *address, vinfo_t *cell)
 {
     vinfo_t *v = vinfo_new(VirtualTime_New(&psyco_computed_id));
     v->array = array_new(ID_TOTAL);
@@ -50,8 +51,9 @@ PsycoLong_Id(vinfo_t *address, vinfo_t *block)
         vinfo_new(CompileTime_New((long)(&PyLong_Type)));
     vinfo_incref(address);
     v->array->items[iLONG_VALUE] = address;
-    vinfo_incref(block);
-    v->array->items[iID_BLOCK] = block;
+    PsycoCompact_Count(po, cell);
+    vinfo_incref(cell);
+    v->array->items[iID_CELL] = cell;
     return v;
 }
 
@@ -69,12 +71,11 @@ id_made_plain(PsycoObject *po, vinfo_t *v)
     if (psyco_generic_call(po, le_compact_id_real,
                            CfNoReturnValue | CfReturnTypeInt | CfPyErrIfNeg |
                                CfNoPython | CfWalks,
-                           "vv", v->array->items[iLONG_VALUE],
-                           v->array->items[iID_BLOCK]) == NULL)
+                           "v", v->array->items[iID_CELL]) == NULL)
         return false;
     if (po->pr.instances && !PsycoInstance_AfterCall(po, NULL))
         return false;
-    vinfo_setitem(po, v, iID_BLOCK, NULL);
+    vinfo_setitem(po, v, iID_CELL, NULL);
     v->source = VirtualTime_New(&psyco_computed_long);
     return true;
 }
@@ -564,13 +565,13 @@ static PyObject *
 direct_compute_id(vinfo_t *v, char *data)
 {
     long id = direct_read_vinfo(vinfo_getitem(v, iLONG_VALUE), data);
-    long block;
+    long cell;
     if (id == -1 && PyErr_Occurred())
         return NULL;
-    block = direct_read_vinfo(vinfo_getitem(v, iID_BLOCK), data);
-    if (block == -1 && PyErr_Occurred())
+    cell = direct_read_vinfo(vinfo_getitem(v, iID_CELL), data);
+    if (cell == -1 && PyErr_Occurred())
         return NULL;
-    if (le_compact_id_real((uintptr_t)id, (le_compact_t *)block) < 0)
+    if (le_compact_id_real((le_compact_t *)cell) < 0)
         return NULL;
     return PyLong_FromLong(id);
 }
@@ -1304,5 +1305,6 @@ psy_longobject_init(void)
                   0);
     INIT_SVIRTUAL(psyco_computed_bool, compute_bool, direct_compute_bool, 0, 0,
                   0);
-    INIT_SVIRTUAL(psyco_computed_id, compute_id, direct_compute_id, 0, 0, 0);
+    INIT_SVIRTUAL(psyco_computed_id, compute_id, direct_compute_id,
+                  1L << iID_CELL, 0, 0);
 }

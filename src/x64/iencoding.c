@@ -2582,6 +2582,17 @@ vr_walk(struct vr_walk *w, vinfo_t *vi, bool obj, int level)
                         return false;
                     continue;
                 }
+                /* an id int's cell, a block's word, owned as the
+                   source's pyobject_mask says */
+                if (sv == &psyco_computed_id && i == iID_CELL) {
+                    if (item == NULL || !is_runtime(item->source) ||
+                        !vr_part(
+                            w, item,
+                            VR_OBJ | VR_BLOCK |
+                                (is_rtnonneg(item->source) ? VR_NONNEG : 0)))
+                        return false;
+                    continue;
+                }
                 if (item != NULL && is_runtime(item->source) &&
                     sv == &psyco_computed_float && i == iFLOAT_OB_FVAL) {
                     if (!vr_part(w, item, VR_DOUBLE))

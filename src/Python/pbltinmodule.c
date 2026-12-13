@@ -370,24 +370,19 @@ builtin_id(PsycoObject *po, vinfo_t *self, vinfo_t *v)
     }
 #endif
     if (PsycoInstance_IsCompact(v) && !audited) {
-        vinfo_t *address = PsycoInstance_CompactAddress(po, v), *block;
-        if (address == NULL)
-            return NULL;
-        /* unless it could have no id and was made real; the block's word
-           copied, so that the id holds no reference */
-        id = NULL;
-        if (PsycoInstance_IsCompact(v)) {
-            block = make_runtime_copy(po, v->array->items[iCOMPACT_BLOCK]);
-            if (block == NULL) {
-                vinfo_decref(address, po);
+        /* unless it could have no id and was made real: the id int holds
+           the block's weak cell, not the block */
+        vinfo_t *cell, *address;
+        switch (PsycoInstance_CompactCell(po, v, &cell)) {
+            case -1:
                 return NULL;
-            }
-            id = PsycoLong_Id(address, block);
-            vinfo_decref(block, po);
+            case 1:
+                address = PsycoCompact_CellAddress(po, cell);
+                id = address == NULL ? NULL : PsycoLong_Id(po, address, cell);
+                vinfo_xdecref(address, po);
+                vinfo_decref(cell, po);
+                return id;
         }
-        vinfo_decref(address, po);
-        if (id != NULL)
-            return id;
     }
     /* a real object's: its address, a virtual int, holding nothing (so
        that a set of them holds words) */

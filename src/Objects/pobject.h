@@ -572,10 +572,18 @@ PsycoInstance_IsCompact(vinfo_t *v);
    class is then promoted as any object's), -1 to promote or on an error */
 EXTERNFN int
 PsycoInstance_CompactType(PsycoObject *po, vinfo_t *v, PyTypeObject **tp);
-/* the address compact instance v has, or will have once real, its id (its
-   reservation, compact.c:le_compact_address), a new reference; where it
-   can have none, v made real and given back, a new reference; NULL on an
-   error */
+/* PsycoInstance_CompactCell: compact instance v's weak cell (compact.h:
+   LE_CELL_TARGET), made with its reservation where it has none: 1, *cell
+   a new reference to its run-time word, which holds no count; 0 where it
+   can have none, v then made real; -1 on an error.
+   PsycoCompact_CellAddress: the address run-time cell 'cell' holds, a new
+   reference. PsycoInstance_CompactAddress: the address compact instance v
+   has, or will have once real, its id, a new reference; where it can have
+   none, v made real and given back, a new reference; NULL on an error. */
+EXTERNFN int
+PsycoInstance_CompactCell(PsycoObject *po, vinfo_t *v, vinfo_t **cell);
+EXTERNFN vinfo_t *
+PsycoCompact_CellAddress(PsycoObject *po, vinfo_t *cell);
 EXTERNFN vinfo_t *
 PsycoInstance_CompactAddress(PsycoObject *po, vinfo_t *v);
 EXTERNFN bool
@@ -894,6 +902,10 @@ PsycoCompact_Link(PsycoObject *po, vinfo_t *w);
    point; false on an error. */
 EXTERNFN void
 PsycoCompact_Owned(PsycoObject *po, vinfo_t *block);
+/* run-time 'block', a block's word the frame borrows, given a count of the
+   frame's own */
+EXTERNFN void
+PsycoCompact_Count(PsycoObject *po, vinfo_t *block);
 /* What compiled code knows a block's word by: the type a run-time value
    holding a block's address has, so that Psyco's reference calls count
    the block (x64/ipyencoding.h:psyco_incref_rt). Never a real object's
