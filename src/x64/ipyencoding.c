@@ -469,7 +469,9 @@ _Static_assert(Py_TPFLAGS_HEAPTYPE == 1 << 9,
      (live XMM saved) call le_slot_take_back(block, offset); RG = rax
    DONE:
    Hand-allocated like psyco_float_from_double, so the compiler's state is
-   the same on both paths. */
+   the same on both paths. The jumps to DONE are 32-bit: saving and loading
+   the live XMM registers can make the call's path longer than an 8-bit jump
+   reaches (132 bytes with six). */
 DEFINEFN vinfo_t *
 psyco_slot_take_back(PsycoObject *po, vinfo_t *block, long offset, vinfo_t *w)
 {
@@ -498,9 +500,9 @@ psyco_slot_take_back(PsycoObject *po, vinfo_t *block, long offset, vinfo_t *w)
         MOV_R_R(rg, RUNTIME_REG(w));
     MOV_R_O(t, rg, offsetof(PyObject, ob_type));
     TEST_I8_BO(t, offsetof(PyTypeObject, tp_flags) + 1, 2);
-    code = short_jump(code, CC_E, &plain);
+    code = near_jump(code, CC_E, &plain);
     CMP_I8_DO(1, rg, 0);
-    code = short_jump(code, CC_NE, &shared);
+    code = near_jump(code, CC_NE, &shared);
     if (xmm_live > 0) {
         code = xmm_save_live(po, code, &xmm_area);
         po->xmm_call = XMM_CALL_KEPT;
@@ -513,8 +515,8 @@ psyco_slot_take_back(PsycoObject *po, vinfo_t *block, long offset, vinfo_t *w)
         code = xmm_restore_live(po, code, xmm_area);
     po->xmm_call = xmm_call;
     MOV_R_R(rg, REG_X64_RAX);
-    short_jump_land(code, plain);
-    short_jump_land(code, shared);
+    psyco_near_land(code, plain);
+    psyco_near_land(code, shared);
     END_CODE
     v = vinfo_new(RunTime_New(rg, false, false));
     REG_NUMBER(po, rg) = v;
