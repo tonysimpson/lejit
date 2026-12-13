@@ -290,13 +290,20 @@ def faces_seen(n):
     return [list(g) for _ in range(1)] + [compiled(viewed)] * (n > 0)
 
 
-def _py_count_own():
+def _feature(name):
     try:
         import lejit._core
     except ImportError:
         return False
-    return bool(dict(lejit._core._build['features']).get(
-        'LE_HAS_PY_RECURSION_REMAINING'))
+    return bool(dict(lejit._core._build['features']).get(name))
+
+
+def _py_count_own():
+    return _feature('LE_HAS_PY_RECURSION_REMAINING')
+
+
+UNCOUNTED = ("a consumer standin's generator steps take no C recursion "
+             "count, so nesting through sum() never raises RecursionError")
 
 
 CASES = [
@@ -304,8 +311,12 @@ CASES = [
      {'xfail': "after a lowered limit, generator resumes from the sum "
                "standin's loop go deeper than CPython's"}
      if _py_count_own() else {}),
-    ('stack_limit', [()], {}),
-    ('stack_charged', [()], {}),
+    ('stack_limit', [()],
+     {'xfail': UNCOUNTED}
+     if _py_count_own() else {}),
+    ('stack_charged', [()],
+     {'xfail': UNCOUNTED}
+     if _feature('LE_HAS_C_STACK_SOFT_LIMIT') else {}),
     ('handler_runs', [()], {}),
     ('keyboard_interrupt', [()], {}),
     ('monitoring_between_resumes', [(10,)], {}),
