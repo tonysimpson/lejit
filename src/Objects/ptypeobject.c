@@ -19,14 +19,14 @@
  * a missing method that raises) is the slot function itself, called before
  * any method has been, so nothing runs twice.
  *
- * The known types are right only until something runs Python code
- * (po->pr.class_unchecked: a __class__ assignment), and the instruction
- * forgets them only when it ends. So a meta reached after an earlier call
- * of the same instruction (a second slot of binary_op1 or
- * try_rich_compare) is the slot function, and the reflected method after
- * self's declined is looked up then only if the types are still known,
- * else it is binary_rest, CPython's end of SLOT1BINFULL with the types as
- * they are then.
+ * The known types stay right across calls: assigning __class__ hands the
+ * frame to ceval (Python/frames.c:class_set). Only the replay of the rest
+ * of an instruction to where ceval takes over (po->pr.class_unchecked)
+ * doesn't know them, and forgets them when the instruction ends; there a
+ * meta (a second slot of binary_op1 or try_rich_compare) is the slot
+ * function, and the reflected method after self's declined is looked up
+ * only if the types are still known, else it is binary_rest, CPython's
+ * end of SLOT1BINFULL with the types as they are then.
  *
  * The calls of operators' methods, __getitem__ for a subscript, __len__
  * for len(), __next__ for FOR_ITER and next() and __init__ for a class

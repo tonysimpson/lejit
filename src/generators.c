@@ -1407,7 +1407,7 @@ le_gen_new_real(PyObject *func, PyObject **params, long n, PyObject *iter)
     if (c == NULL)
         return NULL;
     Le_INCREF((uintptr_t)c | LE_COMPACT_TAG);
-    g = le_compact_real(c);
+    g = le_gen_new_made_real(c);
     le_compact_drop(c);
     return g;
 }

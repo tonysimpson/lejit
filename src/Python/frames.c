@@ -2273,6 +2273,8 @@ kept_lasti(frame_level_t *lv)
 
 static int
 handoff_add(const le_walk_t *w, bool for_tools);
+static le_compiling_t *
+compiling_find(char *base);
 static bool
 runs_compiled(PyFrameObject *f);
 
@@ -7203,6 +7205,9 @@ current_frames_init(PyObject *sysmod, PyObject *name)
     Py_XDECREF(fn);
 }
 
+static void
+class_setter_init(void);
+
 INITIALIZATIONFN
 void
 psyco_frames_init(void)
@@ -7257,6 +7262,7 @@ psyco_frames_init(void)
     PyFrame_Type.tp_traverse = frame_traverse;
 #endif
     capi_init();
+    class_setter_init();
 }
 
 /***************************************************************/
@@ -8160,7 +8166,19 @@ handoff_add(const le_walk_t *w, bool for_tools)
                            : NULL;
     code_t *ret;
     bool switched = *at == le_switch_stub;
-    if (compile_call(w->slot) || r->count == 0 || *at == le_handoff_stub ||
+    le_compiling_t *c;
+    if (compile_call(w->slot)) {
+        /* the code being compiled for it is compiled again, to go on to
+           where ceval can take it over, when the compile ends */
+        if ((c = compiling_find(w->base)) != NULL)
+            c->handed_off = true;
+#if ALL_CHECKS
+        else
+            psyco_fatal_msg("a hand-off reached a compile it can't follow");
+#endif
+        return 0;
+    }
+    if (r->count == 0 || *at == le_handoff_stub ||
         (run != NULL && run->resumed) ||
         (hidden_frames != NULL && is_hidden(w->base)))
         return 0;
@@ -8264,6 +8282,107 @@ le_hand_off_all(void)
 }
 
 /***************************************************************/
+/* An object's class assigned. Compiled code keeps the classes it learnt
+   of the objects it holds across calls and frees, so assigning
+   __class__ hands every compiled frame, on every thread, to ceval at the
+   call it waits in, and every paused generator body at its next resume.
+   LeJIT's setter stands in for object's __class__ setter, which every
+   assignment from Python goes through (object.__setattr__ and setattr
+   included); C code that sets ob_type itself isn't seen. */
+
+static setter cpython_class_set;
+static PyGetSetDef class_getset;
+
+/* the paused bodies' frame bases, found before any is handed off, as
+   making a generator real can run Python */
+typedef struct {
+    char **bases;
+    int n, size;
+} paused_bases_t;
+
+static void
+paused_base(char *stack, void *arg)
+{
+    paused_bases_t *p = (paused_bases_t *)arg;
+    le_gen_words_t *w = LE_GEN_TOP(stack)->owner;
+    if (w == NULL || le_gen_state(w->call) != LE_GEN_SUSPENDED)
+        return;
+    if (le_grow(&p->bases, &p->size, p->n + 1, 8, sizeof *p->bases) < 0)
+        p->n = -1;
+    else if (p->n >= 0)
+        p->bases[p->n++] = LE_GEN_FRAME_BASE(stack);
+}
+
+/* every compiled frame and paused body handed to ceval; -1 with
+   MemoryError if one couldn't be */
+static int
+hand_off_everything(void)
+{
+    le_thread_state *t;
+    le_walk_t w;
+    bool more;
+    paused_bases_t paused = {NULL, 0, 0};
+    PyObject *et, *ev, *etb;
+    int i, r = 0;
+    PyErr_Fetch(&et, &ev, &etb);
+    for (t = le_thread_state_next(NULL); t != NULL && r == 0;
+         t = le_thread_state_next(t))
+        /* every machine frame, a standin's too, which le_walk_next passes
+           over: it would go on compiled with the classes it knew */
+        for (walk_start(&w, t->tstate, t), more = walk_step(&w);
+             more && r == 0; more = walk_step(&w))
+            if (w.rec != NULL && w.level == w.rec->count - 1)
+                r = handoff_add(&w, false);
+    if (r == 0) {
+        le_gen_stacks_each(paused_base, &paused);
+        r = paused.n < 0 ? -1 : 0;
+    }
+    /* a body that can't go to ceval at its yield goes on compiled */
+    for (i = 0; r == 0 && i < paused.n; i++)
+        if (!gen_hand_off(paused.bases[i]) && PyErr_Occurred() &&
+            PyErr_ExceptionMatches(PyExc_MemoryError))
+            r = -1;
+    PyMem_Free(paused.bases);
+    PyErr_Clear();
+    PyErr_Restore(et, ev, etb);
+    if (r < 0)
+        PyErr_NoMemory();
+    return r;
+}
+
+static int
+class_set(PyObject *self, PyObject *value, void *closure)
+{
+    PyTypeObject *was = Py_TYPE(self);
+    int r;
+    if (value == NULL || value == (PyObject *)was)
+        return cpython_class_set(self, value, closure);
+    /* before, so that out of memory leaves the class as it was; and
+       after, for frames that began to wait meanwhile (an audit hook) */
+    if (hand_off_everything() < 0)
+        return -1;
+    /* the old class, and what it holds, goes only once no compiled frame
+       goes on with it */
+    Py_INCREF(was);
+    r = cpython_class_set(self, value, closure);
+    if (r == 0 && Py_TYPE(self) != was && hand_off_everything() < 0)
+        OUT_OF_MEMORY();
+    Py_DECREF(was);
+    return r;
+}
+
+static void
+class_setter_init(void)
+{
+    PyGetSetDef *cpython;
+    class_getset.set = class_set;
+    cpython = getset_replace(&PyBaseObject_Type, "__class__", &class_getset);
+    if (cpython == NULL || cpython->set == NULL)
+        psyco_fatal_msg("object has no __class__ setter");
+    cpython_class_set = cpython->set;
+}
+
+/***************************************************************/
 /* The holder switch. Compiled code waiting in a call (a holder) goes on
    after it with what it knew when it was compiled of the values it
    holds: a generator's block laid out as when it was made. Making such a
@@ -8278,7 +8397,7 @@ le_hand_off_all(void)
    to ceval keeps its switch on its record ('switched') for where it goes
    on compiled. A frame waiting in a compile at its call's return site
    has the code being compiled for the old state replaced by the
-   switch's when that compile ends (le_switch_compile_end). */
+   switch's when that compile ends (le_compile_end). */
 
 typedef struct {
     char **slot;
@@ -8316,32 +8435,44 @@ switched_take(char **slot)
     return ret;
 }
 
-/* the frames in a compile at a return site, by frame base, and whether a
-   switch reached each meanwhile */
-typedef struct {
-    char *base;
-    bool switched;
-} compiling_t;
-static compiling_t *compiling_v;
-static int compiling_n, compiling_size;
+/* the compiles open on every thread, by their frames' frame bases
+   (le_compile_begin) */
+static le_compiling_t *compiling;
 
-DEFINEFN int
-le_switch_compile_begin(char *base)
+DEFINEFN void
+le_compile_begin(le_compiling_t *c, char *base)
 {
-    if (le_grow(&compiling_v, &compiling_size, compiling_n + 1, 8,
-                sizeof *compiling_v) < 0)
-        psyco_fatal_msg("out of memory for a holder switch");
-    compiling_v[compiling_n].base = base;
-    compiling_v[compiling_n].switched = false;
-    return compiling_n++;
+    le_compiler_t *cm = le_compiler();
+    c->base = base;
+    c->switched = c->handed_off = false;
+    c->next = compiling;
+    compiling = c;
+    c->outer = cm->compiling;
+    c->outer_handoff = cm->handoff_compile;
+    cm->compiling = c;
+    cm->handoff_compile = false;
 }
 
-DEFINEFN bool
-le_switch_compile_end(int at)
+DEFINEFN void
+le_compile_end(le_compiling_t *c)
 {
-    bool r = compiling_v[at].switched;
-    compiling_n = at;
-    return r;
+    le_compiler_t *cm = le_compiler();
+    le_compiling_t **p = &compiling;
+    while (*p != c) p = &(*p)->next;
+    *p = c->next;
+    cm->compiling = c->outer;
+    cm->handoff_compile = c->outer_handoff;
+}
+
+/* the open compile of the frame of frame base 'base', or NULL */
+static le_compiling_t *
+compiling_find(char *base)
+{
+    le_compiling_t *c;
+    for (c = compiling; c != NULL; c = c->next)
+        if (c->base == base)
+            return c;
+    return NULL;
 }
 
 /* whether the machine frame the walk 'w' gives at its own level holds
@@ -8368,14 +8499,14 @@ holder_switch(const le_walk_t *w)
 {
     code_t **at = (code_t **)w->slot;
     le_frame_rec_t *fr;
-    int i;
+    le_compiling_t *c;
     if (compile_call(w->slot)) {
         /* the code after its call being compiled; a branch's compile
            reads nothing a call left */
         if (returned_call(w->slot) != NULL)
-            for (i = 0; i < compiling_n; i++)
-                if (compiling_v[i].base == w->base)
-                    compiling_v[i].switched = true;
+            for (c = compiling; c != NULL; c = c->next)
+                if (c->base == w->base)
+                    c->switched = true;
         return;
     }
     if (*at == le_switch_stub)

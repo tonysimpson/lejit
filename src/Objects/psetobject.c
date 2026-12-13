@@ -457,7 +457,7 @@ compare_compiled(PsycoObject *po, vinfo_t *start, vinfo_t *v, vinfo_t *word,
 {
     vinfo_t *w, *sv, *cmp, *vl = NULL;
     long shape = (long)tp;
-    bool unchecked;
+    bool unchecked, python_call;
     condition_code_t cc;
     if (!(tp->tp_flags & Py_TPFLAGS_HEAPTYPE) ||
         tp->tp_richcompare == PyBaseObject_Type.tp_richcompare)
@@ -515,9 +515,12 @@ compare_compiled(PsycoObject *po, vinfo_t *start, vinfo_t *v, vinfo_t *word,
     else
         Psyco_AssertType(po, sv, tp);
     unchecked = po->pr.class_unchecked;
+    python_call = po->pr.python_call;
     po->pr.class_unchecked = false;
+    po->pr.python_call = false;
     cmp = PsycoObject_RichCompareBool(po, sv, v, Py_EQ);
     po->pr.class_unchecked |= unchecked;
+    po->pr.python_call |= python_call;
     vinfo_decref(sv, po);
     return cmp;
 }

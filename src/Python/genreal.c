@@ -908,6 +908,10 @@ params_put(PyGenObject *gen, PyFunctionObject *func, uintptr_t *params, int n)
 DEFINEVAR long le_stat_gen_real;
 #endif
 
+/* the block le_gen_new_made_real is making real, whose holders aren't
+   looked for; a block its parameters hold is made real with a search */
+static le_compact_t *made_new;
+
 DEFINEFN PyObject *
 le_gen_make_real(le_compact_t *c)
 {
@@ -957,8 +961,20 @@ le_gen_make_real(le_compact_t *c)
     Py_DECREF(func);
     c->slots[2] = 0;
     /* the compiled frames that hold it go on with the real one */
-    le_holders_switch(c);
+    if (c != made_new)
+        le_holders_switch(c);
     return (PyObject *)gen;
+}
+
+DEFINEFN PyObject *
+le_gen_new_made_real(le_compact_t *c)
+{
+    le_compact_t *outer = made_new;
+    PyObject *g;
+    made_new = c;
+    g = le_compact_real(c);
+    made_new = outer;
+    return g;
 }
 
 #if LE_HAS_OPCODE_RETURN_GENERATOR
@@ -1103,7 +1119,7 @@ le_gen_of_call(PyThreadState *ts, le_frame_t *f, PyObject *done, bool *made)
     c = le_gen_create(func, params, n, NULL);
     if (c != NULL) {
         Le_INCREF((uintptr_t)c | LE_COMPACT_TAG);
-        gen = le_compact_real(c);
+        gen = le_gen_new_made_real(c);
         le_compact_drop(c);
     }
     if (gen != NULL && (co->co_flags & CO_COROUTINE) &&

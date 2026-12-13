@@ -1,10 +1,19 @@
 # A property on a ModuleType subclass is a data descriptor, so it wins over
 # the module's __dict__, as for any other object: for a module made as the
-# subclass, and for one whose __class__ becomes it. CPython 3.14's
-# specialised attribute load reads the module's __dict__ instead once the
-# load is warm, so these cases check LeJIT against the language rule
-# ('expected'), not against plain CPython's output.
+# subclass, and for one whose __class__ becomes it. CPython 3.14's and
+# 3.15's specialised attribute load reads the module's __dict__ instead
+# once the load is warm, so these cases check LeJIT against the language
+# rule ('expected'), not against plain CPython's output. Assigning
+# __class__ hands the frame to ceval, so after it LeJIT reads as CPython
+# does there.
 import types
+
+from class_assign import MODULE_SUBCLASS_MISREAD
+
+IN_CEVAL = ({'xfail': "the frame goes on in ceval after __class__ is "
+             "assigned, and CPython's specialised load of a module's "
+             "attribute ignores a module subclass's property"}
+            if MODULE_SUBCLASS_MISREAD else {})
 
 
 class Sub(types.ModuleType):
@@ -46,7 +55,7 @@ def one_module(n):
 CASES = [
     ('made_as_subclass', [(1,), (50,)], {'expected': [[42], [42]]}),
     ('class_changed', [(1,), (50,)],
-     {'expected': [(['dict'], [42]), (['dict'], [42])]}),
+     {'expected': [(['dict'], [42]), (['dict'], [42])], **IN_CEVAL}),
     ('one_module', [(6,)],
-     {'expected': [['dict', 42, 'dict', 42, 'dict', 42]]}),
+     {'expected': [['dict', 42, 'dict', 42, 'dict', 42]], **IN_CEVAL}),
 ]

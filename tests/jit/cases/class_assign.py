@@ -714,7 +714,7 @@ CASES = [
     ('in_a_condition', [(4,)], {}),
     ('passed_on', [(4,)], {}),
     ('list_subclass', [(4,)], {}),
-    ('module_class', [(3,)], MISREAD),
+    ('module_class', [(3,)], {}),
     ('held_in_tuple', [(4,)], {}),
     ('by_finaliser', [(4,)], {}),
     ('global_instance', [(6,)], {}),
