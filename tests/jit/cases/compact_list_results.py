@@ -259,10 +259,18 @@ def taken_far(pairs, i, depth):
     return t
 
 
+class Kept:
+    # never compact (its class has a __del__), so that sys.getrefcount
+    # counts each reference as CPython's does: a compact object made real
+    # is held once by its block for all the block's links
+    def __del__(self):
+        pass
+
+
 def taken_apart(n):
     # a compact tuple only the frame holds, unpacked: its items are the
     # frame's, and the tuple is gone
-    keep = Node(-1)
+    keep = Kept()
     del Noisy.log[:]
     pairs = [(i, Node(i), i / 2, keep, Noisy(i)) for i in range(n)]
     before = sys.getrefcount(keep)
