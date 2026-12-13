@@ -1871,9 +1871,6 @@ struct le_frame_rec_s {
     /* that hand-off is for a tool that was on, not for a write: with
        none on when the call returns, the frame goes on compiled */
     int for_tools;
-    /* a holder switch reached the frame too: where it goes on compiled,
-       it does so in code a replay compiled for the switch */
-    int switched;
     /* the machine frame is a generator's body, its frame base on its tiny
        stack (generators.h:le_gen_top_t) */
     int body;
@@ -1887,6 +1884,12 @@ struct le_frame_rec_s {
        is found from), and whether ceval has its frame yet */
     PyObject *gen;
     int in_ceval;
+    /* a paused body handed off at a yield ceval can't go on from: its
+       next resume goes on in the code after the yield compiled again by a
+       replay to it, which hands the body to ceval at the first
+       instruction boundary where it can (dispatcher.c:
+       le_return_site_enter) */
+    int replay;
     /* the words of the compact block the generator was made real from
        while a step through them ran, which that step reads its outcome
        from once it returns (psyfunc.c:gen_resumed), or NULL */
@@ -7302,6 +7305,9 @@ struct resume_s {
     FrameRuntime *fr;
     struct hidden_s hidden;
     int nstack;
+    /* 'f' made its frame's frame object before ceval runs it, which it
+       stops being once run (le_pyframe_eval_end) */
+    int executing;
 #if !LE_HAS_EXCEPTION_TABLE
     int iblock;
     PyTryBlock blocks[CO_MAXBLOCKS];
@@ -7732,7 +7738,7 @@ resume_eval(struct resume_s *st)
         thread_frame_end(frame);
     }
     else {
-        marked = le_pyframe_eval_begin(ts, f);
+        marked = le_pyframe_eval_begin(ts, f) || st->executing;
         result = le_eval_frame_default(frame, st->throwflag);
         le_pyframe_eval_end(f, marked);
     }
@@ -8003,17 +8009,10 @@ psyco_coro_taken(PyObject *out[])
 /* the stub is in the return slot 'at' of the call a frame waits in: the
    frame's base is above it, and its record keeps the return address the
    stub replaced */
-static code_t *
-switched_original(char **slot);
-static code_t *
-switched_take(char **slot);
-
 DEFINEFN code_t *
 le_handoff_original(code_t **at)
 {
     le_frame_rec_t *r;
-    if (*at == le_switch_stub)
-        return switched_original((char **)at);
     if (*at != le_handoff_stub)
         return *at;
     r = rec_at((char *)at[1]);
@@ -8164,8 +8163,6 @@ handoff_add(const le_walk_t *w, bool for_tools)
     FrameRuntime *run =
         LE_WALK_RUN_OWN(w) ? (FrameRuntime *)GLUE_WORD(w->glue, LE_GLUE_RUN_AT)
                            : NULL;
-    code_t *ret;
-    bool switched = *at == le_switch_stub;
     le_compiling_t *c;
     if (compile_call(w->slot)) {
         /* the code being compiled for it is compiled again, to go on to
@@ -8220,10 +8217,7 @@ handoff_add(const le_walk_t *w, bool for_tools)
         PyErr_NoMemory();
         return -1;
     }
-    /* one the holder switch redirected is handed off with its switch */
-    ret = switched ? switched_take((char **)at) : *at;
-    fr->handoff_ret = ret;
-    fr->switched = switched;
+    fr->handoff_ret = *at;
     fr->for_tools = for_tools;
     *at = le_handoff_stub;
     return 0;
@@ -8383,57 +8377,14 @@ class_setter_init(void)
 }
 
 /***************************************************************/
-/* The holder switch. Compiled code waiting in a call (a holder) goes on
-   after it with what it knew when it was compiled of the values it
-   holds: a generator's block laid out as when it was made. Making such a
-   block real makes that false, and nothing checks it after the call:
-   instead, each compiled frame that holds the block (each machine frame
-   once, its inlined levels with it) has the return address of the call
-   it waits in replaced by le_switch_stub (x64/iprocessor.c), the original
-   kept here by its slot. Returned to, le_switch_returned puts the
-   original back and goes on in the code after the call compiled again by
-   a replay to it (dispatcher.c:psyco_replay_compile), which checks the
-   blocks the frame holds (pycheader.h: holders_switched). A frame handed
-   to ceval keeps its switch on its record ('switched') for where it goes
-   on compiled. A frame waiting in a compile at its call's return site
-   has the code being compiled for the old state replaced by the
-   switch's when that compile ends (le_compile_end). */
-
-typedef struct {
-    char **slot;
-    code_t *ret;
-} switched_t;
-static switched_t *switched_v;
-static int switched_n, switched_size;
-
-static int
-switched_find(char **slot)
-{
-    int i;
-    for (i = 0; i < switched_n; i++)
-        if (switched_v[i].slot == slot)
-            return i;
-    return -1;
-}
-
-static code_t *
-switched_original(char **slot)
-{
-    int i = switched_find(slot);
-    return i < 0 ? le_switch_stub : switched_v[i].ret;
-}
-
-static code_t *
-switched_take(char **slot)
-{
-    int i = switched_find(slot);
-    code_t *ret;
-    if (i < 0)
-        return NULL;
-    ret = switched_v[i].ret;
-    switched_v[i] = switched_v[--switched_n];
-    return ret;
-}
+/* A generator's block a compiled frame holds made real. Compiled code
+   waiting in a call goes on after it with what it knew of the values it
+   holds when it was compiled: a generator's block laid out as when it
+   was made. Making such a block real makes that false, and nothing
+   checks it after the call: instead, each compiled frame that holds the
+   block (each machine frame once, its inlined levels with it) is handed
+   to ceval at the call it waits in (handoff_add). A paused body checks
+   its blocks as it is resumed (pycompiler.c:pause_blocks). */
 
 /* the compiles open on every thread, by their frames' frame bases
    (le_compile_begin) */
@@ -8444,7 +8395,7 @@ le_compile_begin(le_compiling_t *c, char *base)
 {
     le_compiler_t *cm = le_compiler();
     c->base = base;
-    c->switched = c->handed_off = false;
+    c->handed_off = false;
     c->next = compiling;
     compiling = c;
     c->outer = cm->compiling;
@@ -8492,43 +8443,8 @@ frame_holds(const le_walk_t *w, void *c)
     return r;
 }
 
-/* the frame the walk 'w' gives, at its own level, goes on after its
-   call in the code compiled for the switch */
-static void
-holder_switch(const le_walk_t *w)
-{
-    code_t **at = (code_t **)w->slot;
-    le_frame_rec_t *fr;
-    le_compiling_t *c;
-    if (compile_call(w->slot)) {
-        /* the code after its call being compiled; a branch's compile
-           reads nothing a call left */
-        if (returned_call(w->slot) != NULL)
-            for (c = compiling; c != NULL; c = c->next)
-                if (c->base == w->base)
-                    c->switched = true;
-        return;
-    }
-    if (*at == le_switch_stub)
-        return;
-    if (*at == le_handoff_stub) {
-        if ((fr = rec_at(w->base)) != NULL)
-            fr->switched = 1;
-        return;
-    }
-    /* every call a frame can wait in holding a block can be replayed to
-       (dispatcher.c:psyco_handoff_point) */
-    psyco_assert(w->rec->cont_from != NULL);
-    if (le_grow(&switched_v, &switched_size, switched_n + 1, 8,
-                sizeof *switched_v) < 0)
-        psyco_fatal_msg("out of memory for a holder switch");
-    switched_v[switched_n].slot = w->slot;
-    switched_v[switched_n++].ret = *at;
-    *at = le_switch_stub;
-}
-
 DEFINEFN void
-le_holders_switch(void *c)
+le_holders_hand_off(void *c, char *maker)
 {
     PyObject *et, *ev, *etb;
     le_thread_state *t;
@@ -8540,34 +8456,12 @@ le_holders_switch(void *c)
             /* each machine frame once, at its own level; a standin's
                too, which walks pass over */
             if (w.rec != NULL && w.rec->count > 0 &&
-                w.level == w.rec->count - 1 && frame_holds(&w, c))
-                holder_switch(&w);
+                w.level == w.rec->count - 1 && w.base != maker &&
+                frame_holds(&w, c) && handoff_add(&w, false) < 0)
+                /* the block is real already, and the frame can't go on
+                   compiled */
+                OUT_OF_MEMORY();
     PyErr_Restore(et, ev, etb);
-}
-
-DEFINEFN le_handoff_return_t
-le_switch_returned(long *sp, long *saved, long k)
-{
-    /* the callee returned to the stub with the stack pointer just past
-       the slot whose return address it replaced */
-    char **slot = (char **)sp - 1;
-    code_t *ret = switched_take(slot);
-    le_call_record_t *rec;
-    le_handoff_return_t r;
-    PyObject *et, *ev, *etb;
-    if (ret == NULL)
-        psyco_fatal_msg("a holder switch's call returned unknown");
-    *slot = (char *)ret;
-    rec = psyco_call_record_at(ret);
-    /* a C function leaves no context */
-    if (!rec->site)
-        k = 0;
-    saved[LE_RETURN_PARTS + 1] = (long)sp;
-    PyErr_Fetch(&et, &ev, &etb);
-    r.target = psyco_replay_compile(rec, k, LE_RESPAWN_SWITCH);
-    PyErr_Restore(et, ev, etb);
-    r.r10 = k;
-    return r;
 }
 
 /* the builtins of a frame of 'func' (or, NULL, of code run in 'globals'),
@@ -8809,31 +8703,8 @@ call_units(le_call_record_t *r, int level)
 }
 #endif
 
-static le_handoff_return_t
-handoff_returned(long *sp, long *saved, long k);
-
 DEFINEFN le_handoff_return_t
 le_handoff_returned(long *sp, long *saved, long k)
-{
-    le_frame_rec_t *held = rec_at((char *)sp[0]);
-    code_t *ret = held != NULL ? held->handoff_ret : NULL;
-    bool switched = held != NULL && held->switched;
-    le_handoff_return_t r = handoff_returned(sp, saved, k);
-    /* going on compiled after the call where a holder switch reached the
-       frame: in the code compiled for it */
-    if (switched && r.target == ret) {
-        le_call_record_t *rec = psyco_call_record_at(ret);
-        PyObject *et, *ev, *etb;
-        PyErr_Fetch(&et, &ev, &etb);
-        r.target =
-            psyco_replay_compile(rec, rec->site ? k : 0, LE_RESPAWN_SWITCH);
-        PyErr_Restore(et, ev, etb);
-    }
-    return r;
-}
-
-static le_handoff_return_t
-handoff_returned(long *sp, long *saved, long k)
 {
     le_handoff_return_t r;
     /* the callee returned to the stub with its caller's frame base at the
@@ -8861,7 +8732,7 @@ handoff_returned(long *sp, long *saved, long k)
     uintptr_t cf;
     vinfo_array_t *thawed;
     int i, j, d, from, once;
-    bool raised, ok, switched_now = false;
+    bool raised, ok;
     if (held == NULL || held->handoff_ret == NULL)
         psyco_fatal_msg("a hand-off's call returned unknown");
     ret = held->handoff_ret;
@@ -8890,22 +8761,20 @@ handoff_returned(long *sp, long *saved, long k)
     /* a C function leaves no context */
     if (!rec->site)
         k = 0;
-    /* back in the frame, compiled: the return as it came (where a holder
-       switch reached the frame, le_handoff_returned goes on in the code
-       compiled for it instead) */
+    /* back in the frame, compiled: the return as it came */
     saved[LE_RETURN_PARTS + 1] = (long)sp;
     r.r10 = k;
     r.target = ret;
-    switched_now = held->switched;
-    held->switched = 0;
     /* an error, a compiled callee's in its error context, a C
        function's as 0 (or -1 from the eval breaker's handler), is
        raised in the innermost frame by ceval, as CPython's call raises
-       it there */
+       it there; and at the eval breaker's, one a throw into a body's
+       yield from set before it, which the body raises there */
     raised = k == LE_RETURN_ERROR ||
              (rec->frame[0].takeover == LE_TAKEOVER_AFTER ? k == 0 && *rax == 0
-              : rec->frame[0].takeover == LE_TAKEOVER_AGAIN ? (int)*rax != 0
-                                                            : false);
+              : rec->frame[0].takeover == LE_TAKEOVER_AGAIN
+                  ? (int)*rax != 0 || PyErr_Occurred() != NULL
+                  : false);
     if (held->for_tools) {
         /* handed off for a tool that is off again */
         held->for_tools = 0;
@@ -9127,8 +8996,20 @@ handoff_returned(long *sp, long *saved, long k)
     if (orig != NULL && orig == lv[0].st->frame)
         orig = le_frame_back(orig);
 #if LE_HAS_INTERPRETER_FRAME
-    for (j = 0; j < d; j++)
-        lv[j].st->frame->previous = j == 0 ? orig : lv[j - 1].st->frame;
+    for (j = 0; j < d; j++) {
+        struct resume_s *st = lv[j].st;
+        st->frame->previous = j == 0 ? orig : lv[j - 1].st->frame;
+#if !LE_HAS_EVAL_FRAME_POPS
+        /* a frame object's own frame, which the levels in from it run
+           above: a walk from them finds the frame object as its frame's,
+           and CPython makes it no other */
+        if (st->f != NULL && le_pyframe_owns(st->f) &&
+            !le_frame_is_executing(st->f)) {
+            le_pyframe_set_executing(st->f, 1);
+            st->executing = 1;
+        }
+#endif
+    }
 #else
     for (j = 1; j <= d; j++) {
         PyFrameObject *back = lv[j].st->f->f_back;
@@ -9204,9 +9085,7 @@ replayed:
     {
         PyObject *et, *ev, *etb;
         PyErr_Fetch(&et, &ev, &etb);
-        r.target = psyco_replay_compile(
-            rec, k,
-            LE_RESPAWN_HANDOFF | (switched_now ? LE_RESPAWN_SWITCH : 0));
+        r.target = psyco_replay_compile(rec, k, LE_RESPAWN_HANDOFF);
         PyErr_Restore(et, ev, etb);
     }
     return r;
@@ -9863,7 +9742,12 @@ le_gen_unstarted_frame_drop(struct le_gen_words_s *w)
    exception thrown, and runs ceval on it as gen_send_ex runs a generator
    (gen_handoff_resumed); when ceval yields, the stub stays its call
    address and returns as a yield does, so every later resume goes
-   straight to ceval. A body waiting in a call it makes is handed to ceval
+   straight to ceval. Where ceval can't go on from the yield's record (a
+   generator compiled into the body on its stack, a handler's place, a
+   value the record can't give), the resume goes on in the code after the
+   yield compiled again by a replay to it, which hands the body to ceval
+   at the first instruction boundary where it can (gen_resume_replayed).
+   A body waiting in a call it makes is handed to ceval
    as any compiled frame is (handoff_add), and goes on in ceval in the
    same way once the call returns (le_handoff_returned). From 3.11 ceval
    runs the frame inside the generator, which the frame object made for
@@ -9878,19 +9762,24 @@ gen_hand_off(char *base)
     PyObject *g;
     if (w->call == le_gen_handoff_stub)
         return true;
-    if ((rec = le_gen_record(w)) == NULL || rec->count != 1 ||
-        rec->frame[0].takeover != LE_TAKEOVER_AFTER)
+    if ((rec = le_gen_record(w)) == NULL)
         return false;
+    /* ceval goes on after the yield only from a record of the body's own
+       level alone that gives what the body owns */
+    if (rec->count != 1 || rec->frame[0].takeover != LE_TAKEOVER_AFTER)
+        goto replayed;
     {
         frame_values_t fv = {NULL, 0, 0, false};
         bool owned = handoff_owned(rec, base, &fv);
         PyMem_Free(fv.v);
         if (!owned)
-            return false;
+            goto replayed;
     }
     if ((g = le_gen_real_of_words(w)) == NULL) {
+        if (PyErr_ExceptionMatches(PyExc_MemoryError))
+            return false;
         PyErr_Clear();
-        return false;
+        goto replayed;
     }
     /* its words are the real one's now; its frame object is made as ceval
        first runs it, as CPython makes none till asked */
@@ -9902,13 +9791,25 @@ gen_hand_off(char *base)
     fr->handoff_ret = w->call;
     w->call = le_gen_handoff_stub;
     return true;
+replayed:
+    /* every yield's resume is a return site a replay reaches */
+    psyco_assert(rec->site);
+    if ((fr = rec_make(base)) == NULL) {
+        PyErr_NoMemory();
+        return false;
+    }
+    fr->body = 1;
+    fr->replay = 1;
+    fr->handoff_ret = w->call;
+    w->call = le_gen_handoff_stub;
+    return true;
 }
 
 DEFINEFN bool
 le_gen_hand_off(le_gen_words_t *w)
 {
     /* the exception a throw set is kept; one the hand-off's own failure
-       set is dropped, the body going on compiled */
+       set (out of memory) is dropped, the body going on compiled */
     PyObject *t, *v, *tb;
     bool r;
     PyErr_Fetch(&t, &v, &tb);
@@ -10424,6 +10325,25 @@ built_throw_inner(le_frame_rec_t *fr, char *base, long k, PyObject **yielded)
     return false;
 }
 
+/* the paused body of words 'w', handed off at its yield 'fr', resumed in
+   context 'k' with 'sent': it goes on in the code after the yield that a
+   replay to it compiles (le_return_site_enter, given the context with
+   LE_RESPAWN_HANDOFF through the resume's entry for other contexts),
+   which hands it to ceval at the first boundary where it can */
+static le_gen_handoff_t
+gen_resume_replayed(le_frame_rec_t *fr, le_gen_words_t *w, PyObject *sent,
+                    long k, long *out)
+{
+    le_gen_handoff_t to;
+    w->call = fr->handoff_ret;
+    fr->handoff_ret = NULL;
+    fr->replay = 0;
+    out[0] = (long)sent;
+    to.target = w->call - LE_GEN_THROW_ENTRY;
+    to.r10 = k | LE_RESPAWN_HANDOFF;
+    return to;
+}
+
 DEFINEFN le_gen_handoff_t
 le_gen_handoff_resumed(char *sp, PyObject *sent, long k, le_gen_words_t *w,
                        long *out)
@@ -10440,6 +10360,8 @@ le_gen_handoff_resumed(char *sp, PyObject *sent, long k, le_gen_words_t *w,
     _Py_CODEUNIT *marker;
 #endif
     out[1] = (long)w;
+    if (fr != NULL && fr->replay)
+        return gen_resume_replayed(fr, w, sent, k, out);
     if (fr == NULL || fr->gen == NULL)
         psyco_fatal_msg("a generator handed to ceval has no record");
     g = fr->gen;
@@ -10486,15 +10408,8 @@ le_gen_handoff_resumed(char *sp, PyObject *sent, long k, le_gen_words_t *w,
     if (fr->in_ceval)
         st = gen_frame_again(fr, sent, raised);
     else if ((st = gen_frame_build(fr, base, sent, raised, false)) == NULL &&
-             !PyErr_Occurred()) {
-        /* it goes on compiled, resumed at its yield as the stub was */
-        w->call = fr->handoff_ret;
-        fr->handoff_ret = NULL;
-        out[0] = (long)sent;
-        to.target = k != 0 ? w->call - LE_GEN_THROW_ENTRY : w->call;
-        to.r10 = k;
-        return to;
-    }
+             !PyErr_Occurred())
+        return gen_resume_replayed(fr, w, sent, k, out);
     /* the frame holds the value sent, pushed */
     if (!raised)
         Py_DECREF(sent);

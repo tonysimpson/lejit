@@ -276,11 +276,6 @@ typedef struct {
        any other, whose threshold compare is all a changed setting needs
        (psyfunc.c:gen_resume_words), with no test after it */
     char resumed_gen;
-    /* the code after a call compiled by a replay to it for a holder
-       switch (dispatcher.c:psyco_replay_compile): the next
-       PsycoInstance_AfterCall checks the blocks the frame held across the
-       call as it would after any call, as one may have been made real */
-    char holders_switched;
     /* the path comes straight from a yield's resume point, with no merge
        point or back edge since: a back edge there has no eval_breaker
        test, as the consumer tests once an item */

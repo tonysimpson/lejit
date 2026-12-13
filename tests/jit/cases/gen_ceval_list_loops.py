@@ -54,6 +54,9 @@ def walk_collecting(n):
     return out
 
 
+HANDED_OFF_WHY = ('its frame goes to ceval as a generator it holds is made '
+                  'real, and the collections it makes free its compiled code')
+
 CASES = [
-    ('walk_collecting', [(10,)], {}),
+    ('walk_collecting', [(10,)], {'freed': HANDED_OFF_WHY}),
 ]
