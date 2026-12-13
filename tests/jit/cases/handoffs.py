@@ -2,7 +2,6 @@
 # call it waits in (frames.c:le_hand_off_thread), so the tool sees its
 # events from there on as CPython gives them: when the call returns, and
 # when it raises, as the frame's own 'exception' event and its handler.
-import dis
 import sys
 from not_inlined import not_inlined
 
@@ -307,11 +306,12 @@ def freed(n, which):
     return r, events
 
 
-# ceval given a frame at the start of a line gives no 'line' event for it
-# where it takes the place to go on from as the last instruction run
-LINE_START = ({'xfail': 'a frame handed to ceval at the start of a line '
-               'misses its line event'}
-              if 'LOAD_FAST_LOAD_FAST' in dis.opmap else {})
+# ceval given a frame at the start of a line, where it takes the place
+# to go on from for its last instruction run, gives a 'line' event for it
+# that CPython doesn't (3.12) or misses one CPython gives (3.13 on)
+LINE_START = ({'xfail': "a frame handed to ceval at the start of a line "
+               "doesn't get the line event CPython gives there"}
+              if hasattr(sys, 'monitoring') else {})
 
 
 CASES = [
