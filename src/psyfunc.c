@@ -1423,7 +1423,9 @@ psyco_tracing_on(PsycoObject *po)
    was made): those of a function known now, the caller's for one this frame
    made, and for a closure known only at run time (psyco_call_closure, which
    tested that its globals are this frame's) the caller's after a run-time
-   test that they are the same, the call being the real one where not. Else
+   test that they are the same, the call being the real one where not, and
+   for a compact function of other globals, those globals' as below, as
+   it gets them when made real. Else
    the caller's when the globals are the same, or the globals'
    __builtins__ as first seen for them (psyco_record, so a replay finds the
    same), which compiled code checks at the call ('at_call'), the call being
@@ -1439,56 +1441,14 @@ same_globals(PsycoObject *po, vinfo_t *vglobals)
                 CompileTime_Get(LOC_GLOBALS->source)->value);
 }
 
+/* the builtins of 'vglobals', which aren't this frame's: their
+   __builtins__ as first seen for them (callee_builtins) */
 static int
-callee_builtins(PsycoObject *po, vinfo_t *vfunc, vinfo_t *vglobals,
-                bool at_call, vinfo_t **out)
+globals_builtins(PsycoObject *po, vinfo_t *vglobals, bool at_call,
+                 vinfo_t **out)
 {
-    PyObject *b;
-#if LE_HAS_FRAME_BUILTINS_OF_FUNCTION
-    if (vfunc == NULL)
-        return 0;
-    if (is_compiletime(vfunc->source)) {
-        b = ((PyFunctionObject *)CompileTime_Get(vfunc->source)->value)
-                ->func_builtins;
-        if (is_compiletime(LOC_BUILTINS->source) &&
-            (PyObject *)CompileTime_Get(LOC_BUILTINS->source)->value == b) {
-            vinfo_incref(LOC_BUILTINS);
-            *out = LOC_BUILTINS;
-            return 1;
-        }
-        Py_INCREF(b); /* owned by the constant, as in PsycoObject_FromCode */
-        *out = vinfo_new(CompileTime_NewSk(sk_new((long)b, SkFlagPyObj)));
-        return 1;
-    }
-    if (!same_globals(po, vglobals))
-        return 0;
-    if (is_runtime(vfunc->source)) {
-        condition_code_t cc;
-        vinfo_t *vb = psyco_get_field_offset(
-            po, vfunc,
-            FMUT(DEF_FIELD(PyFunctionObject, func_builtins, NO_PREV_FIELD)),
-            0);
-        if (vb == NULL)
-            return -1;
-        cc = integer_cmp(po, vb, LOC_BUILTINS, Py_NE);
-        vinfo_decref(vb, po);
-        if (cc == CC_ERROR)
-            return -1;
-        if (runtime_condition_f(po, cc))
-            return 0;
-    }
-    vinfo_incref(LOC_BUILTINS);
-    *out = LOC_BUILTINS;
-    return 1;
-#else
-    /* globals -> their builtins first seen */
     static le_addrmap_t seen_builtins;
-    PyObject *globals, **rec;
-    if (same_globals(po, vglobals)) {
-        vinfo_incref(LOC_BUILTINS);
-        *out = LOC_BUILTINS;
-        return 1;
-    }
+    PyObject *globals, *b, **rec;
     if (!is_compiletime(vglobals->source))
         return 0;
     globals = (PyObject *)CompileTime_Get(vglobals->source)->value;
@@ -1517,6 +1477,59 @@ callee_builtins(PsycoObject *po, vinfo_t *vfunc, vinfo_t *vglobals,
     Py_INCREF(b); /* owned by the constant, as in PsycoObject_FromCode */
     *out = vinfo_new(CompileTime_NewSk(sk_new((long)b, SkFlagPyObj)));
     return 1;
+}
+
+static int
+callee_builtins(PsycoObject *po, vinfo_t *vfunc, vinfo_t *vglobals,
+                bool at_call, vinfo_t **out)
+{
+#if LE_HAS_FRAME_BUILTINS_OF_FUNCTION
+    PyObject *b;
+    if (vfunc == NULL)
+        return 0;
+    if (is_compiletime(vfunc->source)) {
+        b = ((PyFunctionObject *)CompileTime_Get(vfunc->source)->value)
+                ->func_builtins;
+        if (is_compiletime(LOC_BUILTINS->source) &&
+            (PyObject *)CompileTime_Get(LOC_BUILTINS->source)->value == b) {
+            vinfo_incref(LOC_BUILTINS);
+            *out = LOC_BUILTINS;
+            return 1;
+        }
+        Py_INCREF(b); /* owned by the constant, as in PsycoObject_FromCode */
+        *out = vinfo_new(CompileTime_NewSk(sk_new((long)b, SkFlagPyObj)));
+        return 1;
+    }
+    /* a compact function's are its globals' when it is made real */
+    if (!same_globals(po, vglobals))
+        return PsycoInstance_IsCompact(vfunc)
+                   ? globals_builtins(po, vglobals, at_call, out)
+                   : 0;
+    if (is_runtime(vfunc->source)) {
+        condition_code_t cc;
+        vinfo_t *vb = psyco_get_field_offset(
+            po, vfunc,
+            FMUT(DEF_FIELD(PyFunctionObject, func_builtins, NO_PREV_FIELD)),
+            0);
+        if (vb == NULL)
+            return -1;
+        cc = integer_cmp(po, vb, LOC_BUILTINS, Py_NE);
+        vinfo_decref(vb, po);
+        if (cc == CC_ERROR)
+            return -1;
+        if (runtime_condition_f(po, cc))
+            return 0;
+    }
+    vinfo_incref(LOC_BUILTINS);
+    *out = LOC_BUILTINS;
+    return 1;
+#else
+    if (same_globals(po, vglobals)) {
+        vinfo_incref(LOC_BUILTINS);
+        *out = LOC_BUILTINS;
+        return 1;
+    }
+    return globals_builtins(po, vglobals, at_call, out);
 #endif
 }
 
@@ -3043,9 +3056,12 @@ fallback:
 
 /* A compact function (compact.h:le_layout_function) of code 'co', called
    as a nested function known only at run time is (psyco_call_closure): its
-   code is its layout's, its cells are read from its block at the call, and
-   its globals must be this frame's (a run-time test). A call that would use
-   its defaults, or that has keywords, is the real one. */
+   code is its layout's and its cells are read from its block at the call.
+   Its globals are this frame's (a run-time test), or else promoted: a
+   function passed on, say to a builtin's standin, whose globals are its
+   module's, is called compiled, not made real for the real call. Past the
+   site's values, and for a call that would use its defaults or that has
+   keywords, the call is the real one. */
 DEFINEFN
 vinfo_t *
 psyco_call_compact_function(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
@@ -3059,15 +3075,22 @@ psyco_call_compact_function(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
     vglobals = function_slot(po, vfunc, LE_FUNC_GLOBALS);
     if (vglobals == NULL)
         return NULL;
-    cc = integer_cmp(po, vglobals, LOC_GLOBALS, Py_NE);
-    if (cc == CC_ERROR)
-        return NULL;
-    if (runtime_condition_f(po, cc))
-        goto fallback;
+    if (!is_compiletime(vglobals->source)) {
+        if (is_megamorphic(vglobals->source))
+            goto fallback;
+        cc = integer_cmp(po, vglobals, LOC_GLOBALS, Py_NE);
+        if (cc == CC_ERROR)
+            return NULL;
+        if (runtime_condition_f(po, cc)) {
+            PycException_Promote(po, vglobals,
+                                 &psyco_nonfixed_pyobj_promotion_mega);
+            return NULL;
+        }
+        vglobals = LOC_GLOBALS;
+    }
     vnodefaults = psyco_vi_Zero();
-    result =
-        psyco_call_pyfunc(po, vfunc, co, LOC_GLOBALS, vnodefaults, arg_tuple,
-                          NULL, NULL, po->pr.auto_recursion, true);
+    result = psyco_call_pyfunc(po, vfunc, co, vglobals, vnodefaults, arg_tuple,
+                               NULL, NULL, po->pr.auto_recursion, true);
     vinfo_decref(vnodefaults, po);
     return result;
 
