@@ -6,28 +6,38 @@
 /* Memory for blocks (compact.h) and for the real objects their ids name
    (blockmem.c). A class is blocks of one size, 'size' bytes, a multiple
    of 16. 'free' is its blocks freed, kept for reuse, each chained to the
-   next through its head; compiled code pops and pushes them
-   (x64/ipyencoding.c:psyco_compact_new, gen_block_free), so it is the
-   first field. */
+   next through its head, 'count' of them, at most LE_BLOCKS_KEPT_MOST:
+   past it a freed block is given back to the allocator, which can then
+   give whole arenas back, as for CPython's objects. Compiled code pops and
+   pushes them (x64/ipyencoding.c:psyco_compact_new, gen_block_free), so
+   'free' is the first field and 'count' the second. */
 struct le_block_class_s {
     le_compact_t *free;
+    size_t count;
     size_t size;
     le_block_class_t *next;
 };
+/* lower, a program that drops and makes tens of thousands of instances of
+   a class at a time pays the allocator for each of them */
+#define LE_BLOCKS_KEPT_MOST 65536
 
 /* le_block_class: the class of blocks of 'size' bytes, rounded up to 16;
    NULL with a MemoryError. le_block_alloc: a block of class k, its words
    anything; NULL with a MemoryError. le_block_free: block c, of class k,
-   freed: kept on k's list. le_blocks_release: every block kept given back
+   freed: kept on k's list, or given back where it is full.
+   le_blocks_release: every block kept given back
    to the allocator, as CPython empties its own free lists at a full
-   collection (compact.c:le_compact_collect). Nothing reads a freed block:
-   an id names its block through a weak cell (compact.h:LE_CELL_TARGET). */
+   collection (compact.c:le_compact_collect, cycles_pending). Nothing reads a
+   freed block: an id names its block through a weak cell
+   (compact.h:LE_CELL_TARGET). */
 EXTERNFN le_block_class_t *
 le_block_class(size_t size);
 EXTERNFN le_compact_t *
 le_block_alloc(le_block_class_t *k);
 EXTERNFN void
 le_blocks_release(void);
+EXTERNFN void
+le_block_give_back(le_compact_t *c);
 /* the blocks freed and kept, which sys.getallocatedblocks counts, for
    tests/jit's leak check; le_blocks_quarantined those of them checked
    builds keep from reuse (compact.c:quarantine) */
@@ -40,8 +50,13 @@ le_blocks_quarantined(void);
 static inline void
 le_block_free(le_block_class_t *k, le_compact_t *c)
 {
+    if (k->count >= LE_BLOCKS_KEPT_MOST) {
+        le_block_give_back(c);
+        return;
+    }
     c->head = (uintptr_t)k->free;
     k->free = c;
+    k->count++;
 }
 
 /* le_reserve: memory for a real object whose allocation asks for 'size'
