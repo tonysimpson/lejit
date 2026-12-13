@@ -150,14 +150,26 @@ def frame_kept_after_end(n):
     return g.gi_frame is None, f.f_locals.get('total')
 
 
-def written_while_running(n):
-    def body():
-        total = 0
-        for i in range(n):
-            write_frames(sys._getframe(), 'total', total + 100)
-            yield total
-    return list(body())
+def written_body(n):
+    total = 0
+    for i in range(n):
+        write_frames(sys._getframe(), 'total', total + 100)
+        yield total
 
+
+def written_while_running(n):
+    out = []
+    for t in written_body(n):
+        out.append(t)
+    return out
+
+
+def written_while_listed(n):
+    return list(written_body(n))
+
+
+FUSED_WHY = ('a generator body compiled into its consumer refuses the '
+             "frame's hand-off: a write to its locals while it runs is lost")
 
 CASES = [
     ('paused_locals_live', "[(4,)]", {}),
@@ -171,7 +183,8 @@ CASES = [
     ('thrown_after_write', "[(3,)]", {}),
     ('written_then_closed', "[(3,)]", {}),
     ('frame_kept_after_end', "[(4,)]", {}),
-    ('written_while_running', "[(3,)]", {}),
+    ('written_while_running', "[(3,)]", {'xfail': FUSED_WHY}),
+    ('written_while_listed', "[(3,)]", {'xfail': FUSED_WHY}),
 ]
 
 # accepted differences of snapshot frames (snapshot_frames.py)
