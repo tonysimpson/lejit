@@ -219,6 +219,10 @@ SKIPPED = {
         'test.test_capi.test_exceptions.Test_ErrSetAndRestore.test_err_formatunraisable',
     "an inlined frame's f_locals is empty once its call has returned":
         'test.test_frame.TestFrameLocals.test_constructor',
+    "a compiled frame's frame object held after its call has ended has no "
+    'locals':
+        'test.test_generators.GeneratorDeallocTest.test_frame_outlives_generator '
+        'test.test_generators.GeneratorDeallocTest.test_frame_locals_outlive_generator',
     "sys.settrace on 3.12 sees an async for loop's exception events "
     'differently':
         'test.test_sys_settrace.*.test_20_async_for_loop',
