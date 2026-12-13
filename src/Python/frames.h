@@ -571,18 +571,26 @@ EXTERNVAR code_t *le_handoff_stub;
    a generator's, has been made real, and every compiled frame waiting in a
    call holding it goes on after it in code compiled for that, through
    le_switch_stub, which calls le_switch_returned as le_handoff_stub calls
-   le_handoff_returned. le_switch_compile_begin and _end are around a compile
-   of the code after a call at its return site for the frame of frame base
-   'base': _end says whether a switch reached the frame meanwhile. */
+   le_handoff_returned. */
 EXTERNFN void
 le_holders_switch(void *c);
 EXTERNFN le_handoff_return_t
 le_switch_returned(long *sp, long *saved, long k);
 EXTERNVAR code_t *le_switch_stub;
-EXTERNFN int
-le_switch_compile_begin(char *base);
-EXTERNFN bool
-le_switch_compile_end(int at);
+/* A compile from run time for the frame of frame base 'base' (a stub's,
+   a respawn's, a return site's), open from le_compile_begin to
+   le_compile_end, 'c' on the compiling thread's stack: whether a holder
+   switch reached the frame meanwhile, or a hand-off, for which the code
+   is compiled again, to go on to where ceval takes the frame over. */
+typedef struct le_compiling_s {
+    char *base;
+    bool switched, handed_off, outer_handoff;
+    struct le_compiling_s *next, *outer;
+} le_compiling_t;
+EXTERNFN void
+le_compile_begin(le_compiling_t *c, char *base);
+EXTERNFN void
+le_compile_end(le_compiling_t *c);
 
 /* A generator's frames (frames.c, "Generators"). le_gen_body_frame: the
    frame object of the body of a started, unfinished generator whose words

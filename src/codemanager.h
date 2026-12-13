@@ -436,6 +436,12 @@ typedef struct le_compiler_s {
     parked_state_t *offered_ps;
     PsycoObject *offered_po;
     bool keep_facts;
+    /* the code a stub compiles is compiled again for a frame handed off
+       while it compiled (Python/frames.h:le_compile_begin): it goes on to
+       where ceval takes the frame over, and nothing lists it */
+    bool handoff_compile;
+    /* the innermost of those compiles open on the thread */
+    struct le_compiling_s *compiling;
     /* pycompiler.c's entry guard being respawned */
     struct changed_global_s *respawning_global;
     /* the return site whose call's block ended at 'room_at', which wants

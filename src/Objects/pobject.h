@@ -79,21 +79,22 @@ Psyco_ClassMutable(PyTypeObject *tp)
     return Psyco_TypeMutable(tp) || PyType_IsSubtype(tp, &PyModule_Type);
 }
 
-/* Whether a call this instruction made, which may have run Python code
-   (po->pr.class_unchecked), may have changed what was read of a or b when
-   compiling: a mutable one's class, or a class's slots. The instruction
-   forgets the known types only when it ends, so what is left of it is
-   CPython's function, which reads them again. */
+/* Whether what was read of a or b when compiling, earlier in this
+   instruction, may have changed since: a class's slots, after a call that
+   may have run Python code (po->pr.python_call), as assigning a class's
+   attributes hands no frame to ceval; or a mutable one's class, in a
+   hand-off's replay (po->pr.class_unchecked). What is left of the
+   instruction is then CPython's function, which reads them again. */
 PSY_INLINE bool
 Psyco_TypesStale(PsycoObject *po, PyTypeObject *a, PyTypeObject *b)
 {
-    return po->pr.class_unchecked &&
+    return (po->pr.python_call || po->pr.class_unchecked) &&
            (Psyco_ClassMutable(a) || Psyco_ClassMutable(b));
 }
 
-/* After code that may assign __class__ (po->pr.class_unchecked), forgets
-   the run-time values' known types that can change, and the constants'.
-   Called between instructions and before a direct call. */
+/* In a hand-off's replay (po->pr.class_unchecked), forgets the run-time
+   values' known types that can change, and the constants'. Called
+   between instructions and before a direct call. */
 EXTERNFN void
 Psyco_ForgetClasses(PsycoObject *po);
 

@@ -104,14 +104,14 @@ Psyco_KnownType(vinfo_t *vi)
 }
 
 /* A promoted type is a known field of a run-time value
-   (iOB_TYPE), kept while the value lives, but assigning __class__ changes
-   it. So after an instruction that emitted a call that may run Python
-   code (po->pr.class_unchecked), the known types that can change are
-   forgotten, and their next use promotes again, as are the
-   constants' checked types (Psyco_ConstantType). A decref that may
-   dealloc counts as such a call (a __del__). Depends only on the
-   compile-time state, so a replay forgets the same. Not seen: a finaliser
-   run by a collection that a CfPure function's allocation starts.
+   (iOB_TYPE), kept while the value lives, across calls and frees:
+   assigning __class__ hands every compiled frame to ceval
+   (Python/frames.c:class_set). The replay of the rest of an instruction
+   to where ceval takes the frame over (po->pr.class_unchecked) forgets the
+   known types that can change as each instruction ends, and their next
+   use promotes again, as are the constants' checked types
+   (Psyco_ConstantType). Depends only on the compile-time state, so a
+   replay forgets the same.
    Item iOB_TYPE of a run-time value is its type, as
    dispatcher.c:compatible_unused_fact assumes; a promoted one is an object
    (SkFlagPyObj), and only builtin types are asserted without the flag.
@@ -205,7 +205,10 @@ Psyco_ForgetClasses(PsycoObject *po)
 {
     if (!po->pr.class_unchecked)
         return;
-    po->pr.class_unchecked = 0;
+    /* a hand-off's replay reads classes again until it hands the frame
+       over, the instructions of levels out from the call's included */
+    if (!po->pr.handing_off)
+        po->pr.class_unchecked = 0;
     forget_mutable_types(po, &po->vlocals, true);
 }
 
@@ -226,9 +229,10 @@ Psyco_ForgetConstantClass(PsycoObject *po, vinfo_t *v)
 
 /* A constant object (a global never rebound, a class attribute, a
    default argument, a promoted value) may have its __class__ assigned, so
-   its type is known only behind a run-time check, a fact of the constant
-   that is forgotten as a run-time value's type is (Psyco_ForgetClasses)
-   and at the start of each block (Psyco_ForgetConstantClasses). Only
+   its type is known only behind a run-time check at the start of each
+   block (Psyco_ForgetConstantClasses), as the code serves every frame that
+   reaches it; within a block a frame relies on it, as on a run-time
+   value's, until a __class__ assignment hands the frame to ceval. Only
    classes that object_set_class can change are checked.
    The checks form a chain: the k-th compares ob_type with the k-th type
    recorded for the object, and its failure branch, compiled when it first
@@ -3399,9 +3403,6 @@ inline_store(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, vinfo_t *v,
         s.miss_glue = managed_store_miss_glue;
     }
 #endif
-    /* the old value's dealloc may run Python */
-    if (!fresh)
-        po->pr.class_unchecked = 1;
     psyco_inline_store_begin(po, &s);
     if (runtime_condition_f(po, CC_NE)) {
         PycException_Raise(po, vinfo_new(VirtualTime_New(&ERtPython)), NULL);
@@ -3430,7 +3431,6 @@ slot_store(PsycoObject *po, vinfo_t *obj, long offset, vinfo_t *v)
         return NULL;
     }
     consume_reference(po, v);
-    po->pr.class_unchecked = 1;
     psyco_xdecref_v(po, old);
     vinfo_decref(old, po);
     return VINFO_OK;
@@ -5046,11 +5046,25 @@ cimpl_word_real(le_compact_t **word)
     return le_compact_real(*word);
 }
 
+/* v, taken back after a call, has the class 'tp' it had before (a dict
+   where 'dict'): assigning __class__ meanwhile hands the frame to ceval */
+static void
+class_kept(PsycoObject *po, vinfo_t *v, PyTypeObject *tp, bool dict)
+{
+    if (dict) {
+        Psyco_AssertType(po, v, &PyDict_Type);
+        return;
+    }
+    Py_INCREF(tp);
+    vinfo_setitem(po, v, iOB_TYPE,
+                  vinfo_new(CompileTime_NewSk(sk_new((long)tp, SkFlagPyObj))));
+}
+
 /* Shared virtual instance v made real from the block of its word, which
    another frame of the call made. Real, not the block, whose layout would
    be read past the call and so promoted, which starts the instruction,
-   and the call in it, again; its class is a hint (forget_mutable_type),
-   for a guard, as the callee may have changed it. False on an error. */
+   and the call in it, again; its class is the one it had. False on an
+   error. */
 static bool
 word_real(PsycoObject *po, vinfo_t *v)
 {
@@ -5064,15 +5078,7 @@ word_real(PsycoObject *po, vinfo_t *v)
     /* v, in place, for every holder of it */
     vinfo_array_shrink(po, v, 0);
     vinfo_move(po, v, w);
-    /* a dict's class can't change */
-    if (dict) {
-        Psyco_AssertType(po, v, &PyDict_Type);
-        return true;
-    }
-    Py_INCREF(tp);
-    if (v->type_hint != NULL)
-        sk_decref(v->type_hint);
-    v->type_hint = sk_new((long)tp, SkFlagPyObj);
+    class_kept(po, v, tp, dict);
     return true;
 }
 
@@ -5086,8 +5092,7 @@ block_value(PsycoObject *po, vinfo_t *block, vinfo_t *lender, bool taken);
    instance dropped after the call costs no more than its block's count;
    in this instruction one that needs its layout is made real instead
    (iCOMPACT_TAKEN). Real where C code made the block real. Its class
-   before the call is a hint either way, as word_real's. False on an
-   error. */
+   is the one it had, as word_real's. False on an error. */
 static bool
 word_compact(PsycoObject *po, vinfo_t *v, int word)
 {
@@ -5113,15 +5118,7 @@ word_compact(PsycoObject *po, vinfo_t *v, int word)
         vinfo_decref(taken, po);
         po->pr.compact_taken = 1;
     }
-    /* a dict's class can't change: known, for the compact dict paths */
-    if (dict) {
-        Psyco_AssertType(po, v, &PyDict_Type);
-        return true;
-    }
-    Py_INCREF(tp);
-    if (v->type_hint != NULL)
-        sk_decref(v->type_hint);
-    v->type_hint = sk_new((long)tp, SkFlagPyObj);
+    class_kept(po, v, tp, dict);
     return true;
 }
 
@@ -6168,8 +6165,8 @@ seen_before(vinfo_array_t **seen, vinfo_t *v)
 
 /* After a call that may run Python, each compact instance in 'a' whose
    block the callee, or C code it called, made real is made real here too,
-   its class forgotten (forget_mutable_type): the callee may have assigned
-   __class__. Each is checked once, however many places hold it ('seen').
+   its class kept: assigning __class__ hands the frame to ceval. Each is
+   checked once, however many places hold it ('seen').
    A generator's block only where 'gens': making one real switches the
    frames that hold it to code compiled for that (Python/frames.c, "The
    holder switch"), which checks them. */
@@ -6204,11 +6201,8 @@ after_call_walk(PsycoObject *po, vinfo_array_t *a, int depth,
         cc = compact_reread(po, v);
         if (cc == CC_ERROR)
             return false;
-        if (runtime_condition_f(po, cc)) {
-            if (!compact_real(po, v))
-                return false;
-            forget_mutable_type(po, v, true);
-        }
+        if (runtime_condition_f(po, cc) && !compact_real(po, v))
+            return false;
     }
     return true;
 }
@@ -6418,11 +6412,10 @@ compact_check_head(PsycoObject *po, vinfo_t *obj, le_layout_t **pl)
         if (cc == CC_ERROR)
             return -1;
         if (runtime_condition_f(po, cc)) {
-            /* C code made it real, and Python may have assigned its
-               __class__ since */
+            /* C code made it real: its class is still the block's, as
+               assigning __class__ hands the frame to ceval */
             if (!compute_vinfo(obj, po))
                 return -1;
-            forget_mutable_type(po, obj, true);
             return 0;
         }
     }
