@@ -5567,12 +5567,11 @@ compact_real(PsycoObject *po, vinfo_t *v)
        its __init__ hadn't run (compact.c:standin_real) */
     if (tp != NULL && le_standin_builtin((PyObject *)tp) != NULL)
         tp = NULL;
-    bool own = compact_own_layout(v);
     if (!PsycoCompact_OwnBorrowed(po, NULL))
         return false;
     /* noted, as it may run a standin's __real__ (its own or a part's),
        whose return walks the frames */
-    r = psyco_generic_call(po, le_compact_real,
+    r = psyco_generic_call(po, le_compact_real_held,
                            CfCommonNewRefPyObject | CfNoPython | CfWalks, "v",
                            v->array->items[iCOMPACT_BLOCK]);
     if (r == NULL)
@@ -5585,9 +5584,11 @@ compact_real(PsycoObject *po, vinfo_t *v)
             po, v, iOB_TYPE,
             vinfo_new(CompileTime_NewSk(sk_new((long)tp, SkFlagPyObj))));
     }
-    /* a generator's block it reached was made real with it, which nothing
-       tests for at the generator's steps */
-    return own || gens_walk(po, &po->vlocals, 0);
+    /* a generator's block it reached was made real with it, or the block
+       itself held in another place, which nothing tests for at the
+       generator's steps; nor is this frame handed off for it as a holder
+       (genreal.c:le_compact_real_held) */
+    return gens_walk(po, &po->vlocals, 0);
 }
 
 static bool
@@ -6306,16 +6307,13 @@ DEFINEFN
 bool
 PsycoInstance_AfterCall(PsycoObject *po, vinfo_array_t *args)
 {
-    bool gens = po->pr.holders_switched;
-    po->pr.holders_switched = 0;
-    return after_call(po, args, gens);
+    return after_call(po, args, po->pr.handing_off != 0);
 }
 
 DEFINEFN
 bool
 PsycoInstance_AfterPause(PsycoObject *po)
 {
-    po->pr.holders_switched = 0;
     return after_call(po, NULL, true);
 }
 

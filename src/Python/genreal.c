@@ -775,16 +775,22 @@ word_take(uintptr_t *slot)
     return o;
 }
 
-/* each compact one of the 'n' words from 'slots' made real; -1 with an
-   exception */
+static PyObject *
+unheld_real(le_compact_t *c);
+
+/* each compact one of the 'n' words from 'slots' made real; where the
+   block holding them is held by no compiled frame ('unheld'), so is one
+   it holds the only reference to. -1 with an exception */
 static int
-words_real(uintptr_t *slots, int n)
+words_real(uintptr_t *slots, int n, bool unheld)
 {
     int i;
     PyObject *r;
     for (i = 0; i < n; i++)
         if (slots[i] & LE_COMPACT_TAG) {
-            r = le_compact_real((le_compact_t *)(slots[i] - LE_COMPACT_TAG));
+            le_compact_t *b = (le_compact_t *)(slots[i] - LE_COMPACT_TAG);
+            r = unheld && LE_COMPACT_COUNT(b) == 1 ? unheld_real(b)
+                                                   : le_compact_real(b);
             if (r == NULL)
                 return -1;
             Py_DECREF(r); /* the block holds it */
@@ -908,9 +914,15 @@ params_put(PyGenObject *gen, PyFunctionObject *func, uintptr_t *params, int n)
 DEFINEVAR long le_stat_gen_real;
 #endif
 
-/* the block le_gen_new_made_real is making real, whose holders aren't
-   looked for; a block its parameters hold is made real with a search */
+/* the block being made real that no compiled frame but the caller can
+   hold, whose holders aren't looked for (le_gen_new_made_real,
+   le_compact_real_held); a block its parameters hold is made real with a
+   search */
 static le_compact_t *made_new;
+/* the frame base of the compiled frame making real a block it holds
+   (le_compact_real_held), which checks its generators' blocks after the
+   call (pobject.c:compact_real): no holder to hand off */
+static char *maker_base;
 
 DEFINEFN PyObject *
 le_gen_make_real(le_compact_t *c)
@@ -921,7 +933,8 @@ le_gen_make_real(le_compact_t *c)
     int state = le_gen_state(from->call), n = params_of(co);
     PyGenObject *gen;
     if (state == LE_GEN_CREATED &&
-        words_real(BLOCK_PARAMS(c), n + (le_gen_iter_start(co) != 0)) < 0)
+        words_real(BLOCK_PARAMS(c), n + (le_gen_iter_start(co) != 0),
+                   c == made_new) < 0)
         return NULL;
     /* a parameter holding it made it real already, through the cycle
        (compact.c:real_of) */
@@ -960,14 +973,30 @@ le_gen_make_real(le_compact_t *c)
        keeps only its link to it (compact.c:free_made_real) */
     Py_DECREF(func);
     c->slots[2] = 0;
-    /* the compiled frames that hold it go on with the real one */
+    /* the compiled frames that hold it go on in ceval */
     if (c != made_new)
-        le_holders_switch(c);
+        le_holders_hand_off(c, maker_base);
     return (PyObject *)gen;
 }
 
 DEFINEFN PyObject *
-le_gen_new_made_real(le_compact_t *c)
+le_compact_real_held(le_compact_t *c)
+{
+    char *outer = maker_base;
+    PyObject *r;
+    /* the caller's reference the only one: no other frame holds it */
+    if (LE_COMPACT_COUNT(c) == 1)
+        return unheld_real(c);
+    /* the caller's frame base, above the return address of its call,
+       where the thread's walks start (frames.c) */
+    maker_base = ((char **)le_thread_state_get()->current_frame - 1)[1];
+    r = le_compact_real(c);
+    maker_base = outer;
+    return r;
+}
+
+static PyObject *
+unheld_real(le_compact_t *c)
 {
     le_compact_t *outer = made_new;
     PyObject *g;
@@ -975,6 +1004,12 @@ le_gen_new_made_real(le_compact_t *c)
     g = le_compact_real(c);
     made_new = outer;
     return g;
+}
+
+DEFINEFN PyObject *
+le_gen_new_made_real(le_compact_t *c)
+{
+    return unheld_real(c);
 }
 
 #if LE_HAS_OPCODE_RETURN_GENERATOR
