@@ -181,9 +181,7 @@ free_list_count_add(code_t *code, const le_free_list_t *fl, reg_t t, int by)
 }
 
 /*   RG = [class's free]; test RG, RG; je SLOW
-     t = the list; rax = [t + count]; cmp [t + limit], rax; je SLOW
-     [class's free] = [RG]; [class's count] -= 1; [t + count] = rax + 1
-     [[t + blocks] + 8 * rax] = RG; [RG + head] = layout | rax << index
+     [class's free] = [RG]; [RG + head] = layout
      [RG + meta] = 1 (the count, the maker's); [RG + id] = 0; jmp DONE
    SLOW: (live XMM saved) call LeBlock_New(layout); RG = rax
    DONE: test RG, RG
@@ -199,8 +197,8 @@ psyco_compact_new(PsycoObject *po, le_layout_t *layout)
     char xmm_call = po->xmm_call;
     int xmm_live, xmm_area = 0;
     vinfo_t *v;
-    reg_t rg, t = REG_TRANSIENT_1, kept = REG_TRANSIENT_2;
-    code_t *empty = NULL, *full = NULL, *done = NULL;
+    reg_t rg, kept = REG_TRANSIENT_2;
+    code_t *empty = NULL, *done = NULL;
     if (!is_respawning(po) && po->codelimit - po->code < 256)
         PsycoObject_EmergencyCodeRoom(po);
     BEGIN_CODE
@@ -219,32 +217,20 @@ psyco_compact_new(PsycoObject *po, le_layout_t *layout)
                        "the class's free list is its first word");
         _Static_assert(offsetof(le_compact_t, head) == 0,
                        "a free block's head is the next");
-        _Static_assert(offsetof(le_block_class_t, count) < 128,
-                       "the class's count is at an 8-bit offset");
+        /* a layout is below 2 GB: its address is a sign-extended
+           immediate */
+        extra_assert((uintptr_t)layout < ((uintptr_t)1 << 31));
         MOV_R_I(kept, (long)&cls->free);
         MOV_R_A(rg, kept);
         TEST_R_R(rg, rg);
         code = short_jump(code, CC_E, &empty);
-        MOV_R_I(t, (long)&le_compact_blocks);
-        MOV_R_O8(REG_X64_RAX, t, offsetof(le_block_list_t, nblocks));
-        CMP_R_O8(REG_X64_RAX, t, offsetof(le_block_list_t, limit));
-        code = short_jump(code, CC_E, &full);
         MOV_R_A(REG_X64_RCX, rg);
         MOV_A_R(kept, REG_X64_RCX);
-        SUB_O8_I8(kept, offsetof(le_block_class_t, count), 1);
-        LEA_R_O(REG_X64_RCX, REG_X64_RAX, 1);
-        MOV_O_R(t, offsetof(le_block_list_t, nblocks), REG_X64_RCX);
-        MOV_R_A(t, t); /* blocks is the first word */
-        MOV_X8_R(t, 0, REG_X64_RAX, 8, rg);
-        SHIFT_LEFT_BY(REG_X64_RAX, LE_INDEX_SHIFT);
-        MOV_R_I(REG_X64_RCX, (long)layout);
-        OR_R_R(REG_X64_RAX, REG_X64_RCX);
-        MOV_A_R(rg, REG_X64_RAX);
+        MOV_O_I32(rg, offsetof(le_compact_t, head), (long)layout);
         MOV_O_I32(rg, offsetof(le_compact_t, meta), 1);
         MOV_O_I32(rg, offsetof(le_compact_t, id), 0);
         code = near_jump(code, CC_ALWAYS_TRUE, &done);
         short_jump_land(code, empty);
-        short_jump_land(code, full);
     }
     if (xmm_live > 0) {
         code = xmm_save_live(po, code, &xmm_area);
@@ -273,7 +259,7 @@ psyco_compact_new(PsycoObject *po, le_layout_t *layout)
    le_reserve's pop where the class has one free; the caller writes the
    first word. Checked builds always call. */
 DEFINEFN vinfo_t *
-psyco_reserve_take(PsycoObject *po, le_block_class_t *cls)
+psyco_reserve_take(PsycoObject *po, le_reserve_class_t *cls)
 {
     char xmm_call = po->xmm_call;
     int xmm_live, xmm_area = 0;
@@ -300,7 +286,11 @@ psyco_reserve_take(PsycoObject *po, le_block_class_t *cls)
         code = short_jump(code, CC_E, &empty);
         MOV_R_A(REG_X64_RCX, rg);
         MOV_A_R(kept, REG_X64_RCX);
-        SUB_O8_I8(kept, offsetof(le_block_class_t, count), 1);
+        _Static_assert(offsetof(le_reserve_class_t, free) == 0,
+                       "the class's free list is its first word");
+        _Static_assert(offsetof(le_reserve_class_t, count) < 128,
+                       "the class's count is at an 8-bit offset");
+        SUB_O8_I8(kept, offsetof(le_reserve_class_t, count), 1);
         code = near_jump(code, CC_ALWAYS_TRUE, &done);
         short_jump_land(code, empty);
     }
@@ -861,14 +851,12 @@ decref_dealloc_calling(code_t *code, PsycoObject *po, reg_t rg,
 
 /* Block RG, a generator's of layout 'l' as last checked, at count zero,
    freed as le_block_dealloc frees it where it has ended, with nothing but
-   its function to let go, a reference that isn't the last, and its class's
-   free list not full: the function let go, the block pushed on the list
-   (blockmem.h), its
-   entry in the list of blocks a hole (compact.c:list_hole). A generator's
-   block has no id. Anything else goes to 'slow', which
-   calls le_block_dealloc. An ended block holds nothing after its function
-   (the start took its parameters, or ending unstarted let go of them all,
-   its function too). Uses the registers C calls may change: no tracked
+   its function to let go, a reference that isn't the last: the function
+   let go, the block pushed on its class's free list (blockmem.h), its
+   count left 0. A generator's block has no id. Anything else goes to 'slow',
+   which calls le_block_dealloc. An ended block holds nothing after its
+   function (the start took its parameters, or ending unstarted let go of them
+   all, its function too). Uses the registers C calls may change: no tracked
    value is in one. */
 static code_t *
 gen_block_free(code_t *code, PsycoObject *po, reg_t rg, le_layout_t *l,
@@ -876,8 +864,7 @@ gen_block_free(code_t *code, PsycoObject *po, reg_t rg, le_layout_t *l,
 {
     le_block_class_t *cls = l->cls;
     reg_t func = REG_TRANSIENT_1, at = REG_TRANSIENT_2;
-    reg_t index = REG_X64_RAX, list = REG_X64_RCX, blocks = REG_X64_RDX;
-    code_t *loop, *not_last, *empty, *ended, *young_kept, *done;
+    reg_t next = REG_X64_RCX;
     MOV_R_I(at, (long)LE_GEN_FINISHED_STUB(le_gen_layout_kind(l)));
     CMP_R_O8(at, rg, BLOCK_SLOT_AT(0));
     FAR_COND_JUMP_TO(slow, CC_NE);
@@ -895,12 +882,6 @@ gen_block_free(code_t *code, PsycoObject *po, reg_t rg, le_layout_t *l,
     CMP_I8_A(1, func);
 #endif
     FAR_COND_JUMP_TO(slow, CC_E);
-    /* its class's list full: given back, in C */
-    _Static_assert(offsetof(le_block_class_t, free) == 0,
-                   "the class's free list is its first word");
-    MOV_R_I(at, (long)&cls->free);
-    CMP_I32_O(LE_BLOCKS_KEPT_MOST, at, offsetof(le_block_class_t, count));
-    FAR_COND_JUMP_TO(slow, CC_NB);
 
     /* freed: nothing goes to C from here */
 #if LE_HAS_IMMORTAL_OBJECTS
@@ -909,40 +890,12 @@ gen_block_free(code_t *code, PsycoObject *po, reg_t rg, le_layout_t *l,
     SUB_A_I8(func, 1);
 #endif
     MOV_O_I32(rg, BLOCK_SLOT_AT(2), 0);
-    MOV_R_A(index, rg);
-    SHIFT_RIGHT_BY(index, LE_INDEX_SHIFT);
-    MOV_R_A(list, at);
-    MOV_A_R(rg, list);
+    _Static_assert(offsetof(le_block_class_t, free) == 0,
+                   "the class's free list is its first word");
+    MOV_R_I(at, (long)&cls->free);
+    MOV_R_A(next, at);
+    MOV_A_R(rg, next);
     MOV_A_R(at, rg);
-    ADD_O8_I8(at, offsetof(le_block_class_t, count), 1);
-    /* list_hole: the entry a hole, then, where it was the last, the list
-       ends before every hole at its end */
-    MOV_R_I(list, (long)&le_compact_blocks);
-    MOV_R_A(blocks, list); /* blocks is the first word */
-    XOR_R_R(at, at);
-    MOV_X8_R(blocks, 0, index, 8, at);
-    LEA_R_O(func, index, 1);
-    CMP_R_O8(func, list, offsetof(le_block_list_t, nblocks));
-    code = short_jump(code, CC_NE, &not_last);
-    TEST_R_R(index, index);
-    code = short_jump(code, CC_E, &empty);
-    loop = code;
-    CMP_R_X8(at, blocks, -(long)sizeof(le_compact_t *), index, 8);
-    code = short_jump(code, CC_NE, &ended);
-    SUB_O8_I8(list, offsetof(le_block_list_t, holes), 1);
-    SUB_R_I8(index, 1);
-    SHORT_COND_JUMP_TO(loop, CC_NE);
-    short_jump_land(code, empty);
-    short_jump_land(code, ended);
-    MOV_O_R(list, offsetof(le_block_list_t, nblocks), index);
-    CMP_R_O8(index, list, offsetof(le_block_list_t, young));
-    code = short_jump(code, CC_uLE, &young_kept);
-    MOV_O_R(list, offsetof(le_block_list_t, young), index);
-    short_jump_land(code, young_kept);
-    code = short_jump(code, CC_ALWAYS_TRUE, &done);
-    short_jump_land(code, not_last);
-    ADD_O8_I8(list, offsetof(le_block_list_t, holes), 1);
-    short_jump_land(code, done);
     return code;
 }
 
