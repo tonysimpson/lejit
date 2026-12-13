@@ -1455,6 +1455,19 @@ object_new_ok(PyTypeObject *tp)
 }
 static psyco_template_t object_new_call = {object_new_ok};
 
+/* The same test of tp's static base alone: a real instance, of tp known
+   (one with __slots__, or one LeJIT's instances don't cover) */
+static bool
+object_new_base_ok(PyTypeObject *tp)
+{
+    PyTypeObject *base = tp;
+    while (base != NULL && base->tp_new == slot_tp_new)
+        base = base->tp_base;
+    return base != NULL && base->tp_new == PyBaseObject_Type.tp_new &&
+           (tp->tp_flags & Py_TPFLAGS_HEAPTYPE);
+}
+static psyco_template_t object_new_real = {object_new_base_ok};
+
 /* tp_new_wrapper: object.__new__(cls), however reached (explicit,
    cls.__new__ or super()), for a class known now, with no other argument
    (object_new's errors are for more): LeJIT's own instance, as a class
@@ -1475,9 +1488,9 @@ object_new_call_meta(PsycoObject *po, vinfo_t *vself, vinfo_t *vargs,
         if (is_compiletime(vcls->source)) {
             source_known_t *sk = CompileTime_Get(vcls->source);
             sk_mark_used(po, sk);
-            if (PyType_Check((PyObject *)sk->value))
-                switch (PsycoInstance_New(po, (PyTypeObject *)sk->value,
-                                          &object_new_call, &vobj)) {
+            if (PyType_Check((PyObject *)sk->value)) {
+                PyTypeObject *tp = (PyTypeObject *)sk->value;
+                switch (PsycoInstance_New(po, tp, &object_new_call, &vobj)) {
                     case 1:
                         return vobj;
                     case -1:
@@ -1485,6 +1498,24 @@ object_new_call_meta(PsycoObject *po, vinfo_t *vself, vinfo_t *vargs,
                     default:
                         break;
                 }
+                switch (Psyco_TemplateGuard(po, tp, &object_new_real)) {
+                    case 1:
+                        vobj = psyco_generic_call(po, psyco_object_new_checked,
+                                                  CfCommonNewRefPyObject, "l",
+                                                  (long)tp);
+                        if (vobj != NULL) {
+                            Py_INCREF(tp);
+                            vinfo_setitem(po, vobj, iOB_TYPE,
+                                          vinfo_new(CompileTime_NewSk(sk_new(
+                                              (long)tp, SkFlagPyObj))));
+                        }
+                        return vobj;
+                    case -1:
+                        return NULL;
+                    default:
+                        break;
+                }
+            }
         }
     }
     if (vkw == NULL)
