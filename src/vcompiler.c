@@ -1312,17 +1312,15 @@ psyco_compile(PsycoObject *po, mergepoint_t *mp, bool continue_compilation)
             return psyco_compile(po, mp, continue_compilation);
         }
 
-        /* a second block at this merge point: large int constants become
-           run-time objects first, and at a loop head signs are forgotten,
-           and so are counters' values, which a pass changes, unless the
-           loop is reached from before it and isn't long, for its passes
+        /* a second block at this merge point: at a loop head signs are
+           forgotten, and so are counters' values, which a pass changes, unless
+           the loop is reached from before it and isn't long, for its passes
            compiled straight (loop_unrolls). Replay-safe for the same
            reasons as the cap. */
-        else if (mp != NULL && mp->blocks > 0 &&
-                 (psyco_unpromote_large_ints(po) ||
-                  (mp->loop_head && (((!po->loop_entry || mp->loop_long) &&
-                                      psyco_forget_counters(po)) ||
-                                     psyco_forget_signs(po)))))
+        else if (mp != NULL && mp->blocks > 0 && mp->loop_head &&
+                 (((!po->loop_entry || mp->loop_long) &&
+                   psyco_forget_counters(po)) ||
+                  psyco_forget_signs(po)))
             return psyco_compile(po, mp, continue_compilation);
 
         else if (mp_capped(mp) && psyco_forget_values(po, &mp->entries))
@@ -1432,9 +1430,8 @@ psyco_compile_code(PsycoObject *po, mergepoint_t *mp)
                                     &po->codelimit);
     po->code = insn_code_label(codebuf->codestart);
 
-    if (compile_now && mp != NULL && mp->blocks > 0 &&
-        (psyco_unpromote_large_ints(po) ||
-         (mp->loop_head && psyco_forget_counters(po))))
+    if (compile_now && mp != NULL && mp->blocks > 0 && mp->loop_head &&
+        psyco_forget_counters(po))
         code1 = psyco_compile(po, mp, false);
     else if (compile_now && mp_capped(mp) &&
              psyco_forget_values(po, &mp->entries))

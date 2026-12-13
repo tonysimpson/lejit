@@ -6,9 +6,9 @@
  *  - psyco_compatible: a linear scan of the snapshots. Fixed constants
  *    (SkFlagFixed) must match exactly; other differing constants are returned
  *    in 'diff' to be un-promoted, and so is a virtual int's known value where
- *    the snapshot's is run-time. Before comparing, canonical_int writes
- *    a constant small int or bool in a local as a virtual int, so the two
- *    forms of a counter compare. A return-address test
+ *    the snapshot's is run-time. Before comparing, normal_form writes
+ *    a constant int, bool or float in a local as a virtual number, so the
+ *    two forms of a counter compare. A return-address test
  *    (compare_return_address) rejects otherwise good matches whose
  *    return-address slot differs: a callee returns with a plain 'ret'.
  *    A run-time value's known field that the snapshot lacks is dropped if
@@ -3194,23 +3194,25 @@ compare_return_address(vinfo_t *a, RunTimeSource bsource, alignment_test_t *t)
         t->match = getstack(a->source) == getstack(bsource);
 }
 
-/* One form for small ints and bools at merge points:
-   a local or stack slot holding a constant int object becomes a virtual int
-   with that constant value, the form arithmetic produces. Otherwise "still
-   the constant 0" and "a virtual int" never match, and every combination of
-   them starts a new block. Only small ints and bools, which PyLong_FromLong
-   and PyBool_FromLong return as the same object when computed, so identity
-   is kept; never a fixed (promoted) constant. Only locals: they always hold
-   an object (LOAD_CONST's constants have no SkFlagPyObj to tell). Done
-   from the state alone, before both the comparison and the snapshot: a
-   respawn replay starts from the rewritten snapshot.
+/* One form for numbers at merge points: a local holding a constant
+   int that fits a word, a bool or a float (not a NaN, which is found by
+   identity) becomes the virtual int, bool or float of that value, the
+   form a run-time value of its kind takes. Otherwise "still the
+   constant" and "a virtual number" never match, and every combination of
+   them starts a new block. The object made real from it is a new one
+   where CPython doesn't cache it, so `is` against the constant may be
+   False (accepted, as for numbers in containers). Never a fixed
+   (promoted) constant. Only locals: they always hold an object
+   (LOAD_CONST's constants have no SkFlagPyObj to tell). Done from the
+   state alone, before both the comparison and the snapshot: a respawn
+   replay starts from the rewritten snapshot.
    The vinfo is rewritten in place only if locals are all that hold it.
    Otherwise it is also a known field of something, often of a constant
    ('a, b = t' with a constant tuple t, an inlined call's constant
    argument), which must stay constant there (vcompiler.c:coherent_array):
-   the locals holding it get a new virtual int instead. */
+   the locals holding it get a new virtual number instead. */
 static void
-canonical_int(PsycoObject *po, int index)
+normal_form(PsycoObject *po, int index)
 {
     vinfo_t *a = LOC_LOCALS_PLUS[index];
     vinfo_t *v;
@@ -3218,7 +3220,7 @@ canonical_int(PsycoObject *po, int index)
     PyObject *o;
     source_virtual_t *sv;
     long value;
-    int i, in_locals, nlocals = le_code_nlocals(po->pr.co);
+    int i, in_locals, total, item, nlocals = le_code_nlocals(po->pr.co);
     if (a == NULL || !is_compiletime(a->source))
         return;
     sk = CompileTime_Get(a->source);
@@ -3229,17 +3231,28 @@ canonical_int(PsycoObject *po, int index)
     if (Py_TYPE(o) == &PyBool_Type) {
         sv = &psyco_computed_bool;
         value = o == Py_True;
+        total = LONG_TOTAL;
+        item = iLONG_VALUE;
     }
-    else if (Py_TYPE(o) == &PyLong_Type && -1 <= le_long_size(o) &&
-             le_long_size(o) <= 1) {
-        value = PyLong_AsLong(o);
-        if (value < -5 || value > 256) /* longobject.c's small_ints */
+    else if (Py_TYPE(o) == &PyLong_Type) {
+        int overflow;
+        value = PyLong_AsLongAndOverflow(o, &overflow);
+        if (overflow != 0)
             return;
         sv = &psyco_computed_long;
+        total = LONG_TOTAL;
+        item = iLONG_VALUE;
+    }
+    else if (Py_TYPE(o) == &PyFloat_Type && !isnan(PyFloat_AS_DOUBLE(o))) {
+        double d = PyFloat_AS_DOUBLE(o);
+        memcpy(&value, &d, sizeof(value));
+        sv = &psyco_computed_float;
+        total = FLOAT_TOTAL;
+        item = iFLOAT_OB_FVAL;
     }
     else
         return;
-    /* the locals before 'index' hold no constant small int any more */
+    /* the locals before 'index' hold no such constant any more */
     in_locals = 0;
     for (i = index; i < nlocals; i++) in_locals += LOC_LOCALS_PLUS[i] == a;
     if (a->refcount == in_locals) {
@@ -3250,9 +3263,9 @@ canonical_int(PsycoObject *po, int index)
     }
     else
         v = vinfo_new(VirtualTime_New(sv));
-    v->array = array_new(LONG_TOTAL);
+    v->array = array_new(total);
     v->array->items[iOB_TYPE] = vinfo_new(CompileTime_New((long)Py_TYPE(o)));
-    v->array->items[iLONG_VALUE] = vinfo_new(CompileTime_New(value));
+    v->array->items[item] = vinfo_new(CompileTime_New(value));
     if (v != a)
         for (i = index; i < nlocals; i++)
             if (LOC_LOCALS_PLUS[i] == a) {
@@ -3699,7 +3712,7 @@ psyco_join_layouts(PsycoObject *po, mergepoint_t *mp)
      snapshot never matches two separate ones (compatible_vinfo). So a
      local whose value is shared (a = b = 0) gets its own; for ints only
      small ints and bools, which computing gives back as the same object,
-     so identity is kept (canonical_int); a constant object is loaded as
+     so identity is kept (normal_form); a constant object is loaded as
      the same object either way.
    - If none of that changes anything, locals are widened by whether they
      are bound (widen_unbound), and the attributes of virtual instances in
@@ -3764,36 +3777,6 @@ psyco_forget_values(PsycoObject *po, global_entries_t *ge)
         if (LOC_LOCALS_PLUS[i] != NULL &&
             PsycoInstance_Widen(po, LOC_LOCALS_PLUS[i]))
             changed = true;
-    return changed;
-}
-
-/* A second form at a merge point (vcompiler.c:psyco_compile): each constant
-   int object in a local that canonical_int left alone (outside -5..256)
-   becomes run-time, unless fixed. An int local otherwise takes three forms
-   that never match each other: a small int as a virtual int, a large one as
-   a constant object, and a run-time object once two large constants meet
-   (deltablue's change(v, 17 / 1050 / 5 / 2000)). Un-promoting keeps the
-   very object, so identity is kept; writing it as a virtual int would not
-   (computing it makes a new object). The run-time copy is a load of the
-   constant, no respawn point. Returns whether anything changed. */
-DEFINEFN
-bool
-psyco_unpromote_large_ints(PsycoObject *po)
-{
-    bool changed = false;
-    int i;
-    for (i = 0; i < le_code_nlocals(po->pr.co); i++) {
-        vinfo_t *a = LOC_LOCALS_PLUS[i];
-        source_known_t *sk;
-        if (a == NULL || !is_compiletime(a->source))
-            continue;
-        sk = CompileTime_Get(a->source);
-        if ((sk->refcount1_flags & SkFlagFixed) || sk->value == 0 ||
-            Py_TYPE((PyObject *)sk->value) != &PyLong_Type)
-            continue;
-        psyco_unfix(po, a);
-        changed = true;
-    }
     return changed;
 }
 
@@ -4020,7 +4003,7 @@ psyco_compatible(PsycoObject *po, mergepoint_t *mp)
     bool summarised = false;
     int i;
     psyco_park_offer(NULL, NULL); /* the state may change from here */
-    for (i = 0; i < le_code_nlocals(po->pr.co); i++) canonical_int(po, i);
+    for (i = 0; i < le_code_nlocals(po->pr.co); i++) normal_form(po, i);
     compatible_drop_unused = !le_compiler()->keep_facts;
     compatible_po = po;
     compatible_mp = mp;
