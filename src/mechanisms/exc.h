@@ -30,15 +30,29 @@ PyAPI_FUNC(PyObject *)
     _PyTraceBack_FromFrame(PyObject *tb_next, PyFrameObject *frame);
 #define le_traceback_entry _PyTraceBack_FromFrame
 #else
-/* made as the hidden _PyTraceBack_FromFrame makes it, by the type's
-   constructor: the frame's place in bytes, and a line of -1 for the
-   traceback to find from it */
+/* made by PyTraceBack_Here on a holder exception put in as the one being
+   raised, the one that was put back after: a constructor call would
+   make an argument tuple for every entry */
 static inline PyObject *
 le_traceback_entry(PyObject *tb_next, PyFrameObject *frame)
 {
-    return PyObject_CallFunction((PyObject *)&PyTraceBack_Type, "OOii",
-                                 tb_next == NULL ? Py_None : tb_next, frame,
-                                 PyFrame_GetLasti(frame), -1);
+    static PyObject *holder;
+    PyObject *raised, *tb;
+    if (holder == NULL &&
+        (holder = PyObject_CallNoArgs(PyExc_BaseException)) == NULL)
+        return NULL;
+    raised = PyErr_GetRaisedException();
+    PyException_SetTraceback(holder, tb_next == NULL ? Py_None : tb_next);
+    PyErr_SetRaisedException(Py_NewRef(holder));
+    if (PyTraceBack_Here(frame) < 0) {
+        Py_XDECREF(raised);
+        return NULL;
+    }
+    Py_DECREF(PyErr_GetRaisedException()); /* the holder */
+    tb = PyException_GetTraceback(holder);
+    PyException_SetTraceback(holder, Py_None);
+    PyErr_SetRaisedException(raised);
+    return tb;
 }
 #endif
 #define LE_TSTATE_exc_occurred \

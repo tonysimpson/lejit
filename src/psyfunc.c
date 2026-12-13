@@ -2826,6 +2826,13 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
            locals since (a binding's call) didn't reach */
         if (may_inline)
             po->pr.instances = 1;
+        /* this level's virtual traceback entries are made while it is the
+           one compiled */
+        if (!PsycoException_MakeEntries(po)) {
+            array_delete(fncall.inputvinfos, po);
+            vinfo_decref(vbuiltins, po);
+            return NULL;
+        }
         result = call_with_inline_frame(po, &fncall, vfunc, tail, step);
     }
     else {
@@ -2842,6 +2849,13 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
         vinfo_t *writes = NULL, *kd = NULL;
         int held = 0, k;
         shi.n = 0;
+        /* the callee may read the thread's handled exception */
+        if (!PsycoException_MakeHandled(po)) {
+            psyco_c_level_leave(po, through_c);
+            array_delete(fncall.inputvinfos, po);
+            vinfo_decref(vbuiltins, po);
+            return NULL;
+        }
         /* the **kwargs dict the binding made virtual goes in virtual, with
            no word, as only the callee holds it; made real for an entry
            past its cap, which takes a state it has a block for */
@@ -3221,6 +3235,9 @@ psyco_call_genexpr(PsycoObject *po, vinfo_t *vgen, vinfo_t *acc)
     /* zeroed: gcc can't see that psyco_fatal_msg doesn't return */
     struct fncall_arg_s fncall = {0};
 
+    /* the body may read the thread's handled exception */
+    if (!PsycoException_MakeHandled(po))
+        return NULL;
     if (genexpr_bind(po, vgen, GENEXPR_DIRECT, acc, &fncall) < 0)
         return NULL;
 
@@ -4221,6 +4238,9 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
 {
     vinfo_t *v;
     int r;
+    /* the body may read the thread's handled exception */
+    if (!PsycoException_MakeHandled(po))
+        return NULL;
     /* the frame's instances stay as they are across the step, as across
        a compiled call (psyco_call_pyfunc): a frame read finds them through
        the step's call record, and the frame checks its compact ones after
@@ -4683,7 +4703,10 @@ gen_inline_resume(PsycoObject *po, vinfo_t *vgen)
 {
     PyCodeObject *co = inlgen_code(vgen);
     int n = vgen->array->count - iINLGEN_WORDS - 1, k;
-    vinfo_t *v = vinfo_new(SOURCE_NOT_IMPORTANT), **words;
+    vinfo_t *v, **words;
+    if (!PsycoException_MakeEntries(po))
+        return -1;
+    v = vinfo_new(SOURCE_NOT_IMPORTANT);
     v->array = array_new(TOTAL_LOC_INLINE + n);
     v->array->items[LOC_INLINE_CO] =
         vinfo_new(CompileTime_NewSk(sk_new((long)co, SkFlagFixed)));
@@ -4737,6 +4760,8 @@ gen_inline_try(PsycoObject *po, vinfo_t *vgen, int first_level)
     r = fuse_stopped(po, vgen);
     if (r != 0)
         return r < 0 ? -1 : 0;
+    if (!PsycoException_MakeEntries(po))
+        return -1;
     return gen_inline_start(po, vgen);
 }
 

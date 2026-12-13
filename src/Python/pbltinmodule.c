@@ -18,6 +18,7 @@
 #include "../codegen.h"
 #include "../dispatcher.h"
 #include "../mechanisms/recursion.h"
+#include "../Objects/pexcobject.h"
 
 /* the metas of Python/bltinmodule.c's abs, callable, delattr, divmod,
    getattr, hasattr, hash, id, isinstance, issubclass, len, pow and setattr;
@@ -39,25 +40,6 @@ static PyCFunction cfunc_builtin_next;
 static PyCFunction cfunc_builtin_format;
 static PyCFunction cfunc_builtin_pow;
 static PyCFunction cfunc_builtin_setattr;
-
-/* CPython's code, copied for the metas to call at run time */
-static PyObject *
-cimpl_builtin_hasattr_impl(PyObject *module, PyObject *obj, PyObject *name)
-{
-    PyObject *v;
-    if (!PyUnicode_Check(name)) {
-        PyErr_SetString(PyExc_TypeError, LE_MSG_HASATTR_NAME_NOT_STR);
-        return NULL;
-    }
-    if (le_lookup_attr(obj, name, &v) < 0) {
-        return NULL;
-    }
-    if (v == NULL) {
-        Py_RETURN_FALSE;
-    }
-    Py_DECREF(v);
-    Py_RETURN_TRUE;
-}
 
 static vinfo_t *
 builtin_abs(PsycoObject *po, vinfo_t *module, vinfo_t *x)
@@ -239,6 +221,50 @@ builtin_divmod(PsycoObject *po, vinfo_t *module, vinfo_t *vargs)
     return PsycoNumber_Divmod(po, ARG(0), ARG(1));
 }
 
+/* hasattr(obj, name) ('dflt' NULL) or getattr(obj, name, dflt), name a
+   str: _PyObject_LookupAttr's, a __getattr__ hook inlined where the
+   instruction is a call whose result this is, its AttributeError giving
+   False or the default (LE_INLINE_CONT_ABSENT) */
+static vinfo_t *
+lookup_attr(PsycoObject *po, vinfo_t *obj, vinfo_t *name, vinfo_t *dflt)
+{
+    int tail = po->pr.inline_tail;
+    vinfo_t *v, *r;
+    bool absent;
+    if (tail & LE_INLINE_CONT_CALL) {
+        po->pr.inline_tail = tail | LE_INLINE_CONT_ABSENT;
+        po->pr.inline_op = (const void *)PsycoObject_LookupAttr;
+        po->pr.inline_a = obj;
+        po->pr.inline_b = name;
+        po->pr.inline_dflt = dflt;
+    }
+    v = PsycoObject_LookupAttr(po, obj, name);
+    po->pr.inline_dflt = NULL;
+    if (po->pr.inline_op == (const void *)PsycoObject_LookupAttr) {
+        po->pr.inline_op = NULL;
+        /* not taken: the call's own again */
+        if (po->pr.inline_tail & LE_INLINE_CONT_ABSENT)
+            po->pr.inline_tail = tail;
+    }
+    if (v == NULL)
+        return NULL;
+    /* a miss is a constant 0 (a run-time NULL is split off as one) */
+    absent =
+        is_compiletime(v->source) && CompileTime_Get(v->source)->value == 0;
+    if (dflt != NULL) {
+        if (!absent)
+            return v;
+        vinfo_decref(v, po);
+        vinfo_incref(dflt);
+        return dflt;
+    }
+    vinfo_decref(v, po);
+    v = absent ? psyco_vi_Zero() : psyco_vi_One();
+    r = PsycoBool_FromLong(po, v);
+    vinfo_decref(v, po);
+    return r;
+}
+
 static vinfo_t *
 builtin_getattr(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)
 {
@@ -260,9 +286,7 @@ builtin_getattr(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)
     if (nargs == 2) {
         return PsycoObject_GetAttr(po, ARG(0), ARG(1));
     }
-    /* with a default: CPython's */
-    return PsycoCFunction_CallFast(po, cfunc_builtin_getattr, METH_FASTCALL,
-                                   self, vargs);
+    return lookup_attr(po, ARG(0), ARG(1), ARG(2));
 }
 
 static vinfo_t *
@@ -278,23 +302,7 @@ builtin_hasattr_impl(PsycoObject *po, vinfo_t *module, vinfo_t *obj,
                                LE_MSG_HASATTR_NAME_NOT_STR);
         return NULL;
     }
-    /* a block stays one: its attributes and its class are known */
-    if (PsycoInstance_IsVirtual(obj) || PsycoInstance_IsCompact(obj)) {
-        vinfo_t *v = PsycoObject_LookupAttr(po, obj, name), *found;
-        bool absent;
-        if (v == NULL)
-            return NULL;
-        absent = is_compiletime(v->source) &&
-                 CompileTime_Get(v->source)->value == 0;
-        vinfo_decref(v, po);
-        found = absent ? psyco_vi_Zero() : psyco_vi_One();
-        v = PsycoBool_FromLong(po, found);
-        vinfo_decref(found, po);
-        return v;
-    }
-    return psyco_generic_call(po, cimpl_builtin_hasattr_impl,
-                              CfCommonNewRefPyObject, "vvv", module, obj,
-                              name);
+    return lookup_attr(po, obj, name, NULL);
 }
 
 static vinfo_t *
@@ -1130,6 +1138,16 @@ ptype_call(PsycoObject *po, vinfo_t *vtype, vinfo_t *varg, vinfo_t *vkw)
             PsycoTuple_Load(varg) == 2 ? PsycoTuple_GET_ITEM(varg, 1) : NULL);
         if (x != VINFO_OK)
             return x;
+    }
+    /* an exception class whose instances may be virtual: made only if
+       something looks at it */
+    if (m != 0 && PyExceptionClass_Check(t) && psyco_knowntobe(vkw, 0) &&
+        PsycoTuple_Load(varg) >= 0) {
+        int plain = PsycoException_Plain(po, (PyTypeObject *)t);
+        if (plain < 0)
+            return NULL;
+        if (plain > 0)
+            return PsycoException_New(po, vtype, varg);
     }
     /* a class known now (a cached global, a class attribute): its code
        already holds it */

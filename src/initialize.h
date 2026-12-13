@@ -54,6 +54,8 @@ psy_setobject_init(void); /* Objects/psetobject.c */
 EXTERNFN void
 psy_sliceobject_init(void); /* Objects/psliceobject.c */
 EXTERNFN void
+psy_excobject_init(void); /* Objects/pexcobject.c */
+EXTERNFN void
 psy_tupleobject_init(void); /* Objects/ptupleobject.c */
 EXTERNFN void
 psy_typeobject_init(void); /* Objects/ptypeobject.c */

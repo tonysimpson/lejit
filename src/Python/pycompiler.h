@@ -117,6 +117,18 @@ PycException_Restore(PsycoObject *po, vinfo_t *exc, vinfo_t *val, vinfo_t *tb)
     po->pr.tb = tb;
 }
 
+/* every handled exception still virtual (pycompiler.c: handled_marker)
+   made real and the thread's handled one, outermost first, as anything
+   that may read the thread's handled exception needs: false on error */
+EXTERNFN bool
+PsycoException_MakeHandled(PsycoObject *po);
+
+/* the traceback entries still virtual of the level being compiled made
+   (pycompiler.c: psyco_computed_tbentry), as a call is inlined into it:
+   false on error */
+EXTERNFN bool
+PsycoException_MakeEntries(PsycoObject *po);
+
 /* for Python exceptions detected at compile-time */
 EXTERNFN void
 PycException_SetString(PsycoObject *po, PyObject *e, const char *text);
@@ -484,6 +496,7 @@ frozen_unkept_clear(pyc_data_t *pr)
     co_report_t *merge_points = pr->merge_points;
     vinfo_t *exc = pr->exc, *val = pr->val, *tb = pr->tb;
     char pieces = pr->pieces, instances = pr->instances;
+    char handled = pr->handled;
     memset((char *)pr + from, 0, sizeof(*pr) - from);
     pr->stack_base = stack_base;
     pr->stack_level = stack_level;
@@ -492,6 +505,7 @@ frozen_unkept_clear(pyc_data_t *pr)
     pr->val = val;
     pr->tb = tb;
     pr->pieces = pieces;
+    pr->handled = handled;
     pr->instances = instances;
 }
 
