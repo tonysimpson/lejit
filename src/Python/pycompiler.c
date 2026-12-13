@@ -6488,12 +6488,28 @@ psyco_generator_mode(PsycoObject *po)
 
 /* whether ceval can be given 'v', which compiled code holds: not a
    pseudo exception, nor an iterator or a generator compiled into its loop
-   that only compiled code can go on with */
+   that only compiled code can go on with, nor a virtual value holding one
+   (to 'depth' levels in, as far as any is looked for) */
+static bool
+value_parts_go_interpreted(vinfo_t *v, int depth)
+{
+    int i;
+    if (is_pseudo_exception_tuple(v) ||
+        (PsycoInlineGen_Check(v) && PsycoInlineGen_Place(v) < 0))
+        return false;
+    if (!is_virtualtime(v->source) || depth == 0)
+        return true;
+    for (i = 0; i < v->array->count; i++)
+        if (v->array->items[i] != NULL &&
+            !value_parts_go_interpreted(v->array->items[i], depth - 1))
+            return false;
+    return true;
+}
+
 static bool
 value_goes_interpreted(vinfo_t *v)
 {
-    return !(is_pseudo_exception_tuple(v) ||
-             (PsycoInlineGen_Check(v) && PsycoInlineGen_Place(v) < 0));
+    return value_parts_go_interpreted(v, 8);
 }
 
 DEFINEFN
