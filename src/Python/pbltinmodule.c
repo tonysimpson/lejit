@@ -260,7 +260,30 @@ builtin_getattr(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)
     if (nargs == 2) {
         return PsycoObject_GetAttr(po, ARG(0), ARG(1));
     }
-    /* with a default: CPython's */
+    /* with a default: hasattr's lookup, then the default where it finds
+       nothing, as CPython's; a name that isn't an exact str is CPython's */
+    if (is_compiletime(ARG(1)->source) &&
+        PyUnicode_CheckExact(
+            (PyObject *)CompileTime_Get(ARG(1)->source)->value)) {
+        vinfo_t *v = PsycoObject_LookupAttr(po, ARG(0), ARG(1));
+        condition_code_t cc;
+        if (v == NULL)
+            return NULL;
+        if (!is_compiletime(v->source)) {
+            cc = integer_non_null(po, v);
+            if (cc == CC_ERROR) {
+                vinfo_decref(v, po);
+                return NULL;
+            }
+            if (!runtime_condition_f(po, INVERT_CC(cc)))
+                return v;
+        }
+        else if (CompileTime_Get(v->source)->value != 0)
+            return v;
+        vinfo_decref(v, po);
+        vinfo_incref(ARG(2));
+        return ARG(2);
+    }
     return PsycoCFunction_CallFast(po, cfunc_builtin_getattr, METH_FASTCALL,
                                    self, vargs);
 }

@@ -1487,6 +1487,10 @@ layout_of(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
     Py_ssize_t s;
     le_layout_t *l, **more;
     le_formats_t *k = NULL;
+    /* members keep no order */
+    if (keys == NULL && storage_of(tp, NULL) == &instance_storage &&
+        (tp->tp_flags & Py_TPFLAGS_HEAPTYPE) && le_instance_in_members(tp))
+        order = 0;
     if (has_formats(tp)) {
         k = formats_of(tp, keys, true);
         if (k == NULL) {
