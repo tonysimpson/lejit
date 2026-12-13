@@ -177,7 +177,8 @@ def formats(a, i):
             log, '{}{}'.format('', a) is a, '{}{}'.format(a, '') is a,
             '{}'.format(i % 10) is '{}'.format(i % 10),
             '{}{}'.format(i % 10, '') is '{}'.format(i % 10),
-            '{!s}{}'.format('', a) is a)
+            '{!s}{}'.format('', a) is a, '{}{}{}'.format('', a, '') is a,
+            '{}{}{}'.format(a, '', a) is a, ('%s%s%s' % ('', a, '')) is a)
 
 
 def format_errors(a):

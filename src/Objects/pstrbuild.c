@@ -240,6 +240,63 @@ str_parts_write(PyObject *res, Py_ssize_t pos, part_t *p, long n)
    where a part is whole: one PyUnicode_New, the copies. A format's result
    is _PyUnicodeWriter_Finish's: one character below 256 is the cached
    one. */
+/* cimpl_str_build where every part is a str (the most often): 1 with the
+   result or NULL on an error, 0 where a part is not a str */
+static int
+str_build_strs(long n, const long *w, PyObject **res)
+{
+    Py_ssize_t sz = 0, pos = 0, len;
+    Py_UCS4 m = 0;
+    long i, nonempty = 0, whole = 0;
+    PyObject *o, *r, *sole = NULL;
+    int kind;
+    char *data;
+    for (i = 0; i < n; i++) {
+        if ((w[2 * i] & PART_KIND) != PART_STR)
+            return 0;
+        o = (PyObject *)w[2 * i + 1];
+        if (PyUnicode_READY(o) == -1)
+            return 1;
+        if ((len = PyUnicode_GET_LENGTH(o)) > 0) {
+            sz += len;
+            nonempty++;
+            sole = o;
+            whole = w[2 * i] & PART_WHOLE;
+            if (PyUnicode_MAX_CHAR_VALUE(o) > m)
+                m = PyUnicode_MAX_CHAR_VALUE(o);
+        }
+    }
+    if (nonempty == 1 && whole) {
+        Py_INCREF(sole);
+        *res = sole;
+        return 1;
+    }
+    if ((r = PyUnicode_New(sz, m)) == NULL)
+        return 1;
+    kind = PyUnicode_KIND(r);
+    data = (char *)PyUnicode_DATA(r);
+    for (i = 0; i < n && pos < sz; i++) {
+        int from;
+        o = (PyObject *)w[2 * i + 1];
+        len = PyUnicode_GET_LENGTH(o);
+        from = PyUnicode_KIND(o);
+        if (from == kind)
+            memcpy(data + pos * kind, PyUnicode_DATA(o), len * kind);
+        else {
+            const void *src = PyUnicode_DATA(o);
+            Py_ssize_t j;
+            for (j = 0; j < len; j++)
+                PyUnicode_WRITE(kind, data, pos + j,
+                                PyUnicode_READ(from, src, j));
+        }
+        pos += len;
+    }
+    if (n > 0 && (w[0] & PART_FORMAT) && sz == 1 && m < 256)
+        Py_SETREF(r, PyUnicode_FromOrdinal(PyUnicode_READ_CHAR(r, 0)));
+    *res = r;
+    return 1;
+}
+
 static PyObject *
 cimpl_str_build(long n, const long *w)
 {
@@ -247,6 +304,8 @@ cimpl_str_build(long n, const long *w)
     Py_ssize_t sz;
     Py_UCS4 maxchar;
     PyObject *res = NULL;
+    if (str_build_strs(n, w, &res))
+        return res;
     parts_parse(n, w, p);
     if (str_parts_load(p, n, &sz, &maxchar, &sole) < 0)
         goto done;
@@ -1416,23 +1475,23 @@ parse_braces(format_t *f, PyObject *fmt)
     return format_text(f, fmt, start, n, false);
 }
 
-/* whether CPython's format gives the str written by its last field itself
-   where nothing was written before it (the writer's readonly buffer), as
-   the 3.7 PyUnicode_Format and every str.format do: found at start-up */
-static bool percent_shares_last, format_shares_last;
+/* how CPython's formats share a str a field writes (the writer's readonly
+   buffer), found at start-up: [0] for %, [1] for str.format. shares: a
+   field's str written where nothing was is the result if nothing else is
+   written; keeps: empty strs written after it keep it so. */
+static bool shares[2], keeps[2];
 
 /* the format's string from the values: their conversions made now, in
    order, as CPython makes them; NULL on an error, VINFO_OK for CPython's
    way. A str format's result is _PyUnicodeWriter_Finish's: one written
    whole by a format of one field (its str itself), or the cached
-   character or '' (unicode_result), or the last field's str as above. */
+   character or '' (unicode_result), or a field's str as above. */
 static vinfo_t *
 format_build(PsycoObject *po, format_t *f, vinfo_t **args, bool braces,
              PyTypeObject *tp)
 {
     parts_t P = {.n = 0, .whole = 0};
     int i;
-    bool shares = braces ? format_shares_last : percent_shares_last;
     if (f->npieces == 1 && tp == &PyUnicode_Type) {
         vinfo_t *v = args[f->p[0].arg];
         if ((f->p[0].conv == 's' || (braces && f->p[0].conv == 0)) &&
@@ -1485,9 +1544,9 @@ format_build(PsycoObject *po, format_t *f, vinfo_t **args, bool braces,
         /* a str or a decimal (bytes: an exact bytes or a decimal) */
         if (is_decimal(x))
             r = parts_push(po, &P, x, false);
-        else if (shares && i == f->npieces - 1 && f->p[i].text == NULL &&
-                 tp == &PyUnicode_Type && !is_virtualtime(x->source) &&
-                 !is_compiletime(x->source))
+        else if (shares[braces] && (i == f->npieces - 1 || keeps[braces]) &&
+                 f->p[i].text == NULL && tp == &PyUnicode_Type &&
+                 !is_virtualtime(x->source) && !is_compiletime(x->source))
             r = parts_push(po, &P, x, true);
         else
             r = parts_add(po, &P, x, MODE_FORMAT, tp);
@@ -1820,17 +1879,24 @@ psy_strbuild_init(void)
                  *e = PyUnicode_New(0, 0);
         PyObject *pf = PyUnicode_FromString("%s%s");
         PyObject *bf = PyUnicode_FromString("{}{}");
-        PyObject *a = PyTuple_Pack(2, e, s), *r;
-        if (a == NULL || pf == NULL || bf == NULL)
+        PyObject *a = PyTuple_Pack(2, e, s), *b = PyTuple_Pack(2, s, e), *r;
+        if (a == NULL || b == NULL || pf == NULL || bf == NULL)
             Py_FatalError("lejit: no str");
         r = PyUnicode_Format(pf, a);
-        percent_shares_last = r == s;
+        shares[0] = r == s;
+        Py_XDECREF(r);
+        r = PyUnicode_Format(pf, b);
+        keeps[0] = r == s;
         Py_XDECREF(r);
         r = PyObject_CallMethod(bf, "format", "OO", e, s);
-        format_shares_last = r == s;
+        shares[1] = r == s;
+        Py_XDECREF(r);
+        r = PyObject_CallMethod(bf, "format", "OO", s, e);
+        keeps[1] = r == s;
         Py_XDECREF(r);
         PyErr_Clear();
         Py_DECREF(a);
+        Py_DECREF(b);
         Py_DECREF(pf);
         Py_DECREF(bf);
         Py_DECREF(s);
