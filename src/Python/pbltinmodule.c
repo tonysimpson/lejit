@@ -1,4 +1,5 @@
 #include "pbltinmodule.h"
+#include "../Objects/pweakrefobject.h"
 #include "../Objects/pboolobject.h"
 #include "../Objects/pfloatobject.h"
 #include "../Objects/plistobject.h"
@@ -1127,6 +1128,16 @@ ptype_call(PsycoObject *po, vinfo_t *vtype, vinfo_t *varg, vinfo_t *vkw)
                 return x;
         }
         x = list_made(po, (PyTypeObject *)t, PsycoTuple_GET_ITEM(varg, 0));
+        if (x != VINFO_OK)
+            return x;
+    }
+    /* weakref.ref(x[, callback]) of a compact x: a compact weakref */
+    if (m != 0 && t == (PyObject *)&_PyWeakref_RefType &&
+        psyco_knowntobe(vkw, 0) &&
+        (PsycoTuple_Load(varg) == 1 || PsycoTuple_Load(varg) == 2)) {
+        x = PsycoWeakref_New(
+            po, PsycoTuple_GET_ITEM(varg, 0),
+            PsycoTuple_Load(varg) == 2 ? PsycoTuple_GET_ITEM(varg, 1) : NULL);
         if (x != VINFO_OK)
             return x;
     }

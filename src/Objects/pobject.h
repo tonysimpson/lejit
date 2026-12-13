@@ -898,6 +898,11 @@ PsycoCompact_Value(PsycoObject *po, vinfo_t *w, vinfo_t *lender);
    none of its own */
 EXTERNFN vinfo_t *
 PsycoCompact_ValueTaken(PsycoObject *po, vinfo_t *w);
+/* PsycoCompact_OfBlock: the compact instance of run-time 'block' (consumed),
+   a block's address, not made real, borrowed from a weak cell, given a
+   count, and so a new reference, its layout read at run time */
+EXTERNFN vinfo_t *
+PsycoCompact_OfBlock(PsycoObject *po, vinfo_t *block);
 EXTERNFN bool
 PsycoCompact_Ready(PsycoObject *po, vinfo_t *v);
 EXTERNFN vinfo_t *

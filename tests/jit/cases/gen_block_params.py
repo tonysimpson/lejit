@@ -161,6 +161,21 @@ def param_cycle(n):
     return out
 
 
+# the same cycle with nothing watching it: the collector frees both (the
+# leak check)
+def param_cycle_unwatched(n):
+    out = []
+    for i in range(n):
+        box = Node(None, i, None)
+        g = reads(box)
+        box.a = i
+        box.g = g
+        out.append(next(g))
+        del box, g
+        gc.collect()
+    return out
+
+
 def param_cycle_unstarted(n):
     out = []
     for i in range(n):
@@ -186,5 +201,6 @@ CASES = [
     ('made_real_while_paused', [(5,)], {}),
     ('held_in_body', [(5,)], {}),
     ('param_cycle', [(3,)], {}),
+    ('param_cycle_unwatched', [(3,)], {}),
     ('param_cycle_unstarted', [(3,)], {}),
 ]

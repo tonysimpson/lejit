@@ -492,9 +492,13 @@ le_compact_address(le_compact_t *c);
    where there is no memory. le_block_is_cell: whether block c is a cell.
    le_compact_id_real: cell's block, where it is still alive and compact,
    made real, so that C code reading the address finds its object; 0, or
-   -1 with an exception. */
+   -1 with an exception. Slot LE_CELL_REFS is the block's weak list: the
+   first of the compact weakrefs to it, each linking to the next, as
+   CPython's weak list does (le_weakref_new), uncounted; 0 where it has
+   none. */
 #define LE_CELL_TARGET 0
 #define LE_CELL_ADDRESS 1
+#define LE_CELL_REFS 2
 EXTERNFN le_compact_t *
 le_compact_cell(le_compact_t *c);
 EXTERNFN int
@@ -503,6 +507,46 @@ EXTERNFN bool
 le_block_is_cell(le_compact_t *c);
 EXTERNFN int
 le_compact_id_real(le_compact_t *cell);
+/* A compact weakref: weakref.ref(x) of a compact x, a block of
+   le_weakref_layout(), of type weakref.ref. Slot LE_WEAKREF_CELL is x's
+   weak cell, a link; LE_WEAKREF_CALLBACK its callback, a real object, or
+   0 for none; LE_WEAKREF_NEXT the next weakref on the cell's list,
+   uncounted, or 0; LE_WEAKREF_HASH its hash once taken, else -1, as
+   CPython's weakref keeps it. The cell's target is what calling it gives:
+   x, or nothing once x died. As x dies, the cell is emptied and the
+   callbacks run, newest first, as CPython's weakrefs to a real object made
+   just then (compact.c:weak_close); as x is made real, each of its
+   weakrefs is made real on the real object's list, in the order CPython
+   would have it (weak_made_real). A weakref made real while x is alive
+   makes x real (weakref_face). It never has an id of its own: id() makes
+   it real first. le_weakref_layout: the layout, NULL with a MemoryError.
+   le_weakref_target_ok: whether blocks of layout l can be the target of a
+   compact weakref: their type takes weak references, and they have an id
+   (rsize), as the cell is made with it. le_weakref_new: a weakref to
+   block 'target', not made real, of a layout le_weakref_target_ok says
+   yes to, with 'callback' (a real object, or NULL or None for none): its
+   basic weakref (the first on its list, with no callback) where it has
+   one and there is no callback, as CPython gives the same; a new
+   reference; NULL with a MemoryError. le_weakref_hash: hash() of weakref
+   block w; -1 with an exception. le_weakref_richcompare: weakref blocks a
+   and b compared by 'op', == or !=; NULL with an exception. */
+enum {
+    LE_WEAKREF_CELL,
+    LE_WEAKREF_CALLBACK,
+    LE_WEAKREF_NEXT,
+    LE_WEAKREF_HASH,
+    LE_WEAKREF_SLOTS
+};
+EXTERNFN le_layout_t *
+le_weakref_layout(void);
+EXTERNFN bool
+le_weakref_target_ok(le_layout_t *l);
+EXTERNFN le_compact_t *
+le_weakref_new(le_compact_t *target, PyObject *callback);
+EXTERNFN Py_hash_t
+le_weakref_hash(le_compact_t *w);
+EXTERNFN PyObject *
+le_weakref_richcompare(le_compact_t *a, le_compact_t *b, int op);
 EXTERNFN le_compact_t *
 LeBlock_New(le_layout_t *layout);
 /* What compiled code reads to make a block as LeBlock_New does where

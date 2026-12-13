@@ -330,6 +330,17 @@ words_copy(uintptr_t *to, const uintptr_t *from, Py_ssize_t n, int kind)
         memcpy(to, from, n * sizeof(uintptr_t));
 }
 
+/* what a block laid out by its own code gives (le_block_ops_t.refs) is
+   passed on to block_links' 'see' */
+static void (*ops_see)(uintptr_t, void *);
+static void *ops_arg;
+
+static void
+ops_give(PyObject *o)
+{
+    ops_see((uintptr_t)o, ops_arg);
+}
+
 /* each link block c holds, given to 'see': every word of an object
    part, tagged where it is one */
 static void
@@ -342,8 +353,12 @@ block_links(le_compact_t *c, void (*see)(uintptr_t, void *), void *arg)
     if (c->head & LE_COMPACT_TAG)
         return;
     l = LAYOUT_OF(c);
-    if (l->ops != NULL)
+    if (l->ops != NULL) {
+        ops_see = see;
+        ops_arg = arg;
+        l->ops->refs(c, ops_give);
         return;
+    }
     for (left = l->refs; left != 0; left &= left - 1)
         if (c->slots[__builtin_ctz(left)] != 0)
             see(c->slots[__builtin_ctz(left)], arg);
@@ -357,7 +372,8 @@ block_links(le_compact_t *c, void (*see)(uintptr_t, void *), void *arg)
 
 /* what each type's blocks are (le_storage_t), below */
 static const le_storage_t instance_storage, tuple_storage, list_storage,
-    set_storage, dict_storage, dict_table_storage, function_storage;
+    set_storage, dict_storage, dict_table_storage, function_storage,
+    weakref_storage;
 
 /*** The cycle finder ***/
 
@@ -518,15 +534,18 @@ real_dies_seen(uintptr_t w, void *arg)
         walk->dead[walk->at].real = true;
 }
 
+static inline bool
+weak_listed(le_compact_t *c);
+
 /* whether dead block c's own death can be seen: its type has a finaliser,
-   or it is laid out by its own code (a generator's record). A compact
-   block has no weak references: making one makes it real. */
+   it is laid out by its own code (a generator's record), or it has
+   compact weakrefs, which CPython's collector clears */
 static bool
 block_death_seen(le_compact_t *c)
 {
     le_layout_t *l = LAYOUT_OF(c);
     return l->ops != NULL || l->tp->tp_finalize != NULL ||
-           l->tp->tp_del != NULL;
+           l->tp->tp_del != NULL || weak_listed(c);
 }
 
 /* whether a dict CPython makes is tracked only once it holds a value the
@@ -661,6 +680,9 @@ dead_drop(uintptr_t w)
    order its dealloc goes. CPython's tuples have no clear: one goes as what
    holds it lets go. */
 static void
+weakref_unlink(le_compact_t *w);
+
+static void
 dead_clear(le_compact_t *c)
 {
     le_layout_t *l = LAYOUT_OF(c);
@@ -669,6 +691,8 @@ dead_clear(le_compact_t *c)
     Py_ssize_t i;
     if (l->storage == &tuple_storage)
         return;
+    if (l->storage == &weakref_storage)
+        weakref_unlink(c);
     while (left != 0) {
         int s = l->storage->backwards ? 31 - __builtin_clz(left)
                                       : __builtin_ctz(left);
@@ -1272,6 +1296,8 @@ storage_of(PyTypeObject *tp, PyObject *keys)
         return keys != NULL ? &dict_storage : &dict_table_storage;
     if (tp == &PyFunction_Type)
         return &function_storage;
+    if (tp == &_PyWeakref_RefType)
+        return &weakref_storage;
     return &instance_storage;
 }
 
@@ -1330,7 +1356,8 @@ static bool
 has_formats(PyTypeObject *tp)
 {
     return tp != &PyTuple_Type && tp != &PyList_Type && tp != &PySet_Type &&
-           tp != &PyFrozenSet_Type && tp != &PyFunction_Type;
+           tp != &PyFrozenSet_Type && tp != &PyFunction_Type &&
+           tp != &_PyWeakref_RefType;
 }
 
 /* the class of layouts of tp and keys, made where 'make'; NULL where
@@ -1796,19 +1823,22 @@ real_size(le_layout_t *l, size_t *presize)
 
 /* Layout l's 'rsize' and 'presize' (compact.h). A block laid out by its
    own code (a generator's) reserves nothing, nor a standin's, whose real
-   object __real__ makes, nor an empty tuple, which CPython has one of. */
+   object __real__ makes, nor an empty tuple, which CPython has one of,
+   nor a weakref, which CPython links into its target's list where it is
+   made. */
 static void
 layout_reserves(le_layout_t *l)
 {
     l->rsize = l->presize = 0;
     if (l->ops == NULL && !le_standin_builtin((PyObject *)l->tp) &&
-        (l->storage != &tuple_storage || l->nslots > 0))
+        (l->storage != &tuple_storage || l->nslots > 0) &&
+        l->storage != &weakref_storage)
         l->rsize = real_size(l, &l->presize);
 }
 
 /*** Weak cells (compact.h:LE_CELL_TARGET) ***/
 
-/* the layout of every cell: two raw words, holding no reference, never
+/* the layout of every cell: three raw words, holding no reference, never
    made real; made once, kept for good, and in no class's list of layouts,
    so nothing widens or deprecates it */
 static le_layout_t *cell_layout = NULL;
@@ -1830,11 +1860,12 @@ cell_layout_get(void)
     }
     memset(l, 0, sizeof(*l));
     l->tp = &cell_type;
-    l->nslots = 2;
+    l->nslots = 3;
     l->storage = &cell_storage;
     memset(l->kinds, LE_SLOT_UNSET, sizeof(l->kinds));
-    l->kinds[LE_CELL_TARGET] = l->kinds[LE_CELL_ADDRESS] = LE_SLOT_INT;
-    l->nset = 2;
+    l->kinds[LE_CELL_TARGET] = l->kinds[LE_CELL_ADDRESS] =
+        l->kinds[LE_CELL_REFS] = LE_SLOT_INT;
+    l->nset = 3;
     l->raw = block_size(l);
     if ((l->cls = le_block_class(block_size(l) * sizeof(uintptr_t))) == NULL)
         return NULL;
@@ -2127,14 +2158,405 @@ face_at_id(le_compact_t *c, le_layout_t *l)
     return reserved_move(c, r);
 }
 
-/* block c, of layout l, made real as r: its head forwards to r, its cell
-   let go, as r lives at its id, and its id word holds its class, which it
-   goes back to once freed */
+/*** Compact weakrefs (compact.h:LE_WEAKREF_CELL) ***/
+
+static le_layout_t *weakref_layout = NULL;
+
+/* whether block c, not made real, has compact weakrefs */
+static inline bool
+weak_listed(le_compact_t *c)
+{
+    return c->id != 0 && ((le_compact_t *)c->id)->slots[LE_CELL_REFS] != 0;
+}
+
+static inline le_compact_t *
+weakref_cell(le_compact_t *w)
+{
+    return (le_compact_t *)(w->slots[LE_WEAKREF_CELL] - LE_COMPACT_TAG);
+}
+
+DEFINEFN le_layout_t *
+le_weakref_layout(void)
+{
+    static const unsigned char kinds[LE_WEAKREF_SLOTS] = {
+        LE_SLOT_LINK, LE_SLOT_MAYBE_UNSET, LE_SLOT_INT, LE_SLOT_INT};
+    if (weakref_layout == NULL)
+        weakref_layout =
+            le_layout(&_PyWeakref_RefType, LE_WEAKREF_SLOTS, 0, kinds);
+    return weakref_layout;
+}
+
+DEFINEFN bool
+le_weakref_target_ok(le_layout_t *l)
+{
+    return l->ops == NULL && l->rsize != 0 && l->tp->tp_weaklistoffset != 0 &&
+           le_standin_builtin((PyObject *)l->tp) == NULL;
+}
+
+DEFINEFN le_compact_t *
+le_weakref_new(le_compact_t *target, PyObject *callback)
+{
+    le_layout_t *l = le_weakref_layout();
+    le_compact_t *cell, *w, *first;
+    if (l == NULL)
+        return NULL;
+    if (callback == Py_None)
+        callback = NULL;
+    if ((cell = le_compact_cell(target)) == NULL) {
+        PyErr_NoMemory();
+        return NULL;
+    }
+    first = (le_compact_t *)cell->slots[LE_CELL_REFS];
+    if (callback == NULL && first != NULL &&
+        first->slots[LE_WEAKREF_CALLBACK] == 0) {
+        first->meta++;
+        return first;
+    }
+    if ((w = LeBlock_New(l)) == NULL)
+        return NULL;
+    cell->meta++;
+    w->slots[LE_WEAKREF_CELL] = (uintptr_t)cell | LE_COMPACT_TAG;
+    Py_XINCREF(callback);
+    w->slots[LE_WEAKREF_CALLBACK] = (uintptr_t)callback;
+    w->slots[LE_WEAKREF_HASH] = (uintptr_t)(Py_hash_t)-1;
+    /* the basic weakref first, then the rest newest first, as CPython's
+       list keeps them */
+    if (callback == NULL || first == NULL ||
+        first->slots[LE_WEAKREF_CALLBACK] != 0) {
+        w->slots[LE_WEAKREF_NEXT] = (uintptr_t)first;
+        cell->slots[LE_CELL_REFS] = (uintptr_t)w;
+    }
+    else {
+        w->slots[LE_WEAKREF_NEXT] = first->slots[LE_WEAKREF_NEXT];
+        first->slots[LE_WEAKREF_NEXT] = (uintptr_t)w;
+    }
+    return w;
+}
+
+/* weakref block w, dying, off its target's list, where it is on one */
+static void
+weakref_unlink(le_compact_t *w)
+{
+    le_compact_t *cell, *p;
+    if (w->slots[LE_WEAKREF_CELL] == 0)
+        return;
+    cell = weakref_cell(w);
+    p = (le_compact_t *)cell->slots[LE_CELL_REFS];
+    if (p == w)
+        cell->slots[LE_CELL_REFS] = w->slots[LE_WEAKREF_NEXT];
+    else {
+        while (p != NULL && (le_compact_t *)p->slots[LE_WEAKREF_NEXT] != w)
+            p = (le_compact_t *)p->slots[LE_WEAKREF_NEXT];
+        if (p != NULL)
+            p->slots[LE_WEAKREF_NEXT] = w->slots[LE_WEAKREF_NEXT];
+    }
+    w->slots[LE_WEAKREF_NEXT] = 0;
+}
+
+/* An object that takes weak references and has none of its own: real
+   weakrefs are made on one to be cleared, CPython's way, as a compact
+   target dies (weak_close) or for a weakref made real once its target
+   died (weakref_face). */
+typedef struct {
+    PyObject_HEAD PyObject *weaklist;
+} stand_target_t;
+
+static void
+stand_target_dealloc(PyObject *o)
+{
+    if (((stand_target_t *)o)->weaklist != NULL)
+        PyObject_ClearWeakRefs(o);
+    PyObject_Free(o);
+}
+
+static PyTypeObject stand_target_type = {
+    PyVarObject_HEAD_INIT(NULL, 0).tp_name = "lejit weakref target",
+    .tp_basicsize = sizeof(stand_target_t),
+    .tp_dealloc = stand_target_dealloc,
+    .tp_weaklistoffset = offsetof(stand_target_t, weaklist),
+    .tp_flags = Py_TPFLAGS_DEFAULT,
+};
+
+static PyObject *
+stand_target_new(void)
+{
+    stand_target_t *t;
+    if (!(stand_target_type.tp_flags & Py_TPFLAGS_READY) &&
+        PyType_Ready(&stand_target_type) < 0)
+        return NULL;
+    t = PyObject_New(stand_target_t, &stand_target_type);
+    if (t != NULL)
+        t->weaklist = NULL;
+    return (PyObject *)t;
+}
+
+static inline void
+head_real(le_compact_t *c, le_layout_t *l, PyObject *r);
+
+/* weakref block w, not made real, made real as real weakref rw (taken),
+   given its hash; it lets go of its cell and callback, which rw holds */
+static void
+weakref_forward(le_compact_t *w, PyObject *rw)
+{
+    uintptr_t cell = w->slots[LE_WEAKREF_CELL];
+    PyObject *callback = (PyObject *)w->slots[LE_WEAKREF_CALLBACK];
+    ((PyWeakReference *)rw)->hash = (Py_hash_t)w->slots[LE_WEAKREF_HASH];
+    memset(w->slots, 0, LE_WEAKREF_SLOTS * sizeof(uintptr_t));
+    LE_STAT(le_stat_blocks_real++);
+    list_leave(w);
+    head_real(w, weakref_layout, rw);
+    Py_XDECREF(callback);
+    if (cell != 0)
+        Le_DECREF(cell);
+}
+
+/* weakref block w made real on real object r's list; where there is no
+   memory, it is left as one whose target died */
+static void
+weakref_real_onto(le_compact_t *w, PyObject *r)
+{
+    PyObject *rw =
+        PyWeakref_NewRef(r, (PyObject *)w->slots[LE_WEAKREF_CALLBACK]);
+    if (rw == NULL) {
+        PyErr_Clear();
+        return;
+    }
+    weakref_forward(w, rw);
+}
+
+/* the weakrefs on 'cell''s list, taken off it into *pws, each counted
+   while the caller holds it: how many; *pws is malloc'd where they are
+   more than 'local' holds */
+static size_t
+weak_list_take(le_compact_t *cell, le_compact_t **local, size_t nlocal,
+               le_compact_t ***pws)
+{
+    le_compact_t *w = (le_compact_t *)cell->slots[LE_CELL_REFS], *next;
+    le_compact_t **ws = local;
+    size_t n = 0, cap = nlocal;
+    cell->slots[LE_CELL_REFS] = 0;
+    for (; w != NULL; w = next) {
+        next = (le_compact_t *)w->slots[LE_WEAKREF_NEXT];
+        w->slots[LE_WEAKREF_NEXT] = 0;
+        if (n == cap) {
+            size_t more = cap * 2;
+            le_compact_t **m = ws == local ? malloc(more * sizeof(*m))
+                                           : realloc(ws, more * sizeof(*m));
+            if (m == NULL)
+                continue; /* out of memory: left as dead */
+            if (ws == local)
+                memcpy(m, local, n * sizeof(*m));
+            ws = m;
+            cap = more;
+        }
+        w->meta++;
+        ws[n++] = w;
+    }
+    *pws = ws;
+    return n;
+}
+
+static void
+weak_list_free(le_compact_t **ws, size_t n, le_compact_t **local)
+{
+    size_t i;
+    for (i = 0; i < n; i++) le_compact_drop(ws[i]);
+    if (ws != local)
+        free(ws);
+}
+
+/* As block c is made real as r: each of its weakrefs made real on r's
+   list. CPython puts a basic weakref first and a weakref with a callback
+   after it, so the basic one is made first and the rest oldest first,
+   and r's list is in the cell's order. */
+static void
+weak_made_real(le_compact_t *cell, PyObject *r)
+{
+    le_compact_t *local[16], **ws;
+    size_t n = weak_list_take(cell, local, 16, &ws), i, first = 0;
+    if (n > 0 && ws[0]->slots[LE_WEAKREF_CALLBACK] == 0) {
+        weakref_real_onto(ws[0], r);
+        first = 1;
+    }
+    for (i = n; i > first; i--) weakref_real_onto(ws[i - 1], r);
+    weak_list_free(ws, n, local);
+}
+
+/* the weakrefs on 'cell''s list cleared, its target dying, where none has
+   a callback; whether they were */
+static bool
+weak_clear(le_compact_t *cell)
+{
+    le_compact_t *w = (le_compact_t *)cell->slots[LE_CELL_REFS], *next;
+    for (; w != NULL; w = (le_compact_t *)w->slots[LE_WEAKREF_NEXT])
+        if (w->slots[LE_WEAKREF_CALLBACK] != 0)
+            return false;
+    for (w = (le_compact_t *)cell->slots[LE_CELL_REFS]; w != NULL; w = next) {
+        next = (le_compact_t *)w->slots[LE_WEAKREF_NEXT];
+        w->slots[LE_WEAKREF_NEXT] = 0;
+    }
+    cell->slots[LE_CELL_REFS] = 0;
+    cell->slots[LE_CELL_TARGET] = 0;
+    return true;
+}
+
+/* Block c, not made real, dying with compact weakrefs, held by the free
+   (close_later): its cell emptied, so that each weakref gives None from
+   now on, and each with a callback made real on a stand target, oldest
+   first so that its list has them newest first, which is then let go:
+   CPython clears them and calls each callback, newest first, as it does
+   for a real object's weakrefs as it dies, its errors reported as
+   unraisable. */
+static void
+weak_close(le_compact_t *c)
+{
+    le_compact_t *cell = (le_compact_t *)c->id, *local[16], **ws;
+    PyObject *t, *v, *tb, *stand = NULL;
+    size_t n, i, ncalls = 0;
+    cell->slots[LE_CELL_TARGET] = 0;
+    n = weak_list_take(cell, local, 16, &ws);
+    for (i = 0; i < n; i++) ncalls += ws[i]->slots[LE_WEAKREF_CALLBACK] != 0;
+    if (ncalls > 0) {
+        PyErr_Fetch(&t, &v, &tb);
+        stand = stand_target_new();
+        for (i = n; stand != NULL && i > 0; i--)
+            if (ws[i - 1]->slots[LE_WEAKREF_CALLBACK] != 0)
+                weakref_real_onto(ws[i - 1], stand);
+        if (stand == NULL)
+            PyErr_WriteUnraisable(NULL);
+        Py_XDECREF(stand);
+        PyErr_Restore(t, v, tb);
+    }
+    weak_list_free(ws, n, local);
+}
+
+/* A weakref's real object: where its target lives, the target made real,
+   which makes it real with it (weak_made_real), borrowed; else a weakref
+   to nothing, made on a stand target and cleared, a new reference */
+static PyObject *
+weakref_face(le_compact_t *c, le_layout_t *l)
+{
+    le_compact_t *target =
+        (le_compact_t *)weakref_cell(c)->slots[LE_CELL_TARGET];
+    PyObject *stand, *rw;
+    (void)l;
+    if (target != NULL) {
+        PyObject *r = le_compact_real(target);
+        if (r == NULL)
+            return NULL;
+        Py_DECREF(r);
+        if (!(c->head & LE_COMPACT_TAG))
+            return PyErr_NoMemory();
+        return (PyObject *)LE_COMPACT_POINTER(c->head);
+    }
+    if ((stand = stand_target_new()) == NULL)
+        return NULL;
+    rw = PyWeakref_NewRef(stand, (PyObject *)c->slots[LE_WEAKREF_CALLBACK]);
+    if (rw != NULL) {
+        _PyWeakref_ClearRef((PyWeakReference *)rw);
+        ((PyWeakReference *)rw)->hash = (Py_hash_t)c->slots[LE_WEAKREF_HASH];
+    }
+    Py_DECREF(stand);
+    return rw;
+}
+
+/* the face says all: what the block held is let go of after */
+static int
+weakref_fill(le_compact_t *c, le_layout_t *l, PyObject *face, le_fill_t *f)
+{
+    (void)c;
+    (void)l;
+    (void)face;
+    (void)f;
+    return 0;
+}
+
+static const le_storage_t weakref_storage = {
+    .slots = true,
+    .face = weakref_face,
+    .fill = weakref_fill,
+};
+
+/* weakref block w's real object, made where it isn't, borrowed; NULL with
+   an exception */
+static PyObject *
+weakref_real(le_compact_t *w)
+{
+    PyObject *r;
+    if (w->head & LE_COMPACT_TAG)
+        return (PyObject *)LE_COMPACT_POINTER(w->head);
+    r = le_compact_real(w);
+    Py_XDECREF(r); /* the block holds it */
+    return r;
+}
+
+DEFINEFN Py_hash_t
+le_weakref_hash(le_compact_t *w)
+{
+    le_compact_t *target;
+    PyObject *r;
+    if (!(w->head & LE_COMPACT_TAG)) {
+        if ((Py_hash_t)w->slots[LE_WEAKREF_HASH] != -1)
+            return (Py_hash_t)w->slots[LE_WEAKREF_HASH];
+        target = (le_compact_t *)weakref_cell(w)->slots[LE_CELL_TARGET];
+        /* object's hash is of the address alone: the target's id */
+        if (target != NULL &&
+            LAYOUT_OF(target)->tp->tp_hash == PyBaseObject_Type.tp_hash) {
+            Py_hash_t h = PyBaseObject_Type.tp_hash(
+                (PyObject *)le_compact_address(target));
+            w->slots[LE_WEAKREF_HASH] = (uintptr_t)h;
+            return h;
+        }
+    }
+    r = weakref_real(w);
+    return r != NULL ? PyObject_Hash(r) : -1;
+}
+
+DEFINEFN PyObject *
+le_weakref_richcompare(le_compact_t *a, le_compact_t *b, int op)
+{
+    PyObject *ra, *rb, *res;
+    if (!(a->head & LE_COMPACT_TAG) && !(b->head & LE_COMPACT_TAG)) {
+        le_compact_t *ta =
+            (le_compact_t *)weakref_cell(a)->slots[LE_CELL_TARGET];
+        le_compact_t *tb =
+            (le_compact_t *)weakref_cell(b)->slots[LE_CELL_TARGET];
+        int same = -1;
+        /* a dead one's are the weakrefs' own identities; object's
+           comparison is the targets' */
+        if (ta == NULL || tb == NULL)
+            same = a == b;
+        else if (LAYOUT_OF(ta)->tp->tp_richcompare ==
+                     PyBaseObject_Type.tp_richcompare &&
+                 LAYOUT_OF(tb)->tp->tp_richcompare ==
+                     PyBaseObject_Type.tp_richcompare)
+            same = ta == tb;
+        if (same >= 0) {
+            res = same == (op == Py_EQ) ? Py_True : Py_False;
+            Py_INCREF(res);
+            return res;
+        }
+    }
+    if ((ra = weakref_real(a)) == NULL)
+        return NULL;
+    Py_INCREF(ra);
+    rb = weakref_real(b);
+    res = rb != NULL ? PyObject_RichCompare(ra, rb, op) : NULL;
+    Py_DECREF(ra);
+    return res;
+}
+
+/* block c, of layout l, made real as r: its weakrefs made real on r's
+   list, its head forwards to r, its cell let go, as r lives at its id,
+   and its id word holds its class, which it goes back to once freed */
 static inline void
 head_real(le_compact_t *c, le_layout_t *l, PyObject *r)
 {
-    if (c->id != 0)
+    if (c->id != 0) {
+        if (weak_listed(c))
+            weak_made_real((le_compact_t *)c->id, r);
         cell_let_go(c);
+    }
     c->id = (uintptr_t)l->cls;
     c->head = (uintptr_t)r | LE_COMPACT_TAG;
 }
@@ -2525,7 +2947,8 @@ early_ref(PyObject *o)
 }
 
 /* block c, at count zero and laid out by its own code, closed once the
-   free has let go of what it holds before it (close_own). Its count is 1
+   free has let go of what it holds before it (close_own), or with
+   weakrefs, whose callbacks run then (weak_free). Its count is 1
    until then, as CPython holds an object while its finaliser runs: Python
    run meanwhile, the cycle finder's included, sees it held, not dead. */
 static inline void
@@ -2653,12 +3076,28 @@ free_block(le_compact_t *c)
     uint32_t left = l->refs;
     bool var = false;
     Py_ssize_t i = 0;
+    size_t queued = early_nrefs;
     LE_VERIFY(le_verify_free(c, "free"));
     for (;;) {
         if (l->ops != NULL) {
             /* closed as its last reference goes, then freed */
             close_later(b);
             goto next;
+        }
+        if (!var && left == l->refs) {
+            /* first here: weakrefs to it are cleared, and their
+               callbacks run, before it lets go of anything (weak_free);
+               at once where none has a callback and no Python could run
+               before, as nothing is kept to drop yet */
+            if (weak_listed(b)) {
+                if (queued != early_nrefs ||
+                    !weak_clear((le_compact_t *)b->id)) {
+                    close_later(b);
+                    goto next;
+                }
+            }
+            if (l->storage == &weakref_storage)
+                weakref_unlink(b);
         }
         child = NULL;
         while (!var && left != 0) {
@@ -2737,13 +3176,30 @@ close_own(le_compact_t *c, le_layout_t *l)
     block_release(c, l);
 }
 
-/* le_block_dealloc of block c, of layout l, which holds something: what
-   it alone held freed with it, then the references kept let go */
+static void
+free_holding(le_compact_t *c, le_layout_t *l);
+
+/* block c, not made real, held by the free as it died with weakrefs
+   (close_later): their callbacks run (weak_close), then it is freed */
+static void
+weak_free(le_compact_t *c)
+{
+    weak_close(c);
+    LE_VERIFY(c->meta == 1 ? (void)0
+                           : Py_FatalError("lejit: a block taken as its "
+                                           "weakref callbacks ran"));
+    c->meta = 0;
+    free_holding(c, LAYOUT_OF(c));
+}
+
+/* le_block_dealloc of block c, of layout l, which holds something or has
+   weakrefs: what it alone held freed with it, then the references kept
+   let go */
 static void __attribute__((noinline))
 free_holding(le_compact_t *c, le_layout_t *l)
 {
     size_t i, base = early_nrefs;
-    if (l->ops == NULL && l->refs == 0 && !l->var_refs) {
+    if (l->ops == NULL && l->refs == 0 && !l->var_refs && !weak_listed(c)) {
         /* holding only its variable part's arrays (a list of raw items) */
         LE_VERIFY(le_verify_free(c, "free"));
         var_release(c, l);
@@ -2761,8 +3217,10 @@ free_holding(le_compact_t *c, le_layout_t *l)
             le_compact_t *b = (le_compact_t *)(o - LE_COMPACT_TAG);
             if (b->head & LE_COMPACT_TAG)
                 real_gone(b);
-            else
+            else if (LAYOUT_OF(b)->ops != NULL)
                 close_own(b, LAYOUT_OF(b));
+            else
+                weak_free(b);
         }
         else
             Py_DECREF((PyObject *)o);
@@ -2788,7 +3246,7 @@ le_block_dealloc(le_compact_t *c)
         return;
     }
     l = LAYOUT_OF(c);
-    if (l->raw == 0) {
+    if (l->raw == 0 || weak_listed(c)) {
         free_holding(c, l);
         return;
     }

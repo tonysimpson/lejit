@@ -6519,6 +6519,14 @@ PsycoCompact_Value(PsycoObject *po, vinfo_t *w, vinfo_t *lender)
 
 DEFINEFN
 vinfo_t *
+PsycoCompact_OfBlock(PsycoObject *po, vinfo_t *block)
+{
+    PsycoCompact_Count(po, block);
+    return block_value(po, block, NULL, true);
+}
+
+DEFINEFN
+vinfo_t *
 PsycoCompact_ValueTaken(PsycoObject *po, vinfo_t *w)
 {
     return compact_value_of(po, w, NULL, true, false);
@@ -7760,6 +7768,37 @@ fail:
     return false;
 }
 
+/* whether the block 'block' has no compact weakrefs: no cell, or an
+   empty list in it; 1, 0, or -1 on an error */
+static int
+no_weakrefs(PsycoObject *po, vinfo_t *block)
+{
+    vinfo_t *cell, *refs;
+    condition_code_t cc;
+    cell = psyco_get_field_offset(po, block, COMPACT_word, COMPACT_ID);
+    if (cell == NULL)
+        return -1;
+    cc = integer_non_null(po, cell);
+    if (cc == CC_ERROR) {
+        vinfo_decref(cell, po);
+        return -1;
+    }
+    if (!runtime_condition_f(po, cc)) {
+        vinfo_decref(cell, po);
+        return 1;
+    }
+    refs = psyco_get_field_offset(po, cell, COMPACT_word,
+                                  COMPACT_SLOT(LE_CELL_REFS));
+    vinfo_decref(cell, po);
+    if (refs == NULL)
+        return -1;
+    cc = integer_non_null(po, refs);
+    vinfo_decref(refs, po);
+    if (cc == CC_ERROR)
+        return -1;
+    return runtime_condition_f(po, cc) ? 0 : 1;
+}
+
 DEFINEFN
 vinfo_t *
 psyco_take_back(PsycoObject *po, vinfo_t *v)
@@ -7820,6 +7859,15 @@ psyco_take_back(PsycoObject *po, vinfo_t *v)
     }
     if (!instance)
         return compact_tuple_back(po, v, l);
+    /* nor one with weakrefs, which find it through its cell (compact.h:
+       LE_CELL_REFS) */
+    switch (no_weakrefs(po, block)) {
+        case -1:
+            return NULL;
+        case 0:
+            block->source |= RunTime_Megamorphic;
+            goto unchanged;
+    }
     if (!instance_back(po, v, l))
         return NULL;
 
@@ -9151,7 +9199,10 @@ PsycoCompact_RawBlock(vinfo_t *v)
     if (vl == NULL || !is_compiletime(vl->source))
         return NULL;
     l = (le_layout_t *)CompileTime_Get(vl->source)->value;
-    if (l == NULL || ((uintptr_t)l & LE_COMPACT_TAG) || l->raw == 0)
+    /* a block of a type that takes weakrefs may run their callbacks as
+       it dies */
+    if (l == NULL || ((uintptr_t)l & LE_COMPACT_TAG) || l->raw == 0 ||
+        l->tp->tp_weaklistoffset != 0)
         return NULL;
     return v->array->items[iCOMPACT_BLOCK];
 }
