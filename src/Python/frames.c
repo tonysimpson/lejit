@@ -2966,7 +2966,8 @@ le_frames_running(int (*found)(code_t *at, void *arg), void *arg)
 static PyFrameObject *
 emulate_frame(const visited_frame_t *v);
 static PyFrameObject *
-exception_snapshot(PyThreadState *ts, const visited_frame_t *v);
+exception_snapshot(PyThreadState *ts, const visited_frame_t *v,
+                   PyObject *held);
 static PyFrameObject *
 emulate_new(const visited_frame_t *v);
 static PyObject *
@@ -3525,7 +3526,7 @@ slot_visited(char **slot, visited_frame_t *v)
 
 DEFINEFN PyFrameObject *
 psyco_traceback_frame(PyThreadState *ts, char **slot, PyCodeObject *co,
-                      PyObject *globals)
+                      PyObject *globals, PyObject *held)
 {
     visited_frame_t v;
     PyFrameObject *f;
@@ -3546,7 +3547,7 @@ psyco_traceback_frame(PyThreadState *ts, char **slot, PyCodeObject *co,
         (void)found;
     }
 #endif
-    if ((f = exception_snapshot(ts, &v)) != NULL) {
+    if ((f = exception_snapshot(ts, &v, held)) != NULL) {
         Py_INCREF(f);
         return f;
     }
@@ -3599,18 +3600,21 @@ traceback_snapshot(const visited_frame_t *v, PyObject *tb)
 }
 
 /* The snapshot already made of the visited compiled frame 'v' for the
-   exception being raised or the one being handled, borrowed, or NULL: the
+   exception being raised or the one being handled, or held in the
+   traceback 'held' (NULL for none), borrowed, or NULL: the
    head entry of either traceback is the frame the exception last passed
    through, which is 'v' where 'v' raises again or catches it. CPython has
    one frame object for a call; snapshots of other requests are not kept. */
 static PyFrameObject *
-exception_snapshot(PyThreadState *ts, const visited_frame_t *v)
+exception_snapshot(PyThreadState *ts, const visited_frame_t *v, PyObject *held)
 {
     PyObject *type, *value, *tb;
     PyFrameObject *f;
     if (v->frame != NULL ||
         ((PyCodeObject *)v->code)->co_stacksize < NOTE_WORDS)
         return NULL;
+    if (held != NULL && (f = traceback_snapshot(v, held)) != NULL)
+        return f;
     if ((f = traceback_snapshot(v, le_exc_traceback(ts))) != NULL)
         return f;
     le_exc_info_topmost(ts, &type, &value, &tb);
@@ -3629,8 +3633,9 @@ exception_snapshot(PyThreadState *ts, const visited_frame_t *v)
 static PyFrameObject *
 emulate_frame(const visited_frame_t *v)
 {
-    PyFrameObject *f =
-        v->frame == NULL ? exception_snapshot(PyThreadState_GET(), v) : NULL;
+    PyFrameObject *f = v->frame == NULL
+                           ? exception_snapshot(PyThreadState_GET(), v, NULL)
+                           : NULL;
     if (f == NULL)
         return emulate_new(v);
     le_frame_set_lasti(le_frame_of(f), le_lasti_of(v->lasti));

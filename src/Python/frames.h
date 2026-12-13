@@ -39,12 +39,13 @@ psyco_innermost_frame(PyCodeObject *co);
    of code 'co' in 'globals', which made the call into C that returns at
    'slot' where that is a compiled frame's (else it is found by a walk): the
    snapshot an entry of the exception being
-   raised or handled in thread 'ts' already holds for it, else one made
-   now, whose f_back is found when asked while the frame runs. A new
-   reference, or NULL. */
+   raised or handled in thread 'ts' already holds for it, or the
+   traceback 'held' (NULL for none: a virtual exception's, compiled code
+   keeps as it would be the thread's), else one made now, whose f_back is
+   found when asked while the frame runs. A new reference, or NULL. */
 EXTERNFN PyFrameObject *
 psyco_traceback_frame(PyThreadState *ts, char **slot, PyCodeObject *co,
-                      PyObject *globals);
+                      PyObject *globals, PyObject *held);
 /* An exception leaves compiled code of code 'co' at an entry from ceval or
    C, for the real frame 'back' (NULL if none): the frame of its newest
    traceback entry, the entry's own, has left the call, and gets 'back''s

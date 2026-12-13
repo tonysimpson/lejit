@@ -1434,9 +1434,10 @@ set_frame_place(PyFrameObject *f, int lasti, int lineno)
    f_back is the entry's over it (psyco_frame_link_callee). */
 static PyFrameObject *
 cimpl_new_frame(PyThreadState *tstate, char **slot, PyCodeObject *code,
-                PyObject *globals, int lasti, int lineno)
+                PyObject *globals, int lasti, int lineno, PyObject *held)
 {
-    PyFrameObject *result = psyco_traceback_frame(tstate, slot, code, globals);
+    PyFrameObject *result =
+        psyco_traceback_frame(tstate, slot, code, globals, held);
     if (result != NULL)
         set_frame_place(result, lasti, lineno);
     return result;
@@ -1447,8 +1448,8 @@ cimpl_rt_traceback(PyCodeObject *code, PyObject *globals, int lasti,
                    int lineno)
 {
     PyThreadState *tstate = PyThreadState_GET();
-    PyFrameObject *f =
-        cimpl_new_frame(tstate, LE_CALL_SLOT(), code, globals, lasti, lineno);
+    PyFrameObject *f = cimpl_new_frame(tstate, LE_CALL_SLOT(), code, globals,
+                                       lasti, lineno, NULL);
     /* an out-of-memory error just replaces the current exception */
     if (f != NULL) {
         /* the exception came out of the frame of the last entry: if that is an
@@ -1465,15 +1466,20 @@ cimpl_rt_traceback(PyCodeObject *code, PyObject *globals, int lasti,
 
 static PyObject *
 cimpl_vt_traceback(PyObject *sofar, PyCodeObject *code, PyObject *globals,
-                   int lasti, int lineno)
+                   int lasti, int lineno, PyObject *handled_tb)
 {
     /* PyTraceBack_Here() is the only API that makes a traceback object, so
        the entry is made on the current exception's and taken off it */
     PyObject *oldtb;
     PyObject *newtb;
     PyThreadState *tstate = PyThreadState_GET();
-    PyFrameObject *f =
-        cimpl_new_frame(tstate, LE_CALL_SLOT(), code, globals, lasti, lineno);
+    /* the frame the entries so far, else the handled exception still
+       virtual, already have a snapshot of */
+    PyFrameObject *f = cimpl_new_frame(
+        tstate, LE_CALL_SLOT(), code, globals, lasti, lineno,
+        sofar != NULL && sofar != Py_None             ? sofar
+        : handled_tb != NULL && handled_tb != Py_None ? handled_tb
+                                                      : NULL);
     if (f == NULL)
         return NULL;
     if (LE_FAIL(LE_FAIL_TRACEBACK)) {
@@ -2163,11 +2169,14 @@ traceback_at(PsycoObject *po, int lasti)
         vinfo_t *tb;
         /* making the entry reads no handled exception */
         char handled = po->pr.handled;
+        vinfo_t *inst = handled_innermost(po), *htb = NULL;
+        if (inst != NULL && PsycoException_IsVirtual(inst))
+            htb = PsycoException_Item(inst, iEXC_TRACEBACK);
         po->pr.handled = 0;
         tb = psyco_generic_call(po, cimpl_vt_traceback, CfCommonNewRefPyObject,
-                                "vlvll", po->pr.tb != NULL ? po->pr.tb : zero,
+                                "vlvllv", po->pr.tb != NULL ? po->pr.tb : zero,
                                 (long)po->pr.co, LOC_GLOBALS, (long)lasti,
-                                (long)lineno);
+                                (long)lineno, htb != NULL ? htb : zero);
         po->pr.handled = handled;
         vinfo_decref(zero, po);
         vinfo_xdecref(po->pr.tb, po);
