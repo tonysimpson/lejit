@@ -2367,6 +2367,8 @@ struct vr_walk {
     bool compact;
     /* virtual instances may go in their parts: a function's return */
     bool instances;
+    /* the value holds one (returns_shape) */
+    bool instance;
 };
 
 /* an object a shape may name: one that lives for good */
@@ -2501,6 +2503,7 @@ vr_walk(struct vr_walk *w, vinfo_t *vi, bool obj, int level)
                     return false;
                 /* the caller's own object, which it takes after the call
                    with what the callee wrote into it */
+                w->instance = true;
                 shared = PsycoInstance_SharedIndex(vi);
                 if (shared >= 0) {
                     w->compact = true;
@@ -2820,7 +2823,11 @@ le_returns_end_object(le_returns_t *t)
 }
 
 /* the context of the walked shape, the end's or not, numbered if it is
-   new and there is room for it beside the object's; -1 if not */
+   new and there is room for it beside the object's; -1 if not. A shape
+   holding a virtual instance leaves the last room for the instances made
+   compact where no context is left for theirs (return_context), whose
+   layouts join there into one context (returns_join): else each further
+   shape would be made real. */
 static int
 returns_shape(le_returns_t *t, struct vr_walk *w, bool end)
 {
@@ -2836,7 +2843,7 @@ returns_shape(le_returns_t *t, struct vr_walk *w, bool end)
                  memcmp(sh->items, w->items, w->count * sizeof(long)) == 0)
             return k;
     }
-    if (t->count >= LE_RETURN_CONTEXTS - (object ? 0 : 1))
+    if (t->count >= LE_RETURN_CONTEXTS - (object ? 0 : 1) - w->instance)
         return -1;
     t->shapes[t->count] = shape_new(w);
     if (end)
@@ -2980,10 +2987,11 @@ return_context(PsycoObject *po, vinfo_t *retval, Source *retsource, bool lives,
         if (!settle_conditions(po, retval, 0) || !settle_fields(po, retval, 0))
             return -1;
         w.count = w.nparts = w.nvirtuals = 0;
-        w.compact = false;
+        w.compact = w.instance = false;
         w.instances = true;
         compacted = !vr_walk(&w, retval, true, 0);
-        if (compacted && PsycoInstance_ReturnCompact(po, retval) < 0)
+        if (compacted && (PsycoInstance_ReturnCompact(po, retval) < 0 ||
+                          !returns_join(po, t, retval)))
             return -1;
     }
     /* what the frame wrote into the instances its caller shares with it */
@@ -2991,7 +2999,7 @@ return_context(PsycoObject *po, vinfo_t *retval, Source *retsource, bool lives,
         return -1;
 again:
     w.count = w.nparts = w.nvirtuals = 0;
-    w.compact = false;
+    w.compact = w.instance = false;
     w.instances = instances;
     if (is_compiletime(retval->source)) {
         long value = CompileTime_Get(retval->source)->value;
@@ -3039,7 +3047,8 @@ again:
         compacted = true;
         v = retval;
         shaped = false;
-        if (PsycoInstance_ReturnCompact(po, retval) < 0)
+        if (PsycoInstance_ReturnCompact(po, retval) < 0 ||
+            !returns_join(po, t, retval))
             return -1;
         goto again;
     }
