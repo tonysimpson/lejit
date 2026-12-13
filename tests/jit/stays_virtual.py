@@ -963,6 +963,20 @@ def slots_point(n):
     return a
 
 
+
+class SlotOpen(SlotPoint):
+    """members and a dict"""
+
+
+def slots_mixed(n):
+    a = 0
+    for i in range(n):
+        p = SlotOpen(i, 2)
+        p.z = i
+        p.y += p.z
+        a += p.x + p.y
+    return a
+
 class SlotNode:
     __slots__ = ('value', 'next')
 
@@ -1016,7 +1030,7 @@ LOOPS = [fast_class, point, contains_hash, id_compare, id_compact_tree, for_gene
          with_block,
          hasattr_block, del_block, setattr_hook, instance_set, hashed_set,
          class_read, super_init, frozen_dataclass, own_new, new_in_classmethod,
-         slots_point, slots_tree, slots_unset, abc_classmethod]
+         slots_point, slots_mixed, slots_tree, slots_unset, abc_classmethod]
 # loops that make a block real each pass for now: not checked for it
 MAKE_REAL = {branched_init}
 allocating = 0
