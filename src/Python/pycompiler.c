@@ -11490,8 +11490,8 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                    in this block, as both decide from the state alone */
                 if (!PsycoInstance_LoopHead(po) ||
                     !psyco_limit_nested_weight_settle(
-                        po, &po->vlocals, NWI_NORMAL, NESTED_WEIGHT_END,
-                        PsycoCompact_SettleAtHead))
+                        po, &po->vlocals, NWI_NORMAL,
+                        LE_TIER(po)->nested_weight, PsycoCompact_SettleAtHead))
                     break;
                 extra_assert(!is_respawning(po));
                 po->pr.no_replay = 1;

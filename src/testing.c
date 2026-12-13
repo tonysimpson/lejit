@@ -359,7 +359,7 @@ le_merge_capped(PyObject *self, PyObject *co)
             continue;
         key = PyLong_FromLong(mp->bytecode_position);
         v = Py_BuildValue("(ilO)", mp->blocks, mp->code_bytes,
-                          mp_capped(mp) ? Py_True : Py_False);
+                          mp_capped(&le_tiers[0], mp) ? Py_True : Py_False);
         if (key == NULL || v == NULL || PyDict_SetItem(result, key, v) < 0)
             Py_CLEAR(result);
         Py_XDECREF(key);
@@ -381,8 +381,7 @@ le_inlinable(PyObject *self, PyObject *co)
     if (le_not_set_up("_inlinable"))
         return NULL;
     mps = psyco_get_merge_points((PyCodeObject *)co);
-    return PyBool_FromLong(mps != NULL &&
-                           (psyco_mp_flags(mps) & MP_FLAGS_INLINABLE) != 0);
+    return PyBool_FromLong(mps != NULL && psyco_inlinable(&le_tiers[0], mps));
 }
 
 /* for tests: calls to a function are never inlined, so a test can call it

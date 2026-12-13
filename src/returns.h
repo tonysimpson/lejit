@@ -21,10 +21,11 @@
    after the call for that context when it is first returned (a respawn
    at the call; the inline context's is one too) and chains one more
    compare to it, but for the times a touch stub stands in for it
-   (codemanager.h, "Touch stubs"). After LE_RETURN_VERSIONS versions
-   at a call, a context not seen goes on in the version compiled for an
-   object (the merged version): an object context through a compare, a
-   shape through the stub, which makes the value real each time.
+   (codemanager.h, "Touch stubs"). After the tier's return_versions
+   versions at a call (vcompiler.h:le_tier_t), a context not seen goes on in
+   the version compiled for an object (the merged version): an object context
+   through a compare, a shape through the stub, which makes the value real each
+   time.
 
    An error, with the exception set, returns as context LE_RETURN_ERROR,
    which no callee numbers: its version is the caller's exception path,
@@ -49,7 +50,7 @@
 #define LE_RETURN_CONTEXTS 5
 /* an error's context, after the numbered ones */
 #define LE_RETURN_ERROR LE_RETURN_CONTEXTS
-/* versions a call site compiles before it merges */
+/* the most versions a call site compiles before it merges */
 #define LE_RETURN_VERSIONS 4
 /* a respawn value at a call: the merged version, an object in RAX */
 #define LE_RETURN_MERGED 16
@@ -100,6 +101,7 @@ typedef struct le_return_site_s {
     CodeBufferObject *respawn_from;
     int respawn_cnt;
     int versions;                 /* compiled, the inline one's included */
+    unsigned char tier;           /* compiled under (vcompiler.h:le_tier_t) */
     int entries;                  /* in the chain */
     int context[LE_SITE_ENTRIES]; /* each entry's */
     /* the context whose code follows the call, -1 while none has */

@@ -128,9 +128,10 @@ psyco_site_blocks(co_report_t *v, PyCodeObject *co, int *most);
 EXTERNFN int
 psyco_inline_blocks(co_report_t *mergepoints);
 /* how many places a generator compiled into its consumer's loop
-   (mergepoints.c:inlinable_generator) can pause at: its yields */
+   (mergepoints.c:inlinable_generator) can pause at: its yields, or 0 if
+   more than tier 't' allows */
 EXTERNFN int
-psyco_inline_places(co_report_t *mergepoints);
+psyco_inline_places(const le_tier_t *t, co_report_t *mergepoints);
 
 /* Same as psyco_next_merge_point() but returns NULL if bytecode_ptr!=position
  */
@@ -139,7 +140,7 @@ psyco_exact_merge_point(co_report_t *mergepoints, int position);
 
 #define MP_FLAGS_HAS_EXCEPT 1     /* the code block has an 'except' clause */
 #define MP_FLAGS_HAS_FINALLY 2    /* the code block has a 'finally' clause */
-#define MP_FLAGS_INLINABLE 4      /* function could be inlined             */
+#define MP_FLAGS_INLINABLE 4      /* psyco_inlinable, but for its size     */
 #define MP_FLAGS_RESUMABLE 32     /* psyco_is_resumable_generator          */
 #define MP_FLAGS_GEN_INLINABLE 64 /* mergepoints.c:inlinable_generator   */
 #define MP_FLAGS_LOOPS 128        /* the code has a loop                  */
@@ -153,6 +154,12 @@ psyco_mp_not_inlinable(co_report_t *mergepoints);
    that aren't light */
 EXTERNFN int
 psyco_inline_weight(co_report_t *mergepoints);
+/* whether calls of the code may be inlined, or (gen) its generator
+   compiled into its consumer's loop, under tier 't' (mergepoints.c) */
+EXTERNFN bool
+psyco_inlinable(const le_tier_t *t, co_report_t *mergepoints);
+EXTERNFN bool
+psyco_gen_inlinable(const le_tier_t *t, co_report_t *mergepoints);
 /* a generator's flag, set once a type site in its code compiled into a
    for loop (psyfunc.c:psyco_gen_inline_next) has seen more than
    MEGAMORPHIC_MAX types: from then on its loops step it as a generator,

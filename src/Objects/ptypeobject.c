@@ -1487,8 +1487,9 @@ psyco_heap_type_call(PsycoObject *po, PyTypeObject *tp, vinfo_t *vtype,
                 goto fallback;
             t = &with_init;
         }
-        if (m == NULL || (inline_ok && po->pr.inline_depth < LE_INLINE_DEPTH &&
-                          PyFunction_Check(m)))
+        if (m == NULL ||
+            (inline_ok && po->pr.inline_depth < LE_TIER(po)->inline_depth &&
+             PyFunction_Check(m)))
             switch (PsycoInstance_New(po, tp, t, &vobj)) {
                 case 1:
                     goto made;

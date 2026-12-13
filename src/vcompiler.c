@@ -5,7 +5,7 @@
  *   - exact match:   emit unification moves and jump to the existing code;
  *   - partial match: un-promote the differing constants to run-time and retry;
  *   - no match:      start new code (or a coding pause if the buffer is full),
- *                    unless the merge point already has MP_BLOCK_CAP blocks:
+ *                    unless the merge point is capped (mp_capped):
  *                    then forget the ints' known values and the constants
  *                    that differ between its blocks, and retry.
  * A coding pause is a stub that compiles the continuation only when execution
@@ -38,6 +38,67 @@
 
 DEFINEVAR const long psyco_zero = 0;
 DEFINEVAR source_virtual_t psyco_vsource_not_important;
+
+/* the allowances (vcompiler.h:le_tier_t); a build can set tier 0's */
+#ifndef TIER0_INLINE_DEPTH
+#define TIER0_INLINE_DEPTH 5
+#endif
+#ifndef TIER0_INLINE_WEIGHT
+#define TIER0_INLINE_WEIGHT 16
+#endif
+#ifndef TIER0_INLINE_CHAIN_WEIGHT
+#define TIER0_INLINE_CHAIN_WEIGHT 32
+#endif
+#ifndef TIER0_INLINE_COPIES
+#define TIER0_INLINE_COPIES 4
+#endif
+#ifndef TIER0_INLINE_PLACES
+#define TIER0_INLINE_PLACES 4
+#endif
+#ifndef TIER0_MP_BLOCK_CAP
+#define TIER0_MP_BLOCK_CAP 32
+#endif
+#ifndef TIER0_MP_BLOCKS_KEPT
+#define TIER0_MP_BLOCKS_KEPT 6
+#endif
+#ifndef TIER0_MP_CODE_PER_INSTR
+#define TIER0_MP_CODE_PER_INSTR 64
+#endif
+#ifndef TIER0_LOOP_UNROLL_PASSES
+#define TIER0_LOOP_UNROLL_PASSES 4
+#endif
+#ifndef TIER0_MEGAMORPHIC
+#define TIER0_MEGAMORPHIC MEGAMORPHIC_MAX
+#endif
+#ifndef TIER0_RETURN_VERSIONS
+#define TIER0_RETURN_VERSIONS LE_RETURN_VERSIONS
+#endif
+#ifndef TIER0_NESTED_WEIGHT
+#define TIER0_NESTED_WEIGHT NESTED_WEIGHT_END
+#endif
+DEFINEVAR const le_tier_t le_tiers[LE_TIERS] = {
+    {
+        .inline_depth = TIER0_INLINE_DEPTH,
+        .inline_weight = TIER0_INLINE_WEIGHT,
+        .inline_chain_weight = TIER0_INLINE_CHAIN_WEIGHT,
+        .inline_copies = TIER0_INLINE_COPIES,
+        .inline_places = TIER0_INLINE_PLACES,
+        .mp_block_cap = TIER0_MP_BLOCK_CAP,
+        .mp_blocks_kept = TIER0_MP_BLOCKS_KEPT,
+        .mp_code_per_instr = TIER0_MP_CODE_PER_INSTR,
+        .loop_unroll_passes = TIER0_LOOP_UNROLL_PASSES,
+        .megamorphic = TIER0_MEGAMORPHIC,
+        .return_versions = TIER0_RETURN_VERSIONS,
+        .nested_weight = TIER0_NESTED_WEIGHT,
+    },
+};
+/* the maxima size arrays, and a kind weighing NW_FORCE must always be
+   forced */
+_Static_assert(TIER0_INLINE_DEPTH <= LE_INLINE_DEPTH &&
+                   TIER0_MEGAMORPHIC <= MEGAMORPHIC_MAX &&
+                   TIER0_RETURN_VERSIONS <= LE_RETURN_VERSIONS &&
+                   TIER0_NESTED_WEIGHT <= NESTED_WEIGHT_END,
+               "a tier's allowance is past its maximum");
 
 /*****************************************************************/
 
@@ -1125,54 +1186,47 @@ cs_state(PsycoObject *po)
 }
 #endif
 
-/* The cap per merge point: once MP_BLOCKS_KEPT blocks have been compiled
-   there and they have written MP_CODE_PER_INSTR bytes of machine code for
-   each instruction of the code it is in, or once MP_BLOCK_CAP blocks have,
-   a state that matches none
+/* The cap per merge point: once a tier's mp_blocks_kept blocks have been
+   compiled there and they have written mp_code_per_instr bytes of machine
+   code for each instruction of the code it is in, or once mp_block_cap
+   blocks have, a state that matches none
    of them is generalised (dispatcher.c:psyco_forget_values) and compared
    again, so it joins a general block instead of starting one more. So a
    loop whose versions are small keeps more of them than one whose versions
-   are big, but never fewer than MP_BLOCKS_KEPT. The code counted is what the
+   are big, but never fewer than mp_blocks_kept. The code counted is what the
    main loop writes from the block's start until the next merge point, the code
    compiled later from its pauses and promotions included
    (psyco_block_code_count). Both change over time, but a respawn replay never
    passes a merge point: it starts from the snapshot of the block, taken after
    this decision, and the generalisation emits no respawn point. A replay's
-   code is not counted. MP_BLOCK_CAP 0 disables the cap, MP_CODE_PER_INSTR 0
+   code is not counted. mp_block_cap 0 disables the cap, mp_code_per_instr 0
    the budget. A loop that steps a generator compiled into it has a copy for
    each place the generator can pause at (psyfunc.c:psyco_gen_inline_yield), so
-   its cap and budget are this many per place. */
-#ifndef MP_BLOCK_CAP
-#define MP_BLOCK_CAP 32
-#endif
-/* inlined bodies count in the bytes but not in the instructions */
-#ifndef MP_BLOCKS_KEPT
-#define MP_BLOCKS_KEPT 6
-#endif
-#ifndef MP_CODE_PER_INSTR
-#define MP_CODE_PER_INSTR 64
-#endif
+   its cap and budget are this many per place. Inlined bodies count in the
+   bytes but not in the instructions. */
 static bool
-mp_full(mergepoint_t *mp)
+mp_full(const le_tier_t *t, mergepoint_t *mp)
 {
     long places = mp->places > 1 ? mp->places : 1;
-    return mp->blocks >= MP_BLOCK_CAP * places ||
-           (MP_CODE_PER_INSTR > 0 && mp->blocks >= MP_BLOCKS_KEPT * places &&
-            mp->code_bytes >= MP_CODE_PER_INSTR * places * mp->code_instrs);
+    return mp->blocks >= t->mp_block_cap * places ||
+           (t->mp_code_per_instr > 0 &&
+            mp->blocks >= t->mp_blocks_kept * places &&
+            mp->code_bytes >= t->mp_code_per_instr * places * mp->code_instrs);
 }
 
 DEFINEFN bool
-mp_capped(mergepoint_t *mp)
+mp_capped(const le_tier_t *t, mergepoint_t *mp)
 {
-    return MP_BLOCK_CAP > 0 && mp != NULL && !mp->uncapped && mp_full(mp);
+    return t->mp_block_cap > 0 && mp != NULL && !mp->uncapped &&
+           mp_full(t, mp);
 }
 
 /* blocks made from now on make dead virtual locals real at 'mp'
    (dispatcher.c:psyco_make_dead_virtuals_real), once it is full */
 static void
-mp_note_full(mergepoint_t *mp)
+mp_note_full(const le_tier_t *t, mergepoint_t *mp)
 {
-    if (mp->real_from == 0 && mp_full(mp))
+    if (mp->real_from == 0 && mp_full(t, mp))
         mp->real_from = psyco_next_serial + 1;
 }
 
@@ -1185,7 +1239,7 @@ psyco_block_code_count(PsycoObject *po)
         /* nothing, where the code went on elsewhere uncounted */
         if (n > 0 && n < BLOCK_CODE_STEP_MAX) {
             mp->code_bytes += n;
-            mp_note_full(mp);
+            mp_note_full(LE_TIER(po), mp);
         }
     }
     po->block_mark = NULL;
@@ -1218,15 +1272,12 @@ holds_inner_compact(PsycoObject *po, vinfo_array_t *a, int depth)
    from a block begun there, with no other merge point and no run-time
    branch of the bytecode since, whose state differs from a block there
    only in what is known at compile time (a partial match), gets a block of
-   its own with what is known kept, up to this many times in a row. So an
-   innermost loop whose counter is known and that ends within them runs
-   with no loop left. A back edge that doesn't unroll marks the loop long:
-   from then on counters are forgotten wherever the loop is reached from,
+   its own with what is known kept, up to the tier's loop_unroll_passes times
+   in a row. So an innermost loop whose counter is known and that ends within
+   them runs with no loop left. A back edge that doesn't unroll marks the loop
+   long: from then on counters are forgotten wherever the loop is reached from,
    so a longer loop costs these passes' copies once. Unrolled blocks don't
    count to the cap. 0 disables. */
-#ifndef LOOP_UNROLL_PASSES
-#define LOOP_UNROLL_PASSES 4
-#endif
 static bool
 loop_unrolls(PsycoObject *po, mergepoint_t *mp, vcompatible_t *cmp)
 {
@@ -1234,7 +1285,8 @@ loop_unrolls(PsycoObject *po, mergepoint_t *mp, vcompatible_t *cmp)
     if (mp == NULL || !mp->loop_head || po->loop_entry)
         return false;
     unroll = cmp != NULL && po->loop_from == mp &&
-             po->loop_passes < LOOP_UNROLL_PASSES && !mp_capped(mp);
+             po->loop_passes < LE_TIER(po)->loop_unroll_passes &&
+             !mp_capped(LE_TIER(po), mp);
     if (!unroll)
         mp->loop_long = true;
     return unroll;
@@ -1247,7 +1299,7 @@ mp_new_block(PsycoObject *po, mergepoint_t *mp, bool unrolled)
     if (mp == NULL)
         return;
     places = psyco_gen_inline_places_here(po);
-    if (places > mp->places && !mp_full(mp))
+    if (places > mp->places && !mp_full(LE_TIER(po), mp))
         mp->places = places;
     if (!unrolled)
         mp->blocks++;
@@ -1262,7 +1314,7 @@ mp_new_block(PsycoObject *po, mergepoint_t *mp, bool unrolled)
             mp->compact_locals |= (uint64_t)1 << i;
     if (!mp->compact_inner && holds_inner_compact(po, &po->vlocals, 0))
         mp->compact_inner = true;
-    mp_note_full(mp);
+    mp_note_full(LE_TIER(po), mp);
     po->mp_serial = po->respawn_proxy->serial;
 #if LE_CODESTATS
     cs_state(po);
@@ -1367,7 +1419,8 @@ psyco_compile(PsycoObject *po, mergepoint_t *mp, bool continue_compilation)
                   psyco_forget_signs(po)))
             return psyco_compile(po, mp, continue_compilation);
 
-        else if (mp_capped(mp) && psyco_forget_values(po, &mp->entries))
+        else if (mp_capped(LE_TIER(po), mp) &&
+                 psyco_forget_values(po, &mp->entries))
             return psyco_compile(po, mp, continue_compilation);
 
         /* a promotion's compare at its own instruction ends here: what is
@@ -1477,7 +1530,7 @@ psyco_compile_code(PsycoObject *po, mergepoint_t *mp)
     if (compile_now && mp != NULL && mp->blocks > 0 && mp->loop_head &&
         psyco_forget_counters(po))
         code1 = psyco_compile(po, mp, false);
-    else if (compile_now && mp_capped(mp) &&
+    else if (compile_now && mp_capped(LE_TIER(po), mp) &&
              psyco_forget_values(po, &mp->entries))
         code1 = psyco_compile(po, mp, false);
     else if (compile_now) {

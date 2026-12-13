@@ -133,11 +133,9 @@
 /* a generator's own body, run on its tiny stack (generators.h): a yield
    returns to the resumer and goes on when the call address is called */
 #define GENEXPR_BODY 17
-/* how deep frames are inlined, each in the one before (pr.inline_depth),
-   and how much the bodies inlined in one frame may weigh together, each
-   at most mergepoints.c:INLINE_MAXIMUM_WEIGHT (psyfunc.c:inline_room) */
+/* the most frames inlined, each in the one before (pr.inline_depth); a
+   tier's inline_depth is at most this (vcompiler.h:le_tier_t) */
 #define LE_INLINE_DEPTH 5
-#define LE_INLINE_CHAIN_WEIGHT 32
 #define GENEXPR_SLOTS 2
 /* the code whose body may run compiled on its own frame, with the slots
    above (psyco_generator_mode) */
@@ -186,6 +184,7 @@ typedef struct {
                              locals, whose own holds the next out
                              (psyfunc.c:psyco_save_inline_po) */
     unsigned char iblock; /* index in blockstack */
+    unsigned char tier;   /* the allowances compiled under (le_tiers) */
     /* while frames are inlined, how many of the blocks there were as each
        level was entered, by its parent's level: those above a level's are
        its own, a generator's compiled into its consumer's loop
