@@ -117,7 +117,8 @@ static void
 short_jump_land(code_t *code, code_t *end)
 {
     long amount = (long)code - (long)end;
-    extra_assert(0 <= amount && amount < 128);
+    /* every build: one too far would jump somewhere else */
+    psyco_assert(0 <= amount && amount < 128);
     if (end[-2] == 0xEB)
         le_trace_jump(end - 2, code);
     else

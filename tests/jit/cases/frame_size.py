@@ -45,6 +45,8 @@ def long_bodies():
 CASES = [
     ('many_locals', '[tuple(range(_N))]',
      {'interpreted': 'more locals than the compiler copies at each merge point'}),
-    ('big_namedtuple', [(6000,)], {}),
+    ('big_namedtuple', [(6000,)],
+     {'timeout': (60, "a checked build verifies the whole of the compact "
+                      "dict _asdict() fills at each of its 6000 inserts")}),
     ('long_bodies', [()], {}),
 ]

@@ -465,10 +465,7 @@ CASES = [
     ('identity', "[(20,)]", {}),
     ('frame_reads', "[(10,)]", {}),
     ('finalisers', "[(6,)]", {}),
-    ('tracing', "[(5,)]",
-     {'leaks': "On 3.11 a traced frame given a dict leaks about one block "
-               "a call, with or without the dict crossing the call shared, "
-               "depending on the module's name"}),
+    ('tracing', "[(5,)]", {}),
     ('writes_seen', "[(20,)]", {}),
     ('writes_branches', "[(20,)]", {}),
     ('kwargs', "[(30,)]", {}),

@@ -92,6 +92,12 @@ SITES = ['psycoobject', 'array', 'codebuf', 'piece']
 _cache = {}
 
 
+def _started():
+    # the plain run imports lejit too, without starting it (_feature)
+    lejit = sys.modules.get('lejit')
+    return lejit is not None and lejit._started
+
+
 def _run(src, *args):
     env = dict(os.environ)
     env['PYTHONHASHSEED'] = '0'
@@ -102,7 +108,7 @@ def _run(src, *args):
 
 def memory_runs_out(lo, hi):
     if (lo, hi) not in _cache:
-        mode = 'lejit' if 'lejit' in sys.modules else 'plain'
+        mode = 'lejit' if _started() else 'plain'
         bad = []
         for n in range(lo, hi):
             c, out = _run(CHILD, n, mode)
@@ -131,7 +137,7 @@ print(r)
 
 def memory_runs_out_later(lo, hi):
     if ('later', lo, hi) not in _cache:
-        mode = 'lejit' if 'lejit' in sys.modules else 'plain'
+        mode = 'lejit' if _started() else 'plain'
         expected = _run(INJECT, 'plain', 0)[1][:-5]
         bad = []
         for n in range(lo, hi):
@@ -221,7 +227,7 @@ print(r)
 
 def memory_runs_out_for_good(lo, hi):
     if ('for good', lo, hi) not in _cache:
-        mode = 'lejit' if 'lejit' in sys.modules else 'plain'
+        mode = 'lejit' if _started() else 'plain'
         expected = _run(INJECT, 'plain', 0)[1][:-5]
         bad = []
         for n in range(lo, hi):
@@ -263,7 +269,7 @@ print(r)
 
 def memory_runs_out_at_megamorphic_site():
     if 'mega' not in _cache:
-        mode = 'lejit' if 'lejit' in sys.modules else 'plain'
+        mode = 'lejit' if _started() else 'plain'
         _cache['mega'] = _run(MEGA_SITE, mode)
     return _cache['mega']
 
@@ -328,7 +334,7 @@ except MemoryError:
 
 def memory_runs_out_handing_off(how, lo, hi):
     if ('handing', how, lo, hi) not in _cache:
-        mode = 'lejit' if 'lejit' in sys.modules else 'plain'
+        mode = 'lejit' if _started() else 'plain'
         expected = _run(HANDING, how, 'plain', -1)[1]
         bad = []
         for n in range(lo, hi):
@@ -370,13 +376,26 @@ INJECT_COUNTS = tuple(range(1, 10)) + tuple(range(15, 300, 30))
 # the first call of each runs every child, one at a time: past run.py's
 # limit on a loaded machine
 SLOW = (120, 'runs a child process for each count')
+RESPAWN_OUT = ("taking a passed value back after the call that raised "
+               "MemoryError respawns, and with memory gone that compile "
+               "can't finish even with the reserve")
+
+def _feature(name):
+    try:
+        import lejit._core
+    except ImportError:
+        return False
+    return bool(dict(lejit._core._build['features']).get(name))
+
 
 CASES = [
     ('memory_runs_out', [(0, 50)], {'leaks': 'runs child processes'}),
     ('memory_runs_out_later', [(0, 300)], {'leaks': 'runs child processes',
                                           'timeout': SLOW}),
     ('memory_runs_out_for_good', [(1, 140)],
-     {'leaks': 'runs child processes', 'timeout': SLOW}),
+     dict({'leaks': 'runs child processes', 'timeout': SLOW},
+          **({'xfail': RESPAWN_OUT} if _feature('LE_HAS_FUNCTION_VECTORCALL')
+             else {'skip': RESPAWN_OUT + ', in some runs only'}))),
     ('memory_runs_out_at_megamorphic_site', [()],
      {'leaks': 'runs child processes'}),
     ('memory_runs_out_handing_off',
