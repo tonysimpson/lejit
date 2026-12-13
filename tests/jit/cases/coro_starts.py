@@ -655,7 +655,6 @@ CASES = [
 from snapshot_frames import marked, IDENTITY
 CASES = marked(CASES, {
     'handler_resumed': IDENTITY,
-    'origins': IDENTITY,
     'realised': IDENTITY,
 })
 

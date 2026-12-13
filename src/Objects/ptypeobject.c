@@ -19,14 +19,14 @@
  * a missing method that raises) is the slot function itself, called before
  * any method has been, so nothing runs twice.
  *
- * The known types are right only until something runs Python code
- * (po->pr.class_unchecked: a __class__ assignment), and the instruction
- * forgets them only when it ends. So a meta reached after an earlier call
- * of the same instruction (a second slot of binary_op1 or
- * try_rich_compare) is the slot function, and the reflected method after
- * self's declined is looked up then only if the types are still known,
- * else it is binary_rest, CPython's end of SLOT1BINFULL with the types as
- * they are then.
+ * The known types stay right across calls: assigning __class__ hands the
+ * frame to ceval (Python/frames.c:class_set). Only the replay of the rest
+ * of an instruction to where ceval takes over (po->pr.class_unchecked)
+ * doesn't know them, and forgets them when the instruction ends; there a
+ * meta (a second slot of binary_op1 or try_rich_compare) is the slot
+ * function, and the reflected method after self's declined is looked up
+ * only if the types are still known, else it is binary_rest, CPython's
+ * end of SLOT1BINFULL with the types as they are then.
  *
  * The calls of operators' methods, __getitem__ for a subscript, __len__
  * for len(), __next__ for FOR_ITER and next() and __init__ for a class
@@ -43,6 +43,7 @@
 #include "pfuncobject.h"
 #include "plongobject.h"
 #include "ptupleobject.h"
+#include "pmethodobject.h"
 #include "../initialize.h"
 #include "../psyfunc.h"
 
@@ -821,20 +822,25 @@ le_standin_builtin(PyObject *cls)
 }
 
 /* a builtin's call is the standin's, but in a standin, whose own calls of
-   the builtin (__real__'s) are CPython's */
+   the builtin (__real__'s) are CPython's. A builtin type may have a class
+   standing for its objects and a function standing for its calls (reversed,
+   whose call may give another type's object): the call is the function's. */
 DEFINEFN PyObject *
 le_standin_of(PsycoObject *po, vinfo_t *callable)
 {
-    PyObject *b;
+    PyObject *b, *found = NULL;
     int i;
     if (nstandins == 0 || !is_compiletime(callable->source) ||
         le_standin_code(po->pr.co))
         return NULL;
     b = (PyObject *)CompileTime_Get(callable->source)->value;
     for (i = 0; i < nstandins; i++)
-        if (standin_builtin[i] == b)
-            return standin_obj[i];
-    return NULL;
+        if (standin_builtin[i] == b) {
+            found = standin_obj[i];
+            if (!PyType_Check(found))
+                break;
+        }
+    return found;
 }
 
 /* the standin of method 'ml' (its C function) of 'self', where compiled
@@ -886,7 +892,11 @@ le_standin_add(PyObject *self, PyObject *args)
                         "lejit: every standin is in one file");
         return NULL;
     }
-    for (i = 0; i < nstandins && standin_builtin[i] != b; i++);
+    /* a class and a function of the same builtin are both kept */
+    for (i = 0;
+         i < nstandins && (standin_builtin[i] != b ||
+                           PyType_Check(standin_obj[i]) != PyType_Check(o));
+         i++);
     if (i == STANDINS_MAX) {
         PyErr_SetString(PyExc_ValueError, "lejit: too many standins");
         return NULL;
@@ -922,6 +932,34 @@ le_standin_real(PyObject *self, PyObject *o)
         (real_name = PyUnicode_InternFromString("__real__")) == NULL)
         return NULL;
     return PyObject_CallMethodObjArgs(o, real_name, NULL);
+}
+
+/* lejit._core._reverse_iter(tp, seq, index): a new object of tp, reversed
+   or list_reverseiterator, holding seq (None: it has ended) and index as
+   they are, for a standin's __real__: reversed() would call seq's methods
+   again, and __setstate__ moves the index into the list's length */
+DEFINEFN PyObject *
+le_standin_reverse_iter(PyObject *self, PyObject *args)
+{
+    PyTypeObject *tp;
+    PyObject *seq;
+    Py_ssize_t index;
+    reverseiterobject *r;
+    if (!PyArg_ParseTuple(args, "O!On", &PyType_Type, &tp, &seq, &index))
+        return NULL;
+    if ((tp != &PyReversed_Type && tp != &PyListRevIter_Type) ||
+        (tp == &PyListRevIter_Type && seq != Py_None && !PyList_Check(seq))) {
+        PyErr_BadInternalCall();
+        return NULL;
+    }
+    r = PyObject_GC_New(reverseiterobject, tp);
+    if (r == NULL)
+        return NULL;
+    r->index = index;
+    r->seq = seq == Py_None ? NULL : seq;
+    Py_XINCREF(r->seq);
+    PyObject_GC_Track((PyObject *)r);
+    return (PyObject *)r;
 }
 
 /* lejit._core._stepped(x): whether a consumer standin steps x in Python,
@@ -1435,6 +1473,300 @@ init_call_ok(PyTypeObject *tp)
 static psyco_template_t plain_call = {plain_call_ok};
 static psyco_template_t with_init = {init_call_ok};
 
+/* object.__new__ (tp_new_wrapper with object as self) and a class's own
+   __new__ (slot_tp_new), from probe_slots and object's dict */
+static PyCFunction tp_new_wrapper;
+static newfunc slot_tp_new;
+static PyObject *new_name;
+
+/* The facts object.__new__(tp)'s virtual instance relies on: tp_new_wrapper's
+   test of tp's static base passes (the first class in tp_base's chain
+   without a __new__ of its own has object's), and the instance's own. */
+static bool
+object_new_ok(PyTypeObject *tp)
+{
+    PyTypeObject *base = tp;
+    while (base != NULL && base->tp_new == slot_tp_new) base = base->tp_base;
+    return base != NULL && base->tp_new == PyBaseObject_Type.tp_new &&
+           PsycoInstance_TemplateOk(tp);
+}
+static psyco_template_t object_new_call = {object_new_ok};
+
+/* The same test of tp's static base alone: a real instance, of tp known
+   (one with __slots__, or one LeJIT's instances don't cover) */
+static bool
+object_new_base_ok(PyTypeObject *tp)
+{
+    PyTypeObject *base = tp;
+    while (base != NULL && base->tp_new == slot_tp_new) base = base->tp_base;
+    return base != NULL && base->tp_new == PyBaseObject_Type.tp_new &&
+           (tp->tp_flags & Py_TPFLAGS_HEAPTYPE);
+}
+static psyco_template_t object_new_real = {object_new_base_ok};
+
+/* tp_new_wrapper: object.__new__(cls), however reached (explicit,
+   cls.__new__ or super()), for a class known now, with no other argument
+   (object_new's errors are for more): LeJIT's own instance, as a class
+   call makes it, so the stores that follow compile. Anything else is
+   CPython's. tp_new_wrapper takes a tuple and a dict, or (3.13+) an array
+   with keyword names: 'vkw' NULL for none in the second form. */
+static int tp_new_wrapper_flags;
+
+static vinfo_t *
+object_new_call_meta(PsycoObject *po, vinfo_t *vself, vinfo_t *vargs,
+                     vinfo_t *vkw)
+{
+    vinfo_t *vcls, *vobj;
+    if (psyco_knowntobe(vself, (long)&PyBaseObject_Type) &&
+        (vkw == NULL || psyco_knowntobe(vkw, 0)) &&
+        PsycoTuple_Load(vargs) == 1) {
+        vcls = PsycoTuple_GET_ITEM(vargs, 0);
+        if (is_compiletime(vcls->source)) {
+            source_known_t *sk = CompileTime_Get(vcls->source);
+            sk_mark_used(po, sk);
+            if (PyType_Check((PyObject *)sk->value)) {
+                PyTypeObject *tp = (PyTypeObject *)sk->value;
+                switch (PsycoInstance_New(po, tp, &object_new_call, &vobj)) {
+                    case 1:
+                        return vobj;
+                    case -1:
+                        return NULL;
+                    default:
+                        break;
+                }
+                switch (Psyco_TemplateGuard(po, tp, &object_new_real)) {
+                    case 1:
+                        vobj = psyco_generic_call(po, psyco_object_new_checked,
+                                                  CfCommonNewRefPyObject, "l",
+                                                  (long)tp);
+                        if (vobj != NULL) {
+                            Py_INCREF(tp);
+                            vinfo_setitem(po, vobj, iOB_TYPE,
+                                          vinfo_new(CompileTime_NewSk(
+                                              sk_new((long)tp, SkFlagPyObj))));
+                        }
+                        return vobj;
+                    case -1:
+                        return NULL;
+                    default:
+                        break;
+                }
+            }
+        }
+    }
+    if (vkw == NULL)
+        return PsycoCFunction_CallFast(po, tp_new_wrapper,
+                                       tp_new_wrapper_flags, vself, vargs);
+    return psyco_generic_call(po, tp_new_wrapper, CfCommonNewRefPyObject,
+                              "vvv", vself, vargs, vkw);
+}
+
+static vinfo_t *
+ptp_new_wrapper(PsycoObject *po, vinfo_t *vself, vinfo_t *vargs, vinfo_t *vkw)
+{
+    return object_new_call_meta(po, vself, vargs, vkw);
+}
+
+static vinfo_t *
+ptp_new_wrapper_fast(PsycoObject *po, vinfo_t *vself, vinfo_t *vargs)
+{
+    return object_new_call_meta(po, vself, vargs, NULL);
+}
+
+/* type_call's end once tp_new gave obj, with no keywords: obj's __init__
+   if it is an instance of type */
+static PyObject *
+cimpl_type_call_rest(PyTypeObject *type, PyObject *obj, PyObject *args)
+{
+    Py_INCREF(obj);
+    if (!PyObject_TypeCheck(obj, type))
+        return obj;
+    type = Py_TYPE(obj);
+    if (type->tp_init != NULL && type->tp_init(obj, args, NULL) < 0)
+        Py_CLEAR(obj);
+    return obj;
+}
+
+/* The facts type_call's end relies on for a class whose __new__ is its
+   own, read after __new__ has run: its __init__ is object's, which takes
+   any arguments where __new__ isn't object's, or one from Python. */
+static bool
+new_object_init_ok(PyTypeObject *tp)
+{
+    return tp->tp_new == slot_tp_new &&
+           tp->tp_init == PyBaseObject_Type.tp_init;
+}
+static bool
+new_slot_init_ok(PyTypeObject *tp)
+{
+    return tp->tp_init == slot_tp_init;
+}
+static psyco_template_t new_object_init = {new_object_init_ok};
+static psyco_template_t new_slot_init = {new_slot_init_ok};
+
+/* __new__'s step: type_call's end for the object r it gave, saved the
+   call's arguments and the class. An object whose type is known now is
+   no instance of the class when that type can't change and isn't a
+   subclass; a virtual instance of the class itself has its __init__
+   run here, inlined where it may be, under a guard of the class read
+   now (__new__ may have changed it). Anything else is CPython's end. */
+static vinfo_t *
+new_step(PsycoObject *po, vinfo_t *r, long no, vinfo_t **saved, bool inlined)
+{
+    vinfo_t *varg = saved[0], *x;
+    PyTypeObject *tp = (PyTypeObject *)fixed_of(saved[1]);
+    PyTypeObject *rt = Psyco_KnownType(r);
+    psyco_template_t *t;
+    struct inline_step_s step;
+    PyObject *m = NULL;
+    initproc init;
+    if (rt != NULL && rt != tp && !Psyco_TypeMutable(rt) &&
+        !PyType_IsSubtype(rt, tp))
+        return r;
+    if (rt != tp || !PsycoInstance_IsVirtual(r))
+        goto rest;
+    init = tp->tp_init;
+    LE_LOG_READ(po, init, 0);
+    if (init == PyBaseObject_Type.tp_init)
+        t = &new_object_init;
+    else if (init == slot_tp_init)
+        t = &new_slot_init;
+    else
+        goto rest;
+    switch (Psyco_TemplateGuard(po, tp, t)) {
+        case 1:
+            break;
+        case 0:
+            goto rest;
+        default:
+            goto error;
+    }
+    if (t == &new_object_init)
+        return r;
+    switch (special_method(po, tp, &tp->tp_init, init_name, &m)) {
+        case 1:
+            break;
+        case -1:
+            goto error;
+        default:
+            goto rest;
+    }
+    /* none: lookup_method's AttributeError */
+    if (m == NULL)
+        goto rest;
+    step.fn = init_step;
+    step.no = 0;
+    step.nsaved = 1;
+    step.saved[0] = r;
+    x = psyco_call_with_step(po, m, r, &PsycoTuple_GET_ITEM(varg, 0),
+                             PsycoTuple_Load(varg), &step, inlined);
+    vinfo_decref(r, po);
+    return x;
+rest:
+    x = psyco_generic_call(po, cimpl_type_call_rest, CfCommonNewRefPyObject,
+                           "lvv", (long)tp, r, varg);
+    vinfo_decref(r, po);
+    return x;
+error:
+    vinfo_decref(r, po);
+    return NULL;
+}
+
+/* The facts LeJIT's call of a class with a __new__ of its own relies on,
+   behind the class's template guard: tp_new is slot_tp_new, which calls
+   the class's __new__ (looked up behind a guard of its own), and nothing
+   replaces type_call. */
+static bool
+new_call_ok(PyTypeObject *tp)
+{
+    return tp->tp_new == slot_tp_new && !has_vectorcall(tp);
+}
+static psyco_template_t new_call = {new_call_ok};
+
+/* The facts slot_tp_new's lookup of __new__ on a class relies on for a
+   metaclass other than type (abc.ABCMeta): its load is type's, and what it
+   has of that name is no data descriptor, so the class's own wins. Its
+   type is static, so it can't gain a __set__ the guard doesn't see. */
+static bool
+meta_new_ok(PyTypeObject *meta)
+{
+    PyObject *d;
+    if (meta->tp_getattro != PyType_Type.tp_getattro)
+        return false;
+    d = _PyType_Lookup(meta, new_name);
+    return d == NULL || (!(Py_TYPE(d)->tp_flags & Py_TPFLAGS_HEAPTYPE) &&
+                         Py_TYPE(d)->tp_descr_set == NULL);
+}
+static psyco_template_t meta_new = {meta_new_ok};
+
+/* type_call for a class whose __new__ is its own: slot_tp_new's lookup of
+   __new__ on the class, where the metaclass's own is no data descriptor
+   (type's never is), and its call with the class first, inlined where it
+   may be, then type_call's end (new_step). NULL with no exception set
+   where the class is not such a class now: the caller's call. */
+static vinfo_t *
+new_class_call(PsycoObject *po, PyTypeObject *tp, vinfo_t *vtype,
+               vinfo_t *varg, vinfo_t *vkw, int n, bool inline_ok)
+{
+    PyObject *descr;
+    vinfo_t *vnew, *r;
+    struct inline_step_s step;
+    PyTypeObject *meta = Py_TYPE(tp);
+    if (meta != &PyType_Type &&
+        (!(meta->tp_flags & Py_TPFLAGS_HEAPTYPE) ||
+         Psyco_TemplateGuard(po, meta, &meta_new) <= 0))
+        return NULL;
+    if (Psyco_TemplateGuard(po, tp, &new_call) <= 0)
+        return NULL;
+    switch (class_attribute(po, tp, &tp->tp_new, new_name, &descr)) {
+        case 1:
+            break;
+        case -1:
+            return NULL;
+        default:
+            return class_call(po, tp, vtype, varg, vkw);
+    }
+    if (descr != NULL && Py_TYPE(descr) == &PyStaticMethod_Type)
+        vnew = Psyco_META3(po, PyStaticMethod_Type.tp_descr_get,
+                           CfCommonNewRefPyObject, "lll", descr, 0, tp);
+    else if (descr != NULL && PyFunction_Check(descr)) {
+        Py_INCREF(descr);
+        vnew = vinfo_new(CompileTime_NewSk(sk_new((long)descr, SkFlagPyObj)));
+    }
+    else
+        return class_call(po, tp, vtype, varg, vkw);
+    if (vnew == NULL)
+        return NULL;
+    step.fn = new_step;
+    step.no = 0;
+    step.nsaved = 2;
+    step.saved[0] = varg;
+    step.saved[1] = fixed_value((long)tp);
+    if (is_compiletime(vnew->source) &&
+        PyFunction_Check((PyObject *)CompileTime_Get(vnew->source)->value))
+        r = psyco_call_with_step(
+            po, (PyObject *)CompileTime_Get(vnew->source)->value, vtype,
+            &PsycoTuple_GET_ITEM(varg, 0), n, &step, inline_ok);
+    else {
+        /* _PyObject_Call_Prepend(__new__, tp, args, NULL) */
+        vinfo_t *targs = PsycoTuple_New(n + 1, NULL);
+        int i;
+        vinfo_incref(vtype);
+        PsycoTuple_GET_ITEM(targs, 0) = vtype;
+        for (i = 0; i < n; i++) {
+            vinfo_incref(PsycoTuple_GET_ITEM(varg, i));
+            PsycoTuple_GET_ITEM(targs, i + 1) = PsycoTuple_GET_ITEM(varg, i);
+        }
+        r = PsycoObject_Call(po, vnew, targs, vkw);
+        vinfo_decref(targs, po);
+        if (r != NULL)
+            r = new_step(po, r, 0, step.saved, false);
+    }
+    vinfo_decref(step.saved[1], po);
+    vinfo_decref(vnew, po);
+    return r;
+}
+
 /* type_call for a class known now. LeJIT owns the call where the class's
    template holds: self is a virtual instance, and __init__ runs on it,
    inlined where it may be; then, as type_call, its result must be None
@@ -1469,6 +1801,11 @@ psyco_heap_type_call(PsycoObject *po, PyTypeObject *tp, vinfo_t *vtype,
     seen.new = tp->tp_new;
     seen.init = tp->tp_init;
     LE_LOG_READ(po, seen, 0);
+    if (seen.new == slot_tp_new && slot_tp_new != NULL) {
+        r = new_class_call(po, tp, vtype, varg, vkw, n, inline_ok);
+        if (r != NULL || PycException_Occurred(po))
+            return r;
+    }
     if (seen.new == PyBaseObject_Type.tp_new &&
         (seen.init == PyBaseObject_Type.tp_init ? n == 0
                                                 : seen.init == slot_tp_init)) {
@@ -1623,6 +1960,7 @@ probe_slots(void)
         if (PyDict_SetItemString(d, richcmp_names[i], Py_True) < 0)
             goto done;
     if (PyDict_SetItemString(d, "__init__", Py_True) < 0 ||
+        PyDict_SetItemString(d, "__new__", Py_True) < 0 ||
         PyDict_SetItemString(d, "__getitem__", Py_True) < 0 ||
         PyDict_SetItemString(d, "__setitem__", Py_True) < 0 ||
         PyDict_SetItemString(d, "__call__", Py_True) < 0 ||
@@ -1704,6 +2042,20 @@ psy_typeobject_init(void)
     for (i = 0; i < 6; i++) richcmp_name[i] = slot_name(richcmp_names[i]);
     init_name = slot_name("__init__");
     slot_tp_init = t->tp_init;
+    new_name = slot_name("__new__");
+    slot_tp_new = t->tp_new;
+    {
+        PyObject *f =
+            PyDict_GetItemString(le_type_dict(&PyBaseObject_Type), "__new__");
+        if (f != NULL && PyCFunction_Check(f)) {
+            tp_new_wrapper = PyCFunction_GET_FUNCTION(f);
+            tp_new_wrapper_flags = PyCFunction_GET_FLAGS(f);
+            if (tp_new_wrapper_flags == (METH_VARARGS | METH_KEYWORDS))
+                Psyco_DefineMeta(tp_new_wrapper, ptp_new_wrapper);
+            else if (tp_new_wrapper_flags & METH_FASTCALL)
+                Psyco_DefineMeta(tp_new_wrapper, ptp_new_wrapper_fast);
+        }
+    }
     slot_tp_richcompare = t->tp_richcompare;
     if (slot_tp_richcompare != NULL)
         Psyco_DefineMeta(slot_tp_richcompare, pslot_tp_richcompare);

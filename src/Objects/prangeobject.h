@@ -11,10 +11,6 @@
 EXTERNFN int
 PsycoRange_New(PsycoObject *po, vinfo_t **args, int n, vinfo_t **result);
 
-/* reversed(v): 1 with a virtual range iterator in *result where v is a
-   virtual range, 0 where it isn't, -1 on error */
-EXTERNFN int
-PsycoRange_Reversed(PsycoObject *po, vinfo_t *v, vinfo_t **result);
 /* whether v is a virtual range: its start, stop and step, one-digit int
    words, borrowed, in words[0..2] */
 EXTERNFN bool

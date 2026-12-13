@@ -186,10 +186,3 @@ CASES = [
     ('written_while_running', "[(3,)]", {'xfail': FUSED_WHY}),
     ('written_while_listed', "[(3,)]", {'xfail': FUSED_WHY}),
 ]
-
-# accepted differences of snapshot frames (snapshot_frames.py)
-from snapshot_frames import marked, ENDED, IDENTITY
-CASES = marked(CASES, {
-    'frame_kept_after_end': ENDED,
-    'same_frame_each_pause': IDENTITY,
-})

@@ -31,20 +31,27 @@ EXTERNFN void
 le_frame_moved(char *old, char *base);
 /* The frame object of the innermost compiled frame, of code 'co', if it
    is a generator's or coroutine's body that keeps its own (its
-   generator's); a new reference, or NULL: every other frame's is a
-   snapshot made for each request. */
+   generator's); a new reference, or NULL for any other. */
 EXTERNFN PyFrameObject *
 psyco_innermost_frame(PyCodeObject *co);
 /* The frame object of a traceback entry for the innermost compiled frame,
    of code 'co' in 'globals', which made the call into C that returns at
-   'slot' where that is a compiled frame's (else it is found by a walk): the
-   snapshot an entry of the exception being
-   raised or handled in thread 'ts' already holds for it, else one made
-   now, whose f_back is found when asked while the frame runs. A new
-   reference, or NULL. */
+   'slot' where that is a compiled frame's (else it is found by a walk): one
+   made now, whose f_back is found when asked while the frame runs; a real
+   frame's own object. A new reference, or NULL. */
 EXTERNFN PyFrameObject *
-psyco_traceback_frame(PyThreadState *ts, char **slot, PyCodeObject *co,
-                      PyObject *globals);
+psyco_traceback_frame(char **slot, PyCodeObject *co, PyObject *globals);
+/* sys._getframe, replaced (frames.c, "Walks") */
+EXTERNFN PyObject *
+le_getframe(PyObject *self, PyObject *const *args, Py_ssize_t nargs,
+            PyObject *kwnames);
+/* sys._getframe() of compiled code: 'held', the frame object of the
+   innermost compiled frame that it holds (pycheader.h:INDEX_LOC_FRAME),
+   given the place 'lasti' as its call's record has it, else the frame
+   object made now (borrowed if 'held', else a new reference for it to
+   hold). NULL with an exception. */
+EXTERNFN PyObject *
+psyco_getframe_own(PyFrameObject *held, int lasti);
 /* An exception leaves compiled code of code 'co' at an entry from ceval or
    C, for the real frame 'back' (NULL if none): the frame of its newest
    traceback entry, the entry's own, has left the call, and gets 'back''s
@@ -581,18 +588,26 @@ EXTERNVAR code_t *le_handoff_stub;
    a generator's, has been made real, and every compiled frame waiting in a
    call holding it goes on after it in code compiled for that, through
    le_switch_stub, which calls le_switch_returned as le_handoff_stub calls
-   le_handoff_returned. le_switch_compile_begin and _end are around a compile
-   of the code after a call at its return site for the frame of frame base
-   'base': _end says whether a switch reached the frame meanwhile. */
+   le_handoff_returned. */
 EXTERNFN void
 le_holders_switch(void *c);
 EXTERNFN le_handoff_return_t
 le_switch_returned(long *sp, long *saved, long k);
 EXTERNVAR code_t *le_switch_stub;
-EXTERNFN int
-le_switch_compile_begin(char *base);
-EXTERNFN bool
-le_switch_compile_end(int at);
+/* A compile from run time for the frame of frame base 'base' (a stub's,
+   a respawn's, a return site's), open from le_compile_begin to
+   le_compile_end, 'c' on the compiling thread's stack: whether a holder
+   switch reached the frame meanwhile, or a hand-off, for which the code
+   is compiled again, to go on to where ceval takes the frame over. */
+typedef struct le_compiling_s {
+    char *base;
+    bool switched, handed_off, outer_handoff;
+    struct le_compiling_s *next, *outer;
+} le_compiling_t;
+EXTERNFN void
+le_compile_begin(le_compiling_t *c, char *base);
+EXTERNFN void
+le_compile_end(le_compiling_t *c);
 
 /* A generator's frames (frames.c, "Generators"). le_gen_body_frame: the
    frame object of the body of a started, unfinished generator whose words
@@ -639,6 +654,13 @@ EXTERNFN void
 le_gen_unstarted_frame_start(struct le_gen_words_s *w, char *base);
 EXTERNFN void
 le_gen_unstarted_frame_drop(struct le_gen_words_s *w);
+/* the frame object the body of 'w' keeps (frames.c:body_frame_kept), for
+   its real generator's traversal */
+EXTERNFN int
+le_gen_kept_frame_visit(struct le_gen_words_s *w, visitproc visit, void *arg);
+/* the body whose frame base is 'base' has a real generator's words now */
+EXTERNFN void
+le_gen_body_rekey(char *base);
 /* the frame object of the body of 'w', running or in ceval's hands, if
    one was made, visited, for its generator's traverse */
 EXTERNFN int

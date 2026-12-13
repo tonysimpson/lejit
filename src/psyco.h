@@ -237,6 +237,13 @@ typedef struct {
 #if LE_HAS_RANGE_ITER_INDEX
 #endif
 
+/* Objects/enumobject.c's reversedobject and Objects/listobject.c's
+   listreviterobject: one layout */
+typedef struct {
+    PyObject_HEAD Py_ssize_t index;
+    PyObject *seq; /* NULL once it has ended */
+} reverseiterobject;
+
 #if LE_HAS_DICT_KEYS_KIND
 typedef enum {
     DICT_KEYS_GENERAL = 0,

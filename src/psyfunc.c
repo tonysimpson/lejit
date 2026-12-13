@@ -24,6 +24,7 @@
  */
 #include "psyfunc.h"
 #include "returns.h"
+#include "Objects/prangeobject.h"
 #include "Objects/pdictobject.h"
 #include "Objects/pfuncobject.h"
 #include "Objects/plistobject.h"
@@ -1848,10 +1849,13 @@ instance_spared(vinfo_t *v)
            PsycoDict_IsShaped(v) || pending_spared(v);
 }
 
+/* a virtual range too, which an inlined body shares as it is, so its
+   identity holds; a call that isn't inlined makes it real below */
 static bool
 tuple_or_instance_spared(vinfo_t *v)
 {
-    return tuple_spared(v) || instance_spared(v);
+    vinfo_t *words[3];
+    return tuple_spared(v) || instance_spared(v) || PsycoRange_Words(v, words);
 }
 
 /* what a pending generator's arguments keep: what an inlined call's do,
@@ -2577,9 +2581,8 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
        it is known whether it is inlined, and shares them with a callee
        that isn't (share_instances); a generator's go compact
        (gen_args_compact), a generator expression's once the iterator its
-       call takes is taken: compacting, or making an iterator real, may run
-       Python (a decref, a call), after which iter() of an instance would
-       no longer trust its class (pr.class_unchecked) */
+       call takes is taken, as compacting, or making an iterator real, may
+       run Python (a decref, a call) */
     may_inline = !generator && tail != 0 && allow_inline;
     if (!(generator ? le_gen_iter_start(co) || gen_args_compact(po, passed)
                     : args_settle(po, passed, tuple_or_instance_spared,

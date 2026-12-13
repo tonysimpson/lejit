@@ -52,7 +52,14 @@
    even where no local holds them any more (pobject.h:
    PsycoInstance_Writes); else NULL */
 #define INDEX_LOC_SHARED 5
-#define INDEX_LOC_LOCALS_PLUS 6 /* start of local variables + stack */
+/* the frame's frame object, once its own code has asked for it (a
+   traceback entry, sys._getframe()): owned, and given again at each later
+   request of the frame's (pycompiler.c:frame_held_set); a value that may be
+   NULL after a merge point; NULL before the first request. Generator and
+   coroutine code holds none here (pycompiler.c:frame_holds): a body keeps
+   its own in its generator (Python/frames.c:body_frame_kept). */
+#define INDEX_LOC_FRAME 6
+#define INDEX_LOC_LOCALS_PLUS 7 /* start of local variables + stack */
 
 /* LOC_INLINING's array, while a frame is inlined: the parent's code
    object, position and code serial (psyfunc.c:psyco_save_inline_po), the
@@ -136,6 +143,8 @@
 /* the most frames inlined, each in the one before (pr.inline_depth); a
    tier's inline_depth is at most this (vcompiler.h:le_tier_t) */
 #define LE_INLINE_DEPTH 5
+/* the most classes a path keeps checked at once (pr.type_checked) */
+#define LE_TYPES_CHECKED 4
 #define GENEXPR_SLOTS 2
 /* the code whose body may run compiled on its own frame, with the slots
    above (psyco_generator_mode) */
@@ -149,6 +158,7 @@
 #define LOC_BUILTINS (po->vlocals.items[INDEX_LOC_BUILTINS])
 #define LOC_SEGMENT (po->vlocals.items[INDEX_LOC_SEGMENT])
 #define LOC_SHARED (po->vlocals.items[INDEX_LOC_SHARED])
+#define LOC_FRAME (po->vlocals.items[INDEX_LOC_FRAME])
 #define LOC_LOCALS_PLUS (po->vlocals.items + INDEX_LOC_LOCALS_PLUS)
 
 /* a try or loop block of the code being compiled */
@@ -190,8 +200,10 @@ typedef struct {
        its own, a generator's compiled into its consumer's loop
        (pycompiler.c:level_blocks) */
     unsigned char block_bases[LE_INLINE_DEPTH];
-    char class_unchecked; /* a call that may assign __class__ was emitted
-                             since the known types were last forgotten
+    char class_unchecked; /* a hand-off's replay, from its call to where
+                             the frame is handed over: a class may have
+                             been assigned, and the known types are
+                             forgotten as each instruction ends
                              (pobject.c:Psyco_ForgetClasses) */
     char python_call;     /* a call that may run Python code, so may have
                              started tracing, was emitted in this instruction
@@ -323,7 +335,19 @@ typedef struct {
     /* an instance was taken back compact after a call in this instruction
        (pobject.c:iCOMPACT_TAKEN) */
     char compact_taken;
+    /* the classes whose state one guard checked on this path, with
+       nothing since that could change a class (pobject.c:type_changed);
+       a new block starts with none */
+    char types_checked;
+    struct {
+        PyTypeObject *tp;
+        struct attr_guard_s *state; /* NULL: that guard fails here */
+    } type_checked[LE_TYPES_CHECKED];
 } pyc_data_t;
+
+/* what may change a class's state (Python code, a finaliser, a C call
+   that may collect) has been emitted */
+#define LE_TYPES_MAY_CHANGE(po) ((po)->pr.types_checked = 0)
 
 #define AUTO_RECURSION_MAX 200
 #define AUTO_RECURSION(r) ((r) > AUTO_RECURSION_MAX ? AUTO_RECURSION_MAX : (r))

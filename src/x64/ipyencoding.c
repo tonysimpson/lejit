@@ -265,6 +265,64 @@ psyco_compact_new(PsycoObject *po, le_layout_t *layout)
     return v;
 }
 
+/*   RG = [class's free]; test RG, RG; je SLOW
+     [class's free] = [RG]; [class's count] -= 1; jmp DONE
+   SLOW: (live XMM saved) call le_reserve(class); RG = rax
+   DONE: test RG, RG
+   le_reserve's pop where the class has one free; the caller writes the
+   first word. Checked builds always call. */
+DEFINEFN vinfo_t *
+psyco_reserve_take(PsycoObject *po, le_block_class_t *cls)
+{
+    char xmm_call = po->xmm_call;
+    int xmm_live, xmm_area = 0;
+    vinfo_t *v;
+    reg_t rg, kept = REG_TRANSIENT_2;
+    code_t *empty = NULL, *done = NULL;
+    if (!is_respawning(po) && po->codelimit - po->code < 128)
+        PsycoObject_EmergencyCodeRoom(po);
+    BEGIN_CODE
+    NEED_CC();
+    NEED_REGISTER(REG_X64_RAX);
+    NEED_REGISTER(REG_X64_RCX);
+    NEED_REGISTER(REG_X64_RDX);
+    NEED_REGISTER(REG_X64_RSI);
+    NEED_REGISTER(REG_X64_RDI);
+    NEED_REGISTER(REG_X64_R8);
+    NEED_REGISTER(REG_X64_R9);
+    NEED_FREE_REG(rg); /* callee-saved: the call keeps it */
+    xmm_live = xmm_live_count(po);
+    if (!ALL_CHECKS) {
+        MOV_R_I(kept, (long)&cls->free);
+        MOV_R_A(rg, kept);
+        TEST_R_R(rg, rg);
+        code = short_jump(code, CC_E, &empty);
+        MOV_R_A(REG_X64_RCX, rg);
+        MOV_A_R(kept, REG_X64_RCX);
+        SUB_O8_I8(kept, offsetof(le_block_class_t, count), 1);
+        code = near_jump(code, CC_ALWAYS_TRUE, &done);
+        short_jump_land(code, empty);
+    }
+    if (xmm_live > 0) {
+        code = xmm_save_live(po, code, &xmm_area);
+        po->xmm_call = XMM_CALL_KEPT;
+    }
+    BEGIN_CALL(1);
+    CALL_SET_ARG_IMMED((long)cls, 0);
+    END_CALL_I(le_reserve);
+    if (xmm_area > 0)
+        code = xmm_restore_live(po, code, xmm_area);
+    po->xmm_call = xmm_call;
+    MOV_R_R(rg, REG_X64_RAX);
+    if (done != NULL)
+        psyco_near_land(code, done);
+    TEST_R_R(rg, rg);
+    END_CODE
+    v = vinfo_new(RunTime_New(rg, false, false));
+    REG_NUMBER(po, rg) = v;
+    return v;
+}
+
 /*   [type unknown] cmp [RG + ob_type], type; jne GENERIC
      [ints]         cmp qword [RG + lv_tag], 16; jae GENERIC   (not compact)
      [ref tracer]   cmp qword [tracer], 0; jne GENERIC
@@ -411,7 +469,9 @@ _Static_assert(Py_TPFLAGS_HEAPTYPE == 1 << 9,
      (live XMM saved) call le_slot_take_back(block, offset); RG = rax
    DONE:
    Hand-allocated like psyco_float_from_double, so the compiler's state is
-   the same on both paths. */
+   the same on both paths. The jumps to DONE are 32-bit: saving and loading
+   the live XMM registers can make the call's path longer than an 8-bit jump
+   reaches (132 bytes with six). */
 DEFINEFN vinfo_t *
 psyco_slot_take_back(PsycoObject *po, vinfo_t *block, long offset, vinfo_t *w)
 {
@@ -440,9 +500,9 @@ psyco_slot_take_back(PsycoObject *po, vinfo_t *block, long offset, vinfo_t *w)
         MOV_R_R(rg, RUNTIME_REG(w));
     MOV_R_O(t, rg, offsetof(PyObject, ob_type));
     TEST_I8_BO(t, offsetof(PyTypeObject, tp_flags) + 1, 2);
-    code = short_jump(code, CC_E, &plain);
+    code = near_jump(code, CC_E, &plain);
     CMP_I8_DO(1, rg, 0);
-    code = short_jump(code, CC_NE, &shared);
+    code = near_jump(code, CC_NE, &shared);
     if (xmm_live > 0) {
         code = xmm_save_live(po, code, &xmm_area);
         po->xmm_call = XMM_CALL_KEPT;
@@ -455,8 +515,8 @@ psyco_slot_take_back(PsycoObject *po, vinfo_t *block, long offset, vinfo_t *w)
         code = xmm_restore_live(po, code, xmm_area);
     po->xmm_call = xmm_call;
     MOV_R_R(rg, REG_X64_RAX);
-    short_jump_land(code, plain);
-    short_jump_land(code, shared);
+    psyco_near_land(code, plain);
+    psyco_near_land(code, shared);
     END_CODE
     v = vinfo_new(RunTime_New(rg, false, false));
     REG_NUMBER(po, rg) = v;

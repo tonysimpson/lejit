@@ -59,11 +59,15 @@ le_block_free(le_block_class_t *k, le_compact_t *c)
     k->count++;
 }
 
-/* le_reserve: memory for a real object whose allocation asks for 'size'
-   bytes, from the object allocator found at start-up, not initialised;
+/* A reservation: memory for a real object, from the object allocator
+   found at start-up, not initialised but for its first word, which says
+   where it goes back to: the class it came from, or NULL for an object's
+   own memory (taken back to a block), which goes back to the allocator.
+   le_reserve: one of class k, popped from its list where it has one
+   (compiled code pops inline: x64/ipyencoding.c:psyco_reserve_take);
    NULL with no exception set. le_reserve_free: such memory given back. */
 EXTERNFN void *
-le_reserve(size_t size);
+le_reserve(le_block_class_t *k);
 EXTERNFN void
 le_reserve_free(void *p);
 

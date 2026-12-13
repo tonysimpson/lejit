@@ -120,15 +120,27 @@ le_block_give_back(le_compact_t *c)
 }
 
 DEFINEFN void *
-le_reserve(size_t size)
+le_reserve(le_block_class_t *k)
 {
-    return found.malloc(found.ctx, size);
+    void *p = k->free;
+    if (p != NULL) {
+        k->free = (le_compact_t *)*(void **)p;
+        k->count--;
+    }
+    else if ((p = found.malloc(found.ctx, k->size)) == NULL)
+        return NULL;
+    *(le_block_class_t **)p = k;
+    return p;
 }
 
 DEFINEFN void
 le_reserve_free(void *p)
 {
-    found.free(found.ctx, p);
+    le_block_class_t *k = *(le_block_class_t **)p;
+    if (k != NULL)
+        le_block_free(k, p);
+    else
+        found.free(found.ctx, p);
 }
 
 /*** The hook ***/

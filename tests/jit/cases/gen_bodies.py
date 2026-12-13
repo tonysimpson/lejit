@@ -880,5 +880,4 @@ CASES = [
 from snapshot_frames import marked, IDENTITY
 CASES = marked(CASES, {
     'for_loops': IDENTITY,
-    'from_inside': IDENTITY,
 })

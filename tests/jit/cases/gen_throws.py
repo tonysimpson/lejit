@@ -443,11 +443,3 @@ CASES = [
     ('ended_locals', [(2,)], {}),
     ('traced', [(2,)], {}),
 ]
-
-# accepted differences of snapshot frames (snapshot_frames.py)
-from snapshot_frames import marked, ENDED, IDENTITY
-CASES = marked(CASES, {
-    'ended_locals': ENDED,
-    'reraised': IDENTITY,
-    'unhandled': IDENTITY,
-})

@@ -392,10 +392,6 @@ exec(_SRC)
 del _P, _SRC, _k
 
 
-INLINED_SNAPSHOT_WHY = (
-    'A frame of an inlined function is a fresh snapshot for each '
-    'request, not updated once it returns (accepted, Tony 9 Dec 2026)')
-
 CASES = [
     ('walks_made', [(3,)], {}),
     ('getframe_arguments', [(2,)], {}),
@@ -413,22 +409,15 @@ CASES = [
     ('run_mid_call', [(2,)], {}),
     ('run_generator_frame', [(3,)], {}),
     ('deep_walk', [(60,)], {}),
-    ('raise_through', [(2,)], {'xfail': INLINED_SNAPSHOT_WHY}),
+    ('raise_through', [(2,)], {}),
     ('finaliser_walks', [(2,)], {}),
     ('run_clear_running', [(2,)], {}),
-    ('many_constants', [(20,)], {'xfail': INLINED_SNAPSHOT_WHY}),
+    ('many_constants', [(20,)], {}),
 ]
 
 # accepted differences of snapshot frames (snapshot_frames.py)
 from snapshot_frames import marked, DEAD, ENDED, FUNCTION, IDENTITY, MADE_THEN
 CASES = marked(CASES, {
-    'run_generator_frame': IDENTITY,
     'run_back_same': IDENTITY,
-    'run_caller_seen': IDENTITY,
     'run_caught_returned': IDENTITY,
-    'run_caught_then_asked': IDENTITY,
-    'run_me_twice': IDENTITY,
-    'run_raise_here': IDENTITY,
-    'run_store_extra': IDENTITY,
-    'deep_walk': ENDED,
 })

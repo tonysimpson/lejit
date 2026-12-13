@@ -104,14 +104,14 @@ Psyco_KnownType(vinfo_t *vi)
 }
 
 /* A promoted type is a known field of a run-time value
-   (iOB_TYPE), kept while the value lives, but assigning __class__ changes
-   it. So after an instruction that emitted a call that may run Python
-   code (po->pr.class_unchecked), the known types that can change are
-   forgotten, and their next use promotes again, as are the
-   constants' checked types (Psyco_ConstantType). A decref that may
-   dealloc counts as such a call (a __del__). Depends only on the
-   compile-time state, so a replay forgets the same. Not seen: a finaliser
-   run by a collection that a CfPure function's allocation starts.
+   (iOB_TYPE), kept while the value lives, across calls and frees:
+   assigning __class__ hands every compiled frame to ceval
+   (Python/frames.c:class_set). The replay of the rest of an instruction
+   to where ceval takes the frame over (po->pr.class_unchecked) forgets the
+   known types that can change as each instruction ends, and their next
+   use promotes again, as are the constants' checked types
+   (Psyco_ConstantType). Depends only on the compile-time state, so a
+   replay forgets the same.
    Item iOB_TYPE of a run-time value is its type, as
    dispatcher.c:compatible_unused_fact assumes; a promoted one is an object
    (SkFlagPyObj), and only builtin types are asserted without the flag.
@@ -205,7 +205,10 @@ Psyco_ForgetClasses(PsycoObject *po)
 {
     if (!po->pr.class_unchecked)
         return;
-    po->pr.class_unchecked = 0;
+    /* a hand-off's replay reads classes again until it hands the frame
+       over, the instructions of levels out from the call's included */
+    if (!po->pr.handing_off)
+        po->pr.class_unchecked = 0;
     forget_mutable_types(po, &po->vlocals, true);
 }
 
@@ -226,9 +229,10 @@ Psyco_ForgetConstantClass(PsycoObject *po, vinfo_t *v)
 
 /* A constant object (a global never rebound, a class attribute, a
    default argument, a promoted value) may have its __class__ assigned, so
-   its type is known only behind a run-time check, a fact of the constant
-   that is forgotten as a run-time value's type is (Psyco_ForgetClasses)
-   and at the start of each block (Psyco_ForgetConstantClasses). Only
+   its type is known only behind a run-time check at the start of each
+   block (Psyco_ForgetConstantClasses), as the code serves every frame that
+   reaches it; within a block a frame relies on it, as on a run-time
+   value's, until a __class__ assignment hands the frame to ceval. Only
    classes that object_set_class can change are checked.
    The checks form a chain: the k-th compares ob_type with the k-th type
    recorded for the object, and its failure branch, compiled when it first
@@ -574,27 +578,34 @@ module_getattr(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name)
     return v;
 }
 
-/* Whether 'd' is object.__getattribute__, __setattr__ or __delattr__,
-   and with 'name' not NULL, the one of that name, else NULL. Loaded from
-   object they are always the wrappers in its dict (type's own are not
-   data descriptors), which nothing changes. */
+/* Whether 'd' is one of object's own methods that compiled code calls as
+   the default operation it stands for: the wrappers of __getattribute__,
+   __setattr__, __delattr__ and __init__ (pwrapperdescr_call), and __new__
+   (ptypeobject.c's meta of tp_new_wrapper); with 'name' not NULL, the one
+   of that name, else NULL. Loaded from object they are always the ones in
+   its dict (type's own are not data descriptors), which nothing changes. */
+static PyObject *object_new_method;
+
 static PyObject *
-object_hook(PyObject *d, PyObject *name)
+object_method(PyObject *d, PyObject *name)
 {
+    void *w;
     if (name != NULL) {
-        if (!PyUnicode_CheckExact(name) ||
-            (PyUnicode_CompareWithASCIIString(name, "__getattribute__") != 0 &&
-             PyUnicode_CompareWithASCIIString(name, "__setattr__") != 0 &&
-             PyUnicode_CompareWithASCIIString(name, "__delattr__") != 0))
+        if (!PyUnicode_CheckExact(name))
             return NULL;
         d = PyDict_GetItem(le_type_dict(&PyBaseObject_Type), name);
     }
-    if (d == NULL || Py_TYPE(d) != &PyWrapperDescr_Type ||
-        PyDescr_TYPE(d) != &PyBaseObject_Type ||
-        (((PyWrapperDescrObject *)d)->d_wrapped !=
-             (void *)PyObject_GenericGetAttr &&
-         ((PyWrapperDescrObject *)d)->d_wrapped !=
-             (void *)PyObject_GenericSetAttr))
+    if (d == NULL)
+        return NULL;
+    if (d == object_new_method)
+        return d;
+    if (Py_TYPE(d) != &PyWrapperDescr_Type ||
+        PyDescr_TYPE(d) != &PyBaseObject_Type)
+        return NULL;
+    w = ((PyWrapperDescrObject *)d)->d_wrapped;
+    if (w != (void *)PyObject_GenericGetAttr &&
+        w != (void *)PyObject_GenericSetAttr &&
+        w != (void *)PyBaseObject_Type.tp_init)
         return NULL;
     return d;
 }
@@ -634,7 +645,7 @@ PsycoObject_GetAttr(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name)
         return class_getattr(po, o, attr_name);
     if (r > 0 && tp == &PyType_Type && is_compiletime(o->source) &&
         CompileTime_Get(o->source)->value == (long)&PyBaseObject_Type) {
-        PyObject *d = object_hook(
+        PyObject *d = object_method(
             NULL, (PyObject *)CompileTime_Get(attr_name->source)->value);
         if (d != NULL) {
             Py_INCREF(d);
@@ -712,7 +723,7 @@ PsycoObject_LookupAttr(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name)
      bound method made from it stays valid if the class changes later.
    Known gap: an instance __dict__ key with a Python __eq__ that changes the
    class during the lookup. */
-typedef struct {
+typedef struct attr_guard_s {
     unsigned long
         flags; /* tp_flags as compiled; 0 (never valid) if unusable */
     unsigned long tag;
@@ -736,11 +747,63 @@ version_tag_valid(PyTypeObject *tp)
 #endif
 }
 
-/* the type differs from the guard's: a condition code */
+/* whether 'guard' holds tp's state as it is now */
+static bool
+guard_holds_now(attr_guard_t *guard, PyTypeObject *tp)
+{
+    return version_tag_valid(tp) && guard->tag == tp->tp_version_tag &&
+           guard->flags == tp->tp_flags;
+}
+
+/* The type differs from the guard's: a condition code. A path checks a
+   class's state once until something that can change a class is emitted
+   (LE_TYPES_MAY_CHANGE): the first guard of the class compares it with a
+   state of its own, set to the class's state now and never changed, which
+   stands for every guard of the class after it on the path whose record
+   holds that same state when compiled, as each fact a record stands for
+   depends only on the class's state. A record that doesn't hold it keeps
+   its own check. The first guard's failed path checks each guard on its
+   own, as before. Which guards are left out depends on the state of
+   classes when compiling, so it is logged for a replay; the state's
+   address is logged too, so that a block respawned from a replay leaves
+   out guards after it as the first compile did. */
 static condition_code_t
 type_changed(PsycoObject *po, PyTypeObject *tp, attr_guard_t *guard)
 {
-    return psyco_type_guard(po, tp, &guard->flags, &guard->tag);
+    int i, n = po->pr.types_checked;
+    attr_guard_t *state = NULL;
+    char known;
+    for (i = 0; i < n; i++)
+        if (po->pr.type_checked[i].tp == tp)
+            break;
+    if (i < n) {
+        state = po->pr.type_checked[i].state;
+        known = state != NULL && guard_holds_now(state, tp) &&
+                guard_holds_now(guard, tp);
+        LE_LOG_READ(po, known, 0);
+        if (known)
+            return CC_ALWAYS_FALSE;
+        return psyco_type_guard(po, tp, &guard->flags, &guard->tag);
+    }
+    known = n < LE_TYPES_CHECKED && guard_holds_now(guard, tp);
+    LE_LOG_READ(po, known, 0);
+    if (!known)
+        return psyco_type_guard(po, tp, &guard->flags, &guard->tag);
+    if (!is_respawning(po)) {
+        state =
+            le_piece_arena_alloc(le_compiler()->piece, sizeof(attr_guard_t));
+        *state = *guard;
+    }
+    LE_LOG_READ(po, state, 0);
+    po->pr.type_checked[n].tp = tp;
+    po->pr.types_checked = n + 1;
+    if (runtime_condition_f(
+            po, psyco_type_guard(po, tp, &state->flags, &state->tag))) {
+        po->pr.type_checked[n].state = NULL;
+        return psyco_type_guard(po, tp, &guard->flags, &guard->tag);
+    }
+    po->pr.type_checked[n].state = state;
+    return CC_ALWAYS_FALSE;
 }
 
 /* borrowed, or NULL with no exception set (PyDict_GetItem) */
@@ -1940,8 +2003,9 @@ int
 PsycoObject_SuperMethod(PsycoObject *po, vinfo_t *vclass, vinfo_t *self,
                         PyObject *name, void *key, PyObject **f)
 {
-    PyObject *cls, *descr, *kind;
+    PyObject *cls, *descr, *kind, *selfobj;
     PyTypeObject *tp;
+    bool class_mode = false;
     int r;
     if (!PyUnicode_CheckExact(name) ||
         PyUnicode_CompareWithASCIIString(name, "__class__") == 0)
@@ -1952,9 +2016,21 @@ PsycoObject_SuperMethod(PsycoObject *po, vinfo_t *vclass, vinfo_t *self,
     r = Psyco_NeedTypeMega(po, self, &tp);
     if (r <= 0)
         return r;
-    /* typeobject.c:supercheck's case of an instance */
-    if (PyType_IsSubtype(tp, &PyType_Type))
-        return 0;
+    /* typeobject.c:supercheck: a class known now is the start type
+       itself where it is a subclass of cls (tested under the guard); any
+       other type is CPython's */
+    if (PyType_IsSubtype(tp, &PyType_Type)) {
+        source_known_t *sk;
+        if (!is_compiletime(self->source))
+            return 0;
+        sk = CompileTime_Get(self->source);
+        sk_mark_used(po, sk);
+        selfobj = (PyObject *)sk->value;
+        if (!PyType_Check(selfobj))
+            return 0;
+        tp = (PyTypeObject *)selfobj;
+        class_mode = true;
+    }
     r = super_lookup(po, tp, (PyTypeObject *)cls, key, name, &descr, &kind);
     if (r < 0)
         return -1;
@@ -1969,13 +2045,20 @@ PsycoObject_SuperMethod(PsycoObject *po, vinfo_t *vclass, vinfo_t *self,
        they are read only under the guard. For a method load ceval asks
        for the method form only where tp's tp_getattro is the generic one,
        but a function called with self or bound to it does the same, so
-       tp_getattro doesn't matter. */
-    if (!PyType_IsSubtype(tp, (PyTypeObject *)cls) || descr == NULL ||
-        !(PyFunction_Check(descr) || object_hook(descr, NULL)))
+       tp_getattro doesn't matter. object.__new__ has no __get__: it is
+       the attribute in either form. */
+    if (!PyType_IsSubtype(tp, (PyTypeObject *)cls) || descr == NULL)
+        return 0;
+    if (descr == object_new_method)
+        r = 2;
+    else if (!class_mode &&
+             (PyFunction_Check(descr) || object_method(descr, NULL)))
+        r = 1;
+    else
         return 0;
     le_piece_pin(descr); /* the compiled code calls it */
     *f = descr;
-    return 1;
+    return r;
 }
 
 #if LE_HAS_MANAGED_DICT
@@ -2480,13 +2563,14 @@ error:
 
 /* A load from a heap class whose metaclass is type, as type_getattro
    does it.
-   An attribute of type itself (static, so looked up now) is CPython's
-   load. Else the class's attribute, compiled under a guard of the class as
+   A data descriptor of type itself (static, so looked up now) is
+   CPython's load; type's other attributes come only after the class's
+   own. Else the class's attribute, compiled under a guard of the class as
    generic_getattr's, whose kind (class_load_kind) is the attribute with
    bit 1 set, so loads from instances and from classes keep guards of
-   their own: a function or an attribute that isn't a descriptor is the
-   constant; a static or class method's __get__ is called with no
-   instance; anything else, or no attribute, is CPython's load. An
+   their own: a function, a C slot's wrapper or an attribute that isn't a
+   descriptor is the constant; a static or class method's __get__ is called
+   with no instance; anything else, or no attribute, is CPython's load. An
    instance of a heap type may have or gain a __get__ (in its class, or by
    a new __class__) that the guard doesn't see: compiled code checks its
    type's tp_descr_get is NULL, and is CPython's load if not, so that the
@@ -2495,9 +2579,9 @@ error:
 static PyObject *
 class_load_kind(PyTypeObject *cls, PyObject *name)
 {
-    PyObject *descr;
+    PyObject *descr = _PyType_Lookup(&PyType_Type, name);
     PyTypeObject *dtp;
-    if (_PyType_Lookup(&PyType_Type, name) != NULL)
+    if (descr != NULL && Py_TYPE(descr)->tp_descr_set != NULL)
         return LOAD_GENERIC;
     descr = _PyType_Lookup(cls, name); /* borrowed */
     if (descr == NULL)
@@ -2505,7 +2589,7 @@ class_load_kind(PyTypeObject *cls, PyObject *name)
     dtp = Py_TYPE(descr);
     if ((dtp->tp_flags & Py_TPFLAGS_HEAPTYPE) || dtp->tp_descr_get == NULL ||
         dtp == &PyFunction_Type || dtp == &PyStaticMethod_Type ||
-        dtp == &PyClassMethod_Type)
+        dtp == &PyClassMethod_Type || dtp == &PyWrapperDescr_Type)
         return descr;
     return LOAD_GENERIC;
 }
@@ -2565,7 +2649,8 @@ class_getattr(PsycoObject *po, vinfo_t *vcls, vinfo_t *vname)
         if (runtime_condition_f(po, cc))
             goto generic;
     }
-    else if (dtp->tp_descr_get != NULL && dtp != &PyFunction_Type)
+    else if (dtp->tp_descr_get != NULL && dtp != &PyFunction_Type &&
+             dtp != &PyWrapperDescr_Type) /* both give themselves */
         return Psyco_META3(po, dtp->tp_descr_get, CfCommonNewRefPyObject,
                            "lll", descr, 0, cls);
     Py_INCREF(descr);
@@ -3408,7 +3493,7 @@ inline_store(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, vinfo_t *v,
 #endif
     /* the old value's dealloc may run Python */
     if (!fresh)
-        po->pr.class_unchecked = 1;
+        LE_TYPES_MAY_CHANGE(po);
     psyco_inline_store_begin(po, &s);
     if (runtime_condition_f(po, CC_NE)) {
         PycException_Raise(po, vinfo_new(VirtualTime_New(&ERtPython)), NULL);
@@ -3437,7 +3522,7 @@ slot_store(PsycoObject *po, vinfo_t *obj, long offset, vinfo_t *v)
         return NULL;
     }
     consume_reference(po, v);
-    po->pr.class_unchecked = 1;
+    LE_TYPES_MAY_CHANGE(po);
     psyco_xdecref_v(po, old);
     vinfo_decref(old, po);
     return VINFO_OK;
@@ -5057,11 +5142,25 @@ cimpl_word_real(le_compact_t **word)
     return le_compact_real(*word);
 }
 
+/* v, taken back after a call, has the class 'tp' it had before (a dict
+   where 'dict'): assigning __class__ meanwhile hands the frame to ceval */
+static void
+class_kept(PsycoObject *po, vinfo_t *v, PyTypeObject *tp, bool dict)
+{
+    if (dict) {
+        Psyco_AssertType(po, v, &PyDict_Type);
+        return;
+    }
+    Py_INCREF(tp);
+    vinfo_setitem(po, v, iOB_TYPE,
+                  vinfo_new(CompileTime_NewSk(sk_new((long)tp, SkFlagPyObj))));
+}
+
 /* Shared virtual instance v made real from the block of its word, which
    another frame of the call made. Real, not the block, whose layout would
    be read past the call and so promoted, which starts the instruction,
-   and the call in it, again; its class is a hint (forget_mutable_type),
-   for a guard, as the callee may have changed it. False on an error. */
+   and the call in it, again; its class is the one it had. False on an
+   error. */
 static bool
 word_real(PsycoObject *po, vinfo_t *v)
 {
@@ -5075,15 +5174,7 @@ word_real(PsycoObject *po, vinfo_t *v)
     /* v, in place, for every holder of it */
     vinfo_array_shrink(po, v, 0);
     vinfo_move(po, v, w);
-    /* a dict's class can't change */
-    if (dict) {
-        Psyco_AssertType(po, v, &PyDict_Type);
-        return true;
-    }
-    Py_INCREF(tp);
-    if (v->type_hint != NULL)
-        sk_decref(v->type_hint);
-    v->type_hint = sk_new((long)tp, SkFlagPyObj);
+    class_kept(po, v, tp, dict);
     return true;
 }
 
@@ -5098,9 +5189,8 @@ block_value(PsycoObject *po, vinfo_t *block, vinfo_t *lender, bool taken);
    made real instead (iCOMPACT_TAKEN). Where this frame pushed the word at
    stack depth 'word', v takes the word's count; where it passed v on
    ('word' -1), the frame that pushed it keeps that, and v counts the
-   block once more. Real where C code made the block real. Its class
-   before the call is a hint either way, as word_real's. False on an
-   error. */
+   block once more. Real where C code made the block real. Its class is
+   the one it had, as word_real's. False on an error. */
 static bool
 word_compact(PsycoObject *po, vinfo_t *v, int word)
 {
@@ -5138,15 +5228,7 @@ word_compact(PsycoObject *po, vinfo_t *v, int word)
         vinfo_decref(taken, po);
         po->pr.compact_taken = 1;
     }
-    /* a dict's class can't change: known, for the compact dict paths */
-    if (dict) {
-        Psyco_AssertType(po, v, &PyDict_Type);
-        return true;
-    }
-    Py_INCREF(tp);
-    if (v->type_hint != NULL)
-        sk_decref(v->type_hint);
-    v->type_hint = sk_new((long)tp, SkFlagPyObj);
+    class_kept(po, v, tp, dict);
     return true;
 }
 
@@ -5545,17 +5627,69 @@ compact_head_tagged(PsycoObject *po, vinfo_t *obj);
 #define CELL_ADDRESS \
     (offsetof(le_compact_t, slots) + LE_CELL_ADDRESS * sizeof(uintptr_t))
 
+/* le_compact_cell's making of a cell for 'block', of layout l, with no
+   id, inline: its reservation and its cell taken from their classes'
+   lists, or from C where empty, and written as le_compact_id_set writes
+   them; the cell, or NULL on an error. Where there is no memory for the
+   reservation, le_compact_cell is called, as without this. */
+static vinfo_t *
+cell_made(PsycoObject *po, vinfo_t *block, le_layout_t *l)
+{
+    le_layout_t *cl = le_cell_layout();
+    vinfo_t *res, *cell, *w;
+    bool ok;
+    if (cl == NULL)
+        return NULL;
+    res = psyco_reserve_take(po, l->rcls);
+    if (runtime_condition_f(po, CC_E)) {
+        vinfo_decref(res, po);
+        return psyco_generic_call(po, le_compact_cell,
+                                  CfReturnTypePtr | CfNoPython, "v", block);
+    }
+    cell = psyco_compact_new(po, cl);
+    if (runtime_condition_f(po, CC_E)) {
+        psyco_generic_call(po, le_reserve_free, CfNoReturnValue, "v", res);
+        vinfo_decref(res, po);
+        vinfo_decref(cell, po);
+        PycException_Raise(po, vinfo_new(VirtualTime_New(&ERtPython)), NULL);
+        return NULL;
+    }
+    w = vinfo_new(CompileTime_New((long)l->rcls));
+    ok = psyco_put_field_offset(po, res, COMPACT_word, 0, w);
+    vinfo_decref(w, po);
+    w = ok ? integer_add_i(po, res, (long)l->presize, false) : NULL;
+    vinfo_decref(res, po);
+    ok = w != NULL &&
+         psyco_put_field_offset(po, cell, COMPACT_word,
+                                COMPACT_SLOT(LE_CELL_ADDRESS), w) &&
+         psyco_put_field_offset(po, cell, COMPACT_word,
+                                COMPACT_SLOT(LE_CELL_TARGET), block) &&
+         psyco_put_field_offset(po, cell, COMPACT_word,
+                                COMPACT_SLOT(LE_CELL_REFS), psyco_vi_Zero()) &&
+         psyco_put_field_offset(po, block, COMPACT_word, COMPACT_ID, cell);
+    vinfo_xdecref(w, po);
+    if (!ok) {
+        vinfo_decref(cell, po);
+        return NULL;
+    }
+    return cell;
+}
+
 /* the block's id word where it is set and C code hasn't made the block
-   real; else le_compact_cell, which makes it */
+   real; else a new cell, made inline where its layout is known */
 DEFINEFN
 int
 PsycoInstance_CompactCell(PsycoObject *po, vinfo_t *v, vinfo_t **pcell)
 {
     vinfo_t *block = v->array->items[iCOMPACT_BLOCK], *a;
+    vinfo_t *vl = v->array->items[iCOMPACT_LAYOUT];
+    le_layout_t *l = NULL;
     condition_code_t cc = compact_head_tagged(po, v);
     if (cc == CC_ERROR)
         return -1;
     if (!runtime_condition_f(po, cc)) {
+        if (vl != NULL && is_compiletime(vl->source))
+            l = (le_layout_t *)CompileTime_Get(vl->source)->value;
         a = psyco_get_field_offset(po, block, COMPACT_word, COMPACT_ID);
         cc = a == NULL ? CC_ERROR : integer_non_null(po, a);
         if (cc == CC_ERROR) {
@@ -5568,8 +5702,10 @@ PsycoInstance_CompactCell(PsycoObject *po, vinfo_t *v, vinfo_t **pcell)
         }
         vinfo_decref(a, po);
     }
-    a = psyco_generic_call(po, le_compact_cell, CfReturnTypePtr | CfNoPython,
-                           "v", block);
+    a = l != NULL && l->rsize != 0
+            ? cell_made(po, block, l)
+            : psyco_generic_call(po, le_compact_cell,
+                                 CfReturnTypePtr | CfNoPython, "v", block);
     if (a == NULL)
         return -1;
     cc = integer_non_null(po, a);
@@ -6203,8 +6339,8 @@ seen_before(vinfo_array_t **seen, vinfo_t *v)
 
 /* After a call that may run Python, each compact instance in 'a' whose
    block the callee, or C code it called, made real is made real here too,
-   its class forgotten (forget_mutable_type): the callee may have assigned
-   __class__. Each is checked once, however many places hold it ('seen').
+   its class kept: assigning __class__ hands the frame to ceval. Each is
+   checked once, however many places hold it ('seen').
    A generator's block only where 'gens': making one real switches the
    frames that hold it to code compiled for that (Python/frames.c, "The
    holder switch"), which checks them. */
@@ -6239,11 +6375,8 @@ after_call_walk(PsycoObject *po, vinfo_array_t *a, int depth,
         cc = compact_reread(po, v);
         if (cc == CC_ERROR)
             return false;
-        if (runtime_condition_f(po, cc)) {
-            if (!compact_real(po, v))
-                return false;
-            forget_mutable_type(po, v, true);
-        }
+        if (runtime_condition_f(po, cc) && !compact_real(po, v))
+            return false;
     }
     return true;
 }
@@ -6453,11 +6586,10 @@ compact_check_head(PsycoObject *po, vinfo_t *obj, le_layout_t **pl)
         if (cc == CC_ERROR)
             return -1;
         if (runtime_condition_f(po, cc)) {
-            /* C code made it real, and Python may have assigned its
-               __class__ since */
+            /* C code made it real: its class is still the block's, as
+               assigning __class__ hands the frame to ceval */
             if (!compute_vinfo(obj, po))
                 return -1;
-            forget_mutable_type(po, obj, true);
             return 0;
         }
     }
@@ -8185,8 +8317,12 @@ instance_take(PyObject *o)
        (not where CPython puts the dealloc off to a shallower one) */
     le_keep_arm((char *)o - layout->presize);
     Py_DECREF(o);
-    if (le_keep_disarm() && le_compact_id_set(c, (uintptr_t)o) < 0)
-        le_reserve_free((char *)o - layout->presize);
+    if (le_keep_disarm()) {
+        /* its own memory, given back to the allocator */
+        *(void **)((char *)o - layout->presize) = NULL;
+        if (le_compact_id_set(c, (uintptr_t)o) < 0)
+            le_reserve_free((char *)o - layout->presize);
+    }
     return c;
 }
 
@@ -9046,11 +9182,49 @@ PsycoObject_SelfIter(PsycoObject *po, vinfo_t *obj)
     return obj;
 }
 
-/* A call of object.__getattribute__, __setattr__ or __delattr__, known
-   now, with a name known now (wrapperdescr_call, then wrap_binaryfunc,
-   wrap_setattr or wrap_delattr): the generic load or store, compiled, so
-   that the instance stays as it is. Any other call of a wrapper is
-   CPython's. */
+DEFINEFN
+vinfo_t *
+PsycoObject_Type(PsycoObject *po, vinfo_t *v)
+{
+    vinfo_t *vt = is_runtime(v->source) ? vinfo_getitem(v, iOB_TYPE) : NULL;
+    /* a run-time type already loaded (a megamorphic site's) is not
+       forgotten after a call that may assign __class__: read it again */
+    if (vt != NULL && is_runtime(vt->source))
+        return psyco_get_field(po, v, FMUT(OB_type));
+    vt = psyco_get_field(po, v, OB_type);
+    /* a standin's object is the builtin's, except in a standin's own
+       code */
+    if (vt != NULL && is_compiletime(vt->source) &&
+        !le_standin_code(po->pr.co)) {
+        PyObject *b =
+            le_standin_builtin((PyObject *)CompileTime_Get(vt->source)->value);
+        if (b != NULL) {
+            vinfo_decref(vt, po);
+            Py_INCREF(b);
+            return vinfo_new(CompileTime_NewSk(sk_new((long)b, SkFlagPyObj)));
+        }
+    }
+    return vt;
+}
+
+/* object.__class__'s getter, object_get_class: the type, as type(x) */
+static vinfo_t *
+pobject_get_class(PsycoObject *po, vinfo_t *self, long closure)
+{
+    return PsycoObject_Type(po, self);
+}
+
+/* A call of object.__getattribute__, __setattr__, __delattr__ or
+   __init__ (wrapperdescr_call, then wrap_binaryfunc, wrap_setattr,
+   wrap_delattr or wrap_init) with no keywords: the generic load or store,
+   compiled, for a name known now, and __init__ with no other argument
+   None (object_init's errors are for more), so that the instance stays as
+   it is. A wrapper not known now (one from a closure's cell, as
+   dataclasses' frozen __init__ has object's __setattr__) is checked at run
+   time to be object's one for the number of arguments. Any other call of
+   a wrapper is CPython's. */
+static PyObject *object_wrapper_by_args[4];
+
 static vinfo_t *
 pwrapperdescr_call(PsycoObject *po, vinfo_t *func, vinfo_t *args, vinfo_t *kw)
 {
@@ -9060,10 +9234,30 @@ pwrapperdescr_call(PsycoObject *po, vinfo_t *func, vinfo_t *args, vinfo_t *kw)
     PyTypeObject *tp;
     int n = PsycoTuple_Load(args), r;
     bool del;
-    if (!is_compiletime(func->source) || n < 2 || !psyco_knowntobe(kw, 0))
+    if (n < 1 || !psyco_knowntobe(kw, 0))
         goto generic;
-    d = (PyWrapperDescrObject *)CompileTime_Get(func->source)->value;
-    if (object_hook((PyObject *)d, NULL) == NULL)
+    if (is_compiletime(func->source))
+        d = (PyWrapperDescrObject *)CompileTime_Get(func->source)->value;
+    else if (is_runtime(func->source) && n <= 3 &&
+             object_wrapper_by_args[n] != NULL) {
+        condition_code_t cc =
+            integer_cmp_i(po, func, (long)object_wrapper_by_args[n], Py_NE);
+        if (cc == CC_ERROR)
+            return NULL;
+        if (runtime_condition_f(po, cc))
+            goto generic;
+        d = (PyWrapperDescrObject *)object_wrapper_by_args[n];
+    }
+    else
+        goto generic;
+    if (object_method((PyObject *)d, NULL) == NULL)
+        goto generic;
+    if (d->d_wrapped == (void *)PyBaseObject_Type.tp_init) {
+        if (n != 1)
+            goto generic;
+        return psyco_vi_None();
+    }
+    if (n < 2)
         goto generic;
     self = PsycoTuple_GET_ITEM(args, 0);
     vname = PsycoTuple_GET_ITEM(args, 1);
@@ -9101,6 +9295,20 @@ psy_object_init(void)
        the one from Psyco */
     Psyco_DefineMeta(PyObject_GenericGetAttr, PsycoObject_GenericGetAttr);
     Psyco_DefineCallMeta(&PyWrapperDescr_Type, pwrapperdescr_call);
+    {
+        PyObject *od = le_type_dict(&PyBaseObject_Type);
+        object_new_method = PyDict_GetItemString(od, "__new__");
+        object_wrapper_by_args[1] =
+            object_method(PyDict_GetItemString(od, "__init__"), NULL);
+        object_wrapper_by_args[2] =
+            object_method(PyDict_GetItemString(od, "__getattribute__"), NULL);
+        object_wrapper_by_args[3] =
+            object_method(PyDict_GetItemString(od, "__setattr__"), NULL);
+        PyObject *d = PyDict_GetItemString(od, "__class__");
+        if (d != NULL && Py_TYPE(d) == &PyGetSetDescr_Type)
+            Psyco_DefineMeta(((PyGetSetDescrObject *)d)->d_getset->get,
+                             pobject_get_class);
+    }
     if (PyType_Ready(&MegaWitness_Type) < 0)
         OUT_OF_MEMORY();
     Psyco_DefineMeta(PyRangeIter_Type.tp_iter, PsycoObject_SelfIter);

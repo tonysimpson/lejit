@@ -583,6 +583,7 @@ gen_start_inline(code_t *code, code_t *slow)
     MOV_R_O(REG_X64_R10, REG_X64_RSI, CODE_EXTRA_AT(body_depth));
     SUB_R_R(REG_X64_RCX, REG_X64_R10);
     MOV_O_R(REG_X64_R9, GEN_TOP_AT(sp), REG_X64_RCX);
+    MOV_O_I32(REG_X64_R9, GEN_TOP_AT(frame), 0); /* none kept yet */
     /* slot by slot down from slot 0 (LE_GEN_LOCAL): the parameters,
        taken from the block */
     LEA_R_O(REG_X64_RAX, REG_X64_R9, -LE_GEN_FRAME_DEPTH - (long)sizeof(long));

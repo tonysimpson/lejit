@@ -32,9 +32,10 @@
  * exception gets the same. On 3.7 a finally block entered by a
  * pseudo-exception (EReturn, EBreak, EContinue) differs from ceval: it
  * gets a single 3-tuple, which END_FINALLY tells apart from an exception
- * type. A frame's frame object is a snapshot made for each request; a
- * traceback entry's has no locals of its own, which are read from the
- * frame's record while it runs.
+ * type. A frame's frame object is a snapshot, made at its code's first
+ * request and held after (frame_held_set); a traceback entry's has no
+ * locals of its own, which are read from the frame's record while it
+ * runs.
  */
 #include "pycompiler.h"
 #include "../codemanager.h"
@@ -68,6 +69,7 @@
 #include "../Objects/psliceobject.h"
 #include "../Objects/punicodeobject.h"
 #include "../Objects/pconvert.h"
+#include "../Objects/pmethodobject.h"
 #include "../segments.h"
 
 #include "pycinternal.h"
@@ -618,8 +620,22 @@ DEFINEFN
 void
 pyc_merge_state(PsycoObject *po)
 {
+    int k;
     if (po->pr.handing_off > po->pr.inline_depth + 1)
         po->pr.handing_off = po->pr.inline_depth + 1;
+    /* each level's frame object is one value that may be NULL, which a
+       state holding none (the constant NULL) joins: no more blocks for
+       whether a frame object was asked for. One a local holds too stays
+       known, as a shared value can't change for one holder only. */
+    for (k = 0; k <= po->pr.inline_depth; k++) {
+        vinfo_t **slot = &psyco_level_vlocals(po, k)[INDEX_LOC_FRAME];
+        vinfo_t *f = *slot;
+        if (f == NULL)
+            *slot = psyco_vi_Zero();
+        else if (is_runtime(f->source) && !is_maybe_null(f->source) &&
+                 f->refcount == 1)
+            f->source |= RunTime_MaybeNull;
+    }
 }
 
 DEFINEFN
@@ -1103,57 +1119,88 @@ set_frame_place(PyFrameObject *f, int lasti, int lineno)
 #define LE_CALL_SLOT() ((char **)__builtin_frame_address(0) + 1)
 
 /* A traceback entry's frame: a generator's or coroutine's body's own
-   (frames.c:psyco_innermost_frame), else a snapshot made now, holding the
+   (frames.c:body_frame_kept), else a snapshot made now, holding the
    frame's function where LeJIT knows it, with no locals of its own, whose
    f_back is the entry's over it (psyco_frame_link_callee). */
 static PyFrameObject *
-cimpl_new_frame(PyThreadState *tstate, char **slot, PyCodeObject *code,
-                PyObject *globals, int lasti, int lineno)
+cimpl_new_frame(char **slot, PyCodeObject *code, PyObject *globals, int lasti,
+                int lineno)
 {
-    PyFrameObject *result = psyco_traceback_frame(tstate, slot, code, globals);
+    PyFrameObject *result = psyco_traceback_frame(slot, code, globals);
     if (result != NULL)
         set_frame_place(result, lasti, lineno);
     return result;
 }
 
+/* The frame object of a request of the compiled frame's own whose call
+   into C returns at 'slot': 'held', the one the frame holds
+   (pycheader.h:INDEX_LOC_FRAME), else one made now, whose reference
+   compiled code takes (frame_held_set); its place is set either way. NULL
+   if out of memory. */
+static PyFrameObject *
+frame_handed(char **slot, PyFrameObject *held, PyCodeObject *code,
+             PyObject *globals, int lasti, int lineno)
+{
+    if (held == NULL)
+        return cimpl_new_frame(slot, code, globals, lasti, lineno);
+    set_frame_place(held, lasti, lineno);
+    return held;
+}
+
+/* frame 'f''s entry on the exception being raised */
+static void
+rt_traceback_here(PyThreadState *tstate, PyFrameObject *f)
+{
+    /* the exception came out of the frame of the last entry: if that is an
+       emulated one (a compiled callee), this frame is its f_back; an
+       entry is recorded in every frame the exception passes through */
+    PyObject *last = le_exc_traceback(tstate);
+    if (last != NULL && PyTraceBack_Check(last))
+        psyco_frame_link_callee(((PyTracebackObject *)last)->tb_frame, f);
+    PyTraceBack_Here(f);
+}
+
+/* an entry for a frame that holds no frame object */
 static void
 cimpl_rt_traceback(PyCodeObject *code, PyObject *globals, int lasti,
                    int lineno)
 {
     PyThreadState *tstate = PyThreadState_GET();
     PyFrameObject *f =
-        cimpl_new_frame(tstate, LE_CALL_SLOT(), code, globals, lasti, lineno);
+        cimpl_new_frame(LE_CALL_SLOT(), code, globals, lasti, lineno);
     /* an out-of-memory error just replaces the current exception */
     if (f != NULL) {
-        /* the exception came out of the frame of the last entry: if that is an
-           emulated one (a compiled callee), this frame is its f_back; an
-           entry is recorded in every frame the exception passes through */
-        PyObject *last = le_exc_traceback(tstate);
-        if (last != NULL && PyTraceBack_Check(last)) {
-            psyco_frame_link_callee(((PyTracebackObject *)last)->tb_frame, f);
-        }
-        PyTraceBack_Here(f);
+        rt_traceback_here(tstate, f);
         Py_DECREF(f);
     }
 }
 
+/* an entry for a frame that holds its frame object, or will from now on:
+   the frame object (frame_handed), or NULL if out of memory, the error
+   replacing the exception */
+static PyFrameObject *
+cimpl_rt_traceback_held(PyFrameObject *held, PyCodeObject *code,
+                        PyObject *globals, int lasti, int lineno)
+{
+    PyThreadState *tstate = PyThreadState_GET();
+    PyFrameObject *f =
+        frame_handed(LE_CALL_SLOT(), held, code, globals, lasti, lineno);
+    if (f != NULL)
+        rt_traceback_here(tstate, f);
+    return f;
+}
+
+/* the entry for frame object 'f' made for a virtual exception, not set
+   on the current one: a new reference, or NULL */
 static PyObject *
-cimpl_vt_traceback(PyCodeObject *code, PyObject *globals, int lasti,
-                   int lineno)
+vt_traceback_of(PyThreadState *tstate, PyFrameObject *f)
 {
     /* PyTraceBack_Here() is the only API that makes a traceback object, so
        the entry is made on the current exception's and taken off it */
     PyObject *oldtb;
     PyObject *newtb;
-    PyThreadState *tstate = PyThreadState_GET();
-    PyFrameObject *f =
-        cimpl_new_frame(tstate, LE_CALL_SLOT(), code, globals, lasti, lineno);
-    if (f == NULL)
-        return NULL;
-    if (LE_FAIL(LE_FAIL_TRACEBACK)) {
-        Py_DECREF(f);
+    if (LE_FAIL(LE_FAIL_TRACEBACK))
         return PyErr_NoMemory();
-    }
     oldtb = le_exc_traceback(tstate); /* might be NULL */
     Py_XINCREF(oldtb);
     if (oldtb != NULL && PyTraceBack_Check(oldtb))
@@ -1163,19 +1210,50 @@ cimpl_vt_traceback(PyCodeObject *code, PyObject *globals, int lasti,
        be yet: the entry is made directly */
     newtb = le_traceback_entry(oldtb, f);
     Py_XDECREF(oldtb);
-    Py_DECREF(f);
     return newtb;
 #endif
     if (PyTraceBack_Here(f)) {
         Py_XDECREF(oldtb);
-        Py_DECREF(f);
         return NULL;
     }
     /* the new traceback is now the current exception's */
     newtb = le_exc_traceback(tstate);    /* extracts the reference */
     le_exc_put_traceback(tstate, oldtb); /* consumes the reference */
-    Py_DECREF(f);
     return newtb;
+}
+
+static PyObject *
+cimpl_vt_traceback(PyCodeObject *code, PyObject *globals, int lasti,
+                   int lineno)
+{
+    PyThreadState *tstate = PyThreadState_GET();
+    PyObject *tb;
+    PyFrameObject *f =
+        cimpl_new_frame(LE_CALL_SLOT(), code, globals, lasti, lineno);
+    if (f == NULL)
+        return NULL;
+    tb = vt_traceback_of(tstate, f);
+    Py_DECREF(f);
+    return tb;
+}
+
+/* the same for a frame that holds its frame object, or will from now on:
+   the entry's frame is it, with a reference for compiled code where it
+   was made now (frame_held_set) */
+static PyObject *
+cimpl_vt_traceback_held(PyFrameObject *held, PyCodeObject *code,
+                        PyObject *globals, int lasti, int lineno)
+{
+    PyThreadState *tstate = PyThreadState_GET();
+    PyObject *tb;
+    PyFrameObject *f =
+        frame_handed(LE_CALL_SLOT(), held, code, globals, lasti, lineno);
+    if (f == NULL)
+        return NULL;
+    tb = vt_traceback_of(tstate, f);
+    if (tb == NULL && held == NULL)
+        Py_DECREF(f);
+    return tb;
 }
 
 #if LE_HAS_INTERPRETER_FRAME
@@ -1658,22 +1736,32 @@ direct_body_ended(PsycoObject *po)
 }
 
 /* a generator's body on its tiny stack, of frame base 'vtop', ends
-   (genreal.c:le_gen_ended), which is called only where a frame record is
-   listed or the generator is real */
+   (genreal.c:le_gen_ended), which is called only where the body keeps a
+   frame object, a frame record is listed or the generator is real */
 static bool
 gen_body_ended(PsycoObject *po, vinfo_t *vtop)
 {
-    vinfo_t *at = vinfo_new(CompileTime_New((long)&le_frame_records));
-    vinfo_t *any = psyco_get_nth_field(po, at, WORD_AT, 0);
-    vinfo_t *owner, *word, *tag, *tagged;
+    vinfo_t *at, *any, *owner, *word, *tag, *tagged;
+    vinfo_t *kept = psyco_get_field_offset(po, vtop, WORD_AT,
+                                           offsetof(le_gen_top_t, frame));
     condition_code_t cc;
     int on;
-    vinfo_decref(at, po);
-    if (any == NULL)
+    if (kept == NULL)
         return false;
-    on = runtime_NON_NULL_f(po, any); /* takes 'any' */
+    /* a frame object it keeps */
+    on = runtime_NON_NULL_f(po, kept); /* takes 'kept' */
     if (on < 0)
         return false;
+    if (!on) {
+        at = vinfo_new(CompileTime_New((long)&le_frame_records));
+        any = psyco_get_nth_field(po, at, WORD_AT, 0);
+        vinfo_decref(at, po);
+        if (any == NULL)
+            return false;
+        on = runtime_NON_NULL_f(po, any); /* takes 'any' */
+        if (on < 0)
+            return false;
+    }
     if (!on) {
         owner = psyco_get_field_offset(po, vtop, WORD_AT,
                                        offsetof(le_gen_top_t, owner));
@@ -1765,8 +1853,8 @@ cimpl_reraise_place(PyCodeObject *code, int pos, int lineno)
 }
 
 /* the frame's place set to pos at run time, for an exception raised again
-   (cimpl_reraise_place): only a generator's or coroutine's body keeps a
-   frame object, which reads it; any other frame's is a snapshot */
+   (cimpl_reraise_place), in a generator's or coroutine's body's own frame
+   object */
 static void
 reraise_place(PsycoObject *po, int pos)
 {
@@ -1796,6 +1884,99 @@ cimpl_tb_lasti_set(long lasti)
 }
 #endif
 
+/* An entry's frame, read after the call that made the entry: mutable, as
+   the field is read only once */
+#define TRACEBACK_frame \
+    FMUT(DEF_FIELD(PyTracebackObject, tb_frame, NO_PREV_FIELD))
+
+/* whether the level being compiled holds its frame object once asked for
+   (pycheader.h:INDEX_LOC_FRAME): not a generator's or coroutine's, whose
+   body keeps it in its generator */
+static bool
+frame_holds(PsycoObject *po)
+{
+    return !(po->pr.co->co_flags & LE_BODY_FLAGS);
+}
+
+/* the frame object the level holds, as an argument to a request: a new
+   reference to the vinfo, 0 where it holds none */
+static vinfo_t *
+frame_held(PsycoObject *po)
+{
+    vinfo_t *held = LOC_FRAME;
+    if (held == NULL)
+        return psyco_vi_Zero();
+    vinfo_incref(held);
+    return held;
+}
+
+/* whether the level holds a frame object, known not NULL */
+static bool
+frame_held_known(PsycoObject *po)
+{
+    vinfo_t *held = LOC_FRAME;
+    return held != NULL && is_runtime(held->source) &&
+           !is_maybe_null(held->source);
+}
+
+/* 'f', the frame object a request returned given the one the level held
+   (or none), is held from now on: it takes over the reference the old one
+   owned, which was to the same object, and 'f''s reference is taken. NULL
+   at run time only where 'maybe_null'. */
+static void
+frame_held_set(PsycoObject *po, vinfo_t *f, bool maybe_null)
+{
+    vinfo_t *old = LOC_FRAME;
+    if (old != NULL && is_runtime(old->source)) {
+        extra_assert(has_rtref(old->source));
+        old->source = remove_rtref(old->source);
+    }
+    if (maybe_null)
+        f->source |= RunTime_MaybeNull;
+    else
+        f->source &= ~RunTime_MaybeNull;
+    LOC_FRAME = f;
+    vinfo_xdecref(old, po);
+}
+
+/* sys._getframe() asks for the frame's own frame object: the one it
+   holds, held from then on (frame_held_set) */
+static vinfo_t *
+pbuiltin_getframe(PsycoObject *po, vinfo_t *vself, vinfo_t *vargs)
+{
+    vinfo_t *held, *f;
+    long lasti;
+    if (PsycoTuple_Load(vargs) != 0 || !frame_holds(po) ||
+        le_standin_code(po->pr.co))
+        return PsycoCFunction_CallFast(
+            po, (PyCFunction)(void (*)(void))le_getframe,
+            METH_FASTCALL | METH_KEYWORDS, vself, vargs);
+    /* the place the call's record gives */
+    lasti = po->pr.call_site ? po->pr.call_site - 1
+                             : po->pr.next_instr & ~NEXT_INSTR_POP;
+    held = frame_held(po);
+    if (frame_held_known(po)) {
+        bool ok = psyco_generic_call(
+                      po, psyco_getframe_own,
+                      CfNoReturnValue | CfReturnTypePtr | CfPyErrIfNull, "vl",
+                      held, lasti) != NULL;
+        vinfo_decref(held, po);
+        if (!ok)
+            return NULL;
+        f = LOC_FRAME;
+    }
+    else {
+        f = psyco_generic_call(po, psyco_getframe_own, CfCommonNewRefPyObject,
+                               "vl", held, lasti);
+        vinfo_decref(held, po);
+        if (f == NULL)
+            return NULL;
+        frame_held_set(po, f, false);
+    }
+    vinfo_incref(f);
+    return f;
+}
+
 /* record a traceback entry for the current virtual Python exception */
 PSY_INLINE void
 PsycoTraceBack_Here(PsycoObject *po, int pos)
@@ -1808,28 +1989,60 @@ PsycoTraceBack_Here(PsycoObject *po, int pos)
 static void
 traceback_at(PsycoObject *po, int lasti)
 {
+    vinfo_t *held;
     int lineno;
     /* LeJIT's own code stands for no frame */
     if (le_standin_code(po->pr.co))
         return;
     lineno = PyCode_Addr2Line(po->pr.co, lasti);
 
-    if (PycException_Is(po, &ERtPython)) {
-        /* Python exception is actually set at run-time */
-        psyco_generic_call(po, cimpl_rt_traceback, CfNoReturnValue, "lvll",
-                           (long)po->pr.co, LOC_GLOBALS, (long)lasti,
-                           (long)lineno);
+    if (!frame_holds(po)) {
+        if (PycException_Is(po, &ERtPython))
+            /* Python exception is actually set at run-time */
+            psyco_generic_call(po, cimpl_rt_traceback, CfNoReturnValue, "lvll",
+                               (long)po->pr.co, LOC_GLOBALS, (long)lasti,
+                               (long)lineno);
+        else {
+            /* We only have a virtual-time exception (not set in Python),
+               so we build po->pr.tb without actually setting it either. Out
+               of memory, the MemoryError replaces it. */
+            vinfo_t *tb = psyco_generic_call(
+                po, cimpl_vt_traceback, CfCommonNewRefPyObject, "lvll",
+                (long)po->pr.co, LOC_GLOBALS, (long)lasti, (long)lineno);
+            vinfo_xdecref(po->pr.tb, po);
+            po->pr.tb = tb;
+        }
+        return;
+    }
+    held = frame_held(po);
+    if (PycException_Is(po, &ERtPython) && frame_held_known(po))
+        psyco_generic_call(po, cimpl_rt_traceback_held, CfNoReturnValue,
+                           "vlvll", held, (long)po->pr.co, LOC_GLOBALS,
+                           (long)lasti, (long)lineno);
+    else if (PycException_Is(po, &ERtPython)) {
+        /* NULL only out of memory, with none held before */
+        vinfo_t *f = psyco_generic_call(
+            po, cimpl_rt_traceback_held, CfReturnTypePtr | CfNewRef, "vlvll",
+            held, (long)po->pr.co, LOC_GLOBALS, (long)lasti, (long)lineno);
+        if (f != NULL)
+            frame_held_set(po, f, true);
     }
     else {
-        /* We only have a virtual-time exception (not set in Python),
-           so we build po->pr.tb without actually setting it either. Out of
-           memory, the MemoryError replaces it. */
         vinfo_t *tb = psyco_generic_call(
-            po, cimpl_vt_traceback, CfCommonNewRefPyObject, "lvll",
+            po, cimpl_vt_traceback_held, CfCommonNewRefPyObject, "vlvll", held,
             (long)po->pr.co, LOC_GLOBALS, (long)lasti, (long)lineno);
         vinfo_xdecref(po->pr.tb, po);
         po->pr.tb = tb;
+        /* the entry's frame, whose reference compiled code has */
+        if (tb != NULL && !frame_held_known(po)) {
+            vinfo_t *f = psyco_get_field(po, tb, TRACEBACK_frame);
+            if (f != NULL) {
+                f->source = add_rtref(f->source);
+                frame_held_set(po, f, false);
+            }
+        }
     }
+    vinfo_decref(held, po);
 }
 
 /* the traceback entry of an exception thrown into the generator's frame
@@ -1894,6 +2107,7 @@ INITIALIZATIONFN
 void
 psyco_pycompiler_init(void)
 {
+    Psyco_DefineMeta((void *)le_getframe, (void *)pbuiltin_getframe);
     s_builtin_object = PyUnicode_InternFromString("__builtins__");
     s_import = PyUnicode_InternFromString("__import__");
     s_initializing = PyUnicode_InternFromString("_initializing");
@@ -3712,7 +3926,9 @@ cimpl_load_super_attr(PyObject *global_super, PyObject *class, PyObject *self,
 /* super(class, self).name resolved while compiling
    (PsycoObject_SuperMethod), for the site whose next instruction is at
    'site': 1 with *res the function, to call with self, for a method load,
-   else the bound method its __get__ makes; 0 to load as CPython does; -1 */
+   else the bound method its __get__ makes; 2 with *res the attribute,
+   which binds to nothing (a method load pushes it with its NULL); 0 to
+   load as CPython does; -1 */
 static int
 super_attr_known(PsycoObject *po, vinfo_t *vclass, vinfo_t *self,
                  PyObject *name, bool method, int site, vinfo_t **res)
@@ -3723,14 +3939,14 @@ super_attr_known(PsycoObject *po, vinfo_t *vclass, vinfo_t *self,
         po, vclass, self, name, (void *)(le_code(po->pr.co).bytes + site), &f);
     if (found <= 0)
         return found;
-    /* bound to self, object's attribute hooks are method-wrappers */
-    if (!method && !PyFunction_Check(f))
+    /* bound to self, object's methods are method-wrappers */
+    if (found == 1 && !method && !PyFunction_Check(f))
         return 0;
     Py_INCREF(f);
     v = vinfo_new(CompileTime_NewSk(sk_new((long)f, SkFlagPyObj)));
-    if (method) {
+    if (method || found == 2) {
         *res = v;
-        return 1;
+        return found;
     }
     *res = PsycoMethod_New(v, self);
     vinfo_decref(v, po);
@@ -3808,19 +4024,22 @@ pending_super_new(PsycoObject *po, vinfo_t **callable_at)
     return 1;
 }
 
-/* super().name where CPython's bytecode calls super with no arguments,
-   the callable in *callable_at, and then loads the attribute (LOAD_ATTR)
-   or method (LOAD_METHOD) at next_instr: super_attr_known with the
-   pending super's class and first argument. 1 with *res, *self the self
-   to push after it for a method load (else NULL) and *after the
+/* super().name or super(class, self).name where CPython's bytecode calls
+   super with no arguments or with two ('args', the two on the stack), the
+   callable in *callable_at, and then loads the attribute (LOAD_ATTR) or
+   method (LOAD_METHOD) at next_instr: super_attr_known with the pending
+   super's class and first argument, or with the two. 1 with *res, *self
+   the self to push after it for a method load (else NULL), *with_null
+   whether a method load pushes *res with its NULL instead, and *after the
    instruction after the load; 0 to call super as CPython does; -1. */
 static int
-super_call_known(PsycoObject *po, vinfo_t **callable_at, int next_instr,
-                 vinfo_t **res, vinfo_t **self, int *after)
+super_call_known(PsycoObject *po, vinfo_t **callable_at, vinfo_t **args,
+                 int nargs, int next_instr, vinfo_t **res, vinfo_t **self,
+                 bool *with_null, int *after)
 {
     le_code_t c = le_code(po->pr.co);
     le_instr_t in;
-    vinfo_t *v;
+    vinfo_t *v, *vclass, *vself;
     int r;
     if (next_instr >= c.size)
         return 0;
@@ -3828,26 +4047,36 @@ super_call_known(PsycoObject *po, vinfo_t **callable_at, int next_instr,
     if (in.op != LOAD_ATTR && in.op != LOAD_METHOD)
         return 0;
     v = *callable_at;
-    if (!is_virtualtime(v->source) ||
-        VirtualTime_Get(v->source) != &pending_super) {
-        r = pending_super_new(po, callable_at);
-        if (r <= 0)
-            return r;
-        v = *callable_at;
+    if (nargs == 2) {
+        if (!psyco_knowntobe(v, (long)&PySuper_Type))
+            return 0;
+        vclass = args[0];
+        vself = args[1];
     }
-    r = super_attr_known(po, v->array->items[iSUPER_CLASS],
-                         v->array->items[iSUPER_SELF],
+    else {
+        if (!is_virtualtime(v->source) ||
+            VirtualTime_Get(v->source) != &pending_super) {
+            r = pending_super_new(po, callable_at);
+            if (r <= 0)
+                return r;
+            v = *callable_at;
+        }
+        vclass = v->array->items[iSUPER_CLASS];
+        vself = v->array->items[iSUPER_SELF];
+    }
+    r = super_attr_known(po, vclass, vself,
                          PyTuple_GET_ITEM(po->pr.co->co_names, in.arg),
                          in.op == LOAD_METHOD, in.next, res);
-    if (r == 0 && !compute_vinfo(v, po))
+    if (r < 0 || (r == 0 && nargs == 0 && !compute_vinfo(v, po)))
         return -1;
     *self = NULL;
-    if (r > 0 && in.op == LOAD_METHOD) {
-        *self = v->array->items[iSUPER_SELF];
+    *with_null = r == 2 && in.op == LOAD_METHOD;
+    if (r == 1 && in.op == LOAD_METHOD) {
+        *self = vself;
         vinfo_incref(*self);
     }
     *after = in.next;
-    return r;
+    return r > 0;
 }
 
 /* the end of ceval.c GET_AITER: iter must have __anext__ */
@@ -5656,6 +5885,8 @@ exit_function(PsycoObject *po)
             po->pr.return_tagged = 1;
             break;
         }
+    if (returning && LOC_FRAME != NULL && !is_compiletime(LOC_FRAME->source))
+        po->pr.return_tagged = 1;
     n = po->vlocals.items + po->vlocals.count - locals_plus;
     for (i = po->vlocals.count - 1; !returning && i >= po->pr.stack_base;
          i--) {
@@ -5696,6 +5927,13 @@ exit_function(PsycoObject *po)
             *pp = NULL;
             vinfo_decref(v, po);
         }
+    }
+    /* the frame object it held, last, as CPython's frame lets go of its
+       object once cleared */
+    if (LOC_FRAME != NULL) {
+        vinfo_t *v = LOC_FRAME;
+        LOC_FRAME = NULL;
+        vinfo_decref(v, po);
     }
 
     /* a virtual instance a generator returns goes back compact, for a
@@ -7722,6 +7960,11 @@ compile_attributes_and_globals(PsycoObject *po, int opcode, int oparg,
                 POP(self);
                 POP_DECREF();
                 POP_DECREF();
+                if (found == 2 && (oparg & 1)) {
+                    vinfo_decref(self, po);
+                    PUSH_WITH_NULL(v);
+                    goto fine;
+                }
                 PUSH(v);
                 if (oparg & 1)
                     PUSH(self);
@@ -9421,6 +9664,7 @@ compile_calls(PsycoObject *po, int opcode, int oparg, int target,
     vinfo_t *x, *super_self;
     int next_instr = *next_instr_io;
     int ended, found, super_after, super_pop;
+    bool super_null;
     /* some versions have no case that uses these */
     (void)co;
 
@@ -9560,13 +9804,14 @@ compile_calls(PsycoObject *po, int opcode, int oparg, int target,
                 callable_at =
                     STACK_POINTER() -
                     (oparg + 1 + kw + (null && LE_HAS_CALLABLE_UNDER_NULL));
-            if (!ex && !kw && oparg == 0) {
-                /* super, and its NULL if it has one */
-                found = super_call_known(po, callable_at, next_instr, &x,
-                                         &super_self, &super_after);
+            if (!ex && !kw && (oparg == 0 || oparg == 2)) {
+                /* super, its NULL if it has one, and its arguments */
+                found = super_call_known(
+                    po, callable_at, STACK_POINTER() - oparg, oparg,
+                    next_instr, &x, &super_self, &super_null, &super_after);
                 if (found < 0)
                     break;
-                super_pop = 1 + null;
+                super_pop = 1 + null + oparg;
                 if (found)
                     goto super_known;
             }
@@ -9603,7 +9848,10 @@ compile_calls(PsycoObject *po, int opcode, int oparg, int target,
            LOAD_SUPER_ATTR: the load's place may have been a merge point */
         super_known:
             while (super_pop--) POP_DECREF();
-            PUSH(x);
+            if (super_null)
+                PUSH_WITH_NULL(x);
+            else
+                PUSH(x);
             if (super_self != NULL)
                 PUSH(super_self);
             next_instr = super_after;
@@ -10457,6 +10705,15 @@ compile_blocks_and_exceptions(PsycoObject *po, int opcode, int oparg,
                     break;
                 case 1:
                     w = NTOP(1); /* exc */
+                    /* a standin's raise StopIteration is the C's end of
+                       an iterator: nothing is made unless it is seen */
+                    if (le_standin_code(co) && is_compiletime(w->source) &&
+                        CompileTime_Get(w->source)->value ==
+                            (long)PyExc_StopIteration) {
+                        PycException_SetVInfo(po, PyExc_StopIteration,
+                                              psyco_vi_None());
+                        break;
+                    }
                     psyco_generic_call(po, cimpl_do_raise, CfPyErrAlways, "vv",
                                        w, v);
                     break;
