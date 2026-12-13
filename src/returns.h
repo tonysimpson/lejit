@@ -176,6 +176,12 @@ le_returns_end_object(le_returns_t *t);
    NULL with an exception set (x64/iencoding.c) */
 EXTERNFN PyObject *
 le_return_box(le_return_shape_t *shape, const long *slots);
+/* whether a shape carries, after its value, what its callee wrote into
+   the virtual instances its caller shares with it: a call site compiles
+   a version for it whatever its count, as boxing the value alone would
+   lose them (x64/iencoding.c:vr_writes) */
+EXTERNFN bool
+le_return_shape_writes(const le_return_shape_t *shape);
 /* the registers a shape's parts are in, from what glue that keeps them
    saved, 'saved' at the general ones (x64/iprocessor.c) */
 EXTERNFN void

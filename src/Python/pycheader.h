@@ -45,7 +45,14 @@
    other's. A callee's frame, inlined or called directly, takes its
    caller's (psyfunc.c:fncall_bind). */
 #define INDEX_LOC_SEGMENT 4
-#define INDEX_LOC_LOCALS_PLUS 5 /* start of local variables + stack */
+/* for a frame called directly by compiled code that shares virtual
+   instances with it (psyfunc.c:share_instances), once it has written into
+   one, a holder of those it wrote, each at its index in the order the
+   caller shared them, so that what it wrote goes back with its return
+   even where no local holds them any more (pobject.h:
+   PsycoInstance_Writes); else NULL */
+#define INDEX_LOC_SHARED 5
+#define INDEX_LOC_LOCALS_PLUS 6 /* start of local variables + stack */
 
 /* LOC_INLINING's array, while a frame is inlined: the parent's code
    object, position and code serial (psyfunc.c:psyco_save_inline_po), the
@@ -143,6 +150,7 @@
 #define LOC_INLINING (po->vlocals.items[INDEX_LOC_INLINING])
 #define LOC_BUILTINS (po->vlocals.items[INDEX_LOC_BUILTINS])
 #define LOC_SEGMENT (po->vlocals.items[INDEX_LOC_SEGMENT])
+#define LOC_SHARED (po->vlocals.items[INDEX_LOC_SHARED])
 #define LOC_LOCALS_PLUS (po->vlocals.items + INDEX_LOC_LOCALS_PLUS)
 
 /* a try or loop block of the code being compiled */

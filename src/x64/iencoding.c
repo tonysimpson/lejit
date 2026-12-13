@@ -1137,7 +1137,7 @@ xmm_spill_args(PsycoObject *po, code_t *code, Source argsources[],
 }
 
 static vinfo_t *
-return_received(PsycoObject *po, le_returns_t *t, int k);
+return_received(PsycoObject *po, le_returns_t *t, int k, vinfo_t **writes);
 static int
 return_context(PsycoObject *po, vinfo_t *retval, Source *retsource,
                bool lives);
@@ -1145,8 +1145,9 @@ DEFINEFN
 vinfo_t *
 psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
                  le_returns_t *returns, Source argsources[], int argcount,
-                 int through_c, vinfo_t *vfunc)
+                 int through_c, vinfo_t *vfunc, vinfo_t **writes)
 {
+    vinfo_t *written = NULL;
     /* this is a simplified version of psyco_generic_call() which
         assumes Psyco's calling convention instead of the C's. */
     int i;
@@ -1295,11 +1296,16 @@ call:
     }
     /* leave the depth counted by the caller (psyco_call_pyfunc), with the
        result received */
-    vresult = return_received(po, returns, context);
+    vresult = return_received(po, returns, context, &written);
     if (!psyco_c_level_leave(po, through_c)) {
         vinfo_decref(vresult, po);
+        vinfo_xdecref(written, po);
         return NULL;
     }
+    /* only a call that shares instances is given writes */
+    psyco_assert(written == NULL || writes != NULL);
+    if (writes != NULL)
+        *writes = written;
     return vresult;
 }
 
@@ -1752,7 +1758,7 @@ call:
     if (*context == LE_GEN_AWAIT_PAUSE)
         return run_time_result(po, CfReturnTypePtr);
     if (*context != 0)
-        return return_received(po, returns, *context);
+        return return_received(po, returns, *context, NULL);
     return run_time_result(po, CfReturnTypePtr);
 }
 
@@ -2548,6 +2554,51 @@ vr_walk(struct vr_walk *w, vinfo_t *vi, bool obj, int level)
     }
 }
 
+/* After a returned value's items, what the frame wrote into the
+   instances its caller shares with it (pobject.h:PsycoInstance_Writes),
+   which the caller takes after the call (return_received): an item
+   per shared instance, VR_NONE where it wasn't written, else one per
+   slot, VR_NONE where that wasn't, else the value written, a part or a
+   shape as a returned value's are. */
+static bool
+vr_writes(struct vr_walk *w, vinfo_t *writes)
+{
+    int i, s;
+    if (!vr_add(w, VR_VIRTUAL, (long)&psyco_vsource_not_important,
+                writes->array->count))
+        return false;
+    for (i = 0; i < writes->array->count; i++) {
+        vinfo_t *fs = writes->array->items[i];
+        if (fs == NULL) {
+            if (!vr_add(w, VR_NONE, 0, 0))
+                return false;
+            continue;
+        }
+        if (!vr_add(w, VR_VIRTUAL, (long)&psyco_vsource_not_important,
+                    fs->array->count))
+            return false;
+        for (s = 0; s < fs->array->count; s++)
+            if (!vr_walk(w, fs->array->items[s], true, 1))
+                return false;
+    }
+    return true;
+}
+
+/* whether shape sh carries writes after its value (vr_writes) */
+static bool
+shape_writes(const le_return_shape_t *sh)
+{
+    int k = 0, pending = 1;
+    /* past the value's items */
+    while (pending > 0 && k < sh->nitems) {
+        pending--;
+        if (sh->items[k] == VR_VIRTUAL)
+            pending += (int)sh->items[k + 2];
+        k += 3;
+    }
+    return k < sh->nitems;
+}
+
 /* the shapes C entries see most, made without direct_xobj_vinfo: an
    int, bool or float from its value's part, a tuple of parts and static
    objects */
@@ -2849,14 +2900,21 @@ static int
 return_context(PsycoObject *po, vinfo_t *retval, Source *retsource, bool lives)
 {
     le_returns_t *t = le_returns_of(po->pr.co);
-    bool end = !lives && t->ends != 0;
+    bool end = !lives && t->ends != 0, shaped = false;
     struct vr_walk w;
-    vinfo_t *v = retval, *made = NULL;
+    vinfo_t *v = retval, *made = NULL, *writes = NULL;
+    vinfo_t *holder = !lives && po->vlocals.count > INDEX_LOC_SHARED
+                          ? po->vlocals.items[INDEX_LOC_SHARED]
+                          : NULL;
     int k = -1, j;
-    w.count = w.nparts = w.nvirtuals = 0;
-    w.compact = false;
     if (!returns_join(po, t, retval))
         return -1;
+    /* what the frame wrote into the instances its caller shares with it */
+    if (PsycoInstance_Writes(po, holder, &writes) < 0)
+        return -1;
+again:
+    w.count = w.nparts = w.nvirtuals = 0;
+    w.compact = false;
     if (is_compiletime(retval->source)) {
         long value = CompileTime_Get(retval->source)->value;
         made = constant_as_virtual(retval);
@@ -2865,24 +2923,47 @@ return_context(PsycoObject *po, vinfo_t *retval, Source *retsource, bool lives)
         else if ((vr_static_object((PyObject *)value) ||
                   vr_lasting_constant((PyObject *)value, 0)) &&
                  vr_add(&w, VR_CONST, value, SkFlagPyObj))
-            k = returns_shape(t, &w, end);
+            shaped = true;
     }
     if (is_virtualtime(v->source)) {
         if (!settle_conditions(po, v, 0)) {
             vinfo_xdecref(made, po);
+            vinfo_xdecref(writes, po);
             return -1;
         }
         if (vr_walk(&w, v, true, 0) && w.nvirtuals > 0) {
             bool blocks = w.compact;
             for (j = 0; j < w.nparts; j++)
                 blocks = blocks || (w.pflags[j] & VR_BLOCK);
-            if (!lives || !blocks)
-                k = returns_shape(t, &w, end);
+            shaped = !lives || !blocks;
         }
+    }
+    if (shaped && (writes == NULL || vr_writes(&w, writes)))
+        k = returns_shape(t, &w, end);
+    if (writes != NULL && k < 0) {
+        /* the writes can't go in the context: the instances go compact
+           through their words, for the caller to take, and the value
+           goes as it would without them */
+        vinfo_xdecref(made, po);
+        made = NULL;
+        v = retval;
+        shaped = false;
+        vinfo_decref(writes, po);
+        writes = NULL;
+        if (!PsycoInstance_WritesCompact(po, holder))
+            return -1;
+        goto again;
+    }
+    /* the frame's hold on them goes as its locals' did; 'writes' keeps
+       what it gives back */
+    if (holder != NULL) {
+        po->vlocals.items[INDEX_LOC_SHARED] = NULL;
+        vinfo_decref(holder, po);
     }
     if (k < 0) {
         /* an object, a new reference */
         vinfo_xdecref(made, po);
+        psyco_assert(writes == NULL);
         if (!compute_vinfo(retval, po))
             return -1;
         consume_reference(po, retval);
@@ -2945,6 +3026,7 @@ return_context(PsycoObject *po, vinfo_t *retval, Source *retsource, bool lives)
         if (is_runtime(w.parts[j]->source))
             w.parts[j]->source = remove_rtref(w.parts[j]->source);
     vinfo_xdecref(made, po);
+    vinfo_xdecref(writes, po);
     /* where a C entry reads it (le_return_from_c) */
     *retsource = k == 0 ? CompileTime_New(1) : SOURCE_DUMMY;
     return k;
@@ -3049,9 +3131,11 @@ vr_received_value(PsycoObject *po, const le_return_shape_t *sh, int *k,
 }
 
 /* the value of context 'k' of the callee's contexts 't' (an object for
-   LE_RETURN_MERGED), taken from the registers its return left it in */
+   LE_RETURN_MERGED), taken from the registers its return left it in, and
+   in *writes what the callee wrote into the instances the call shares
+   (vr_writes), or NULL */
 static vinfo_t *
-return_received(PsycoObject *po, le_returns_t *t, int k)
+return_received(PsycoObject *po, le_returns_t *t, int k, vinfo_t **writes)
 {
     le_return_shape_t *sh =
         k != LE_RETURN_MERGED && k < t->count ? t->shapes[k] : NULL;
@@ -3065,7 +3149,18 @@ return_received(PsycoObject *po, le_returns_t *t, int k)
         return v;
     }
     v = vr_received_value(po, sh, &i, parts);
+    if (i < sh->nitems) {
+        /* generator steps are never given any */
+        psyco_assert(writes != NULL);
+        *writes = vr_received_value(po, sh, &i, parts);
+    }
     if (sh->compact)
         po->pr.instances = 1;
     return v;
+}
+
+DEFINEFN bool
+le_return_shape_writes(const le_return_shape_t *sh)
+{
+    return sh != NULL && shape_writes(sh);
 }
