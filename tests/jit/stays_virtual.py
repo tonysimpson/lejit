@@ -62,7 +62,10 @@ instances passed to an inlined body whose branches meet again
 by an __init__ that calls super().__init__() up to object's
 (super_init), by a frozen dataclass (frozen_dataclass), by a class with a
 __new__ of its own (own_new) and by a class method calling
-super(C, cls).__new__(cls) (new_in_classmethod).
+super(C, cls).__new__(cls) (new_in_classmethod); or strings built by
++, f-strings, str(), % and str.format and only measured and compared
+(built_measured), made once a pass where C reads them (built_escapes,
+which EXPECT allows one allocation a pass), or grown by += (grown).
 Counts the object
 allocator's allocations outside compiles (testing.c:le_allocs_begin), and
 blocks made real, after the loops are warm. That is speed, not a result:
@@ -941,6 +944,40 @@ def new_in_classmethod(n):
     return c
 
 
+# strings built from parts (pstrbuild.c): only measured and compared,
+# never made (built_measured); made once a pass, where C reads them
+# (built_escapes, EXPECT); grown by += in a buffer that is made again only
+# as it fills (grown)
+def built_measured(n):
+    a = 'ab'
+    c = 0
+    for i in range(n):
+        s = a + str(i % 10)
+        t = f'{a}-{i}'
+        u = '%s=%d' % (a, i)
+        v = '{}:{}'.format(i, a)
+        if s == 'ab3' or t == 'ab-7' or v == '1:ab':
+            c += 1
+        c += len(s) + len(t) + len(u) + len(v)
+    return c
+
+
+def built_escapes(n):
+    a = 'ab'
+    c = 0
+    for i in range(n):
+        c += hash(f'{a}-{i}-{a}') & 1
+    return c
+
+
+def grown(n):
+    s = ''
+    for i in range(n):
+        s += 'ab'
+        s += str(i % 10)
+    return len(s)
+
+
 LOOPS = [fast_class, point, contains_hash, id_compare, id_compact_tree, for_generator, sum_generator, instance_consumers, max_list_generator, instance_loops,
          zip_generators,
          enumerate_generator, map_generator, yield_from, try_generator,
@@ -954,9 +991,12 @@ LOOPS = [fast_class, point, contains_hash, id_compare, id_compact_tree, for_gene
          float_list, tuple_list, reversed_list, tuple_slot, int_set, empty_constructors, id_set,
          with_block,
          hasattr_block, del_block, setattr_hook, instance_set, hashed_set,
-         class_read, super_init, frozen_dataclass, own_new, new_in_classmethod]
+         class_read, super_init, frozen_dataclass, own_new, new_in_classmethod,
+         built_measured, built_escapes, grown]
 # loops that make a block real each pass for now: not checked for it
 MAKE_REAL = {branched_init}
+# loops that allocate this many objects a pass, and no more
+EXPECT = {built_escapes: 1}
 allocating = 0
 for loop in LOOPS:
     for _ in range(5):
@@ -967,7 +1007,8 @@ for loop in LOOPS:
     allocs = core.le_allocs_end()
     made_real = lejit._core._stats()['blocks_real'] - made_real
     # a few one-off allocations are allowed, not one a pass
-    ok = 0 <= allocs < PASSES // 100 and (loop in MAKE_REAL or
+    expect = EXPECT.get(loop, 0) * PASSES
+    ok = expect <= allocs < expect + PASSES // 100 and (loop in MAKE_REAL or
                                           made_real < PASSES // 100)
     if VERBOSE or not ok:
         print('%s %s: %d allocations, %d blocks made real in %d passes'

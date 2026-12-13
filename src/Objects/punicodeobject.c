@@ -9,12 +9,13 @@
  * holds them, taken from CPython's cache at start-up), as unicode_char
  * returns, so identities match CPython's.
  *
- * Length, + and 'in' are translated from unicodeobject.c with the
+ * Length and 'in' are translated from unicodeobject.c with the
  * descriptors below; the rest is the representation the C doesn't state: the
  * inline character read, the slices and compare's constant fold and one-call
  * equality.
  */
 #include "punicodeobject.h"
+#include "pstrbuild.h"
 #include "pboolobject.h"
 #include "piterobject.h"
 #include "plistobject.h"
@@ -29,25 +30,6 @@
 #include "../Python/pycheader.h"
 #include "../initialize.h"
 
-/* n characters of 'from' into 'to', a string not yet shared and wide
-   enough for them */
-static void
-le_unicode_copy_characters(PyObject *to, Py_ssize_t to_start, PyObject *from,
-                           Py_ssize_t from_start, Py_ssize_t n)
-{
-    int kind = PyUnicode_KIND(from), to_kind = PyUnicode_KIND(to);
-    const void *src = PyUnicode_DATA(from);
-    void *dst = PyUnicode_DATA(to);
-    Py_ssize_t i;
-    if (to_kind == kind)
-        memcpy((char *)dst + to_start * kind,
-               (const char *)src + from_start * kind, n * kind);
-    else
-        for (i = 0; i < n; i++)
-            PyUnicode_WRITE(to_kind, dst, to_start + i,
-                            PyUnicode_READ(kind, src, from_start + i));
-}
-
 /* which ASCII characters are whitespace (Py_UNICODE_ISSPACE), filled at
    start-up */
 static unsigned char ascii_whitespace[128];
@@ -58,11 +40,6 @@ static unsigned char ascii_whitespace[128];
    compact at the top, as state_at_least's unsigned >= needs). Only
    'interned' changes once a string is ready; the rest of the word is
    padding that CPython never initialises. */
-#define UNICODE_length NONNEG_FIELD(PyASCIIObject, length, OB_type)
-#define UNICODE_hash DEF_FIELD(PyASCIIObject, hash, UNICODE_length)
-/* the low byte alone: the rest of the word may be uninitialised */
-#define UNICODE_state \
-    FREAD_AS(uint8_t, DEF_FIELD(PyASCIIObject, state, UNICODE_hash))
 #define STATE_COMPACT_ASCII               \
     (LE_BIT_PyASCIIObject__state__ready | \
      LE_BIT_PyASCIIObject__state__ascii | \
@@ -72,7 +49,7 @@ static PyObject *latin1[256];
 static PyObject *unicode_empty; /* CPython's shared '' */
 static binaryfunc unicode_subscript;
 
-/* unicode_length, PyUnicode_Concat, PyUnicode_Contains, translated from
+/* unicode_length and PyUnicode_Contains, translated from
    unicodeobject.c */
 /* the C functions, for the fallbacks: set by the registration */
 static PyCFunction cfunc_unicode_lstrip;
@@ -81,14 +58,6 @@ static PyCFunction cfunc_unicode_strip;
 
 #define LEFTSTRIP 0
 #define RIGHTSTRIP 1
-
-static vinfo_t *
-PsycoUnicode_Concat(PsycoObject *po, vinfo_t *left, vinfo_t *right)
-{
-    return psyco_generic_call(po, PyUnicode_Concat,
-                              CfCommonNewRefPyObject | CfNoPython | CfNoBlock,
-                              "vv", left, right);
-}
 
 static vinfo_t *
 PsycoUnicode_Contains(PsycoObject *po, vinfo_t *str, vinfo_t *substr)
@@ -156,7 +125,6 @@ unicode_length(PsycoObject *po, vinfo_t *self)
 static condition_code_t
 state_at_least(PsycoObject *po, vinfo_t *v, int bits);
 
-#define iUNICODE_LENGTH FIELD_INDEX(UNICODE_length)
 #define iVIEW_ROOT FIELDS_TOTAL(UNICODE_state)
 #define iVIEW_START (iVIEW_ROOT + 1)
 #define iVIEW_PARENT (iVIEW_ROOT + 2)
@@ -645,6 +613,11 @@ punicode_richcompare(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op)
     condition_code_t cc;
     if (!both_str(v, w))
         return psyco_vi_NotImplemented();
+    if (op == Py_EQ || op == Py_NE) {
+        x = PsycoUnicode_BuiltEq(po, v, w);
+        if (x != VINFO_OK)
+            goto eq;
+    }
     if ((op == Py_EQ || op == Py_NE) &&
         ((is_casemap(v) && !is_virtualtime(w->source)) ||
          (is_casemap(w) && !is_virtualtime(v->source)))) {
@@ -1429,11 +1402,14 @@ cimpl_casemap_eq(PyObject *root, Py_ssize_t start, Py_ssize_t n, long upper,
 static vinfo_t *
 punicode_length(PsycoObject *po, vinfo_t *self)
 {
+    vinfo_t *len;
     if (is_view(self) || is_casemap(self)) {
-        vinfo_t *len = self->array->items[iUNICODE_LENGTH];
+        len = self->array->items[iUNICODE_LENGTH];
         vinfo_incref(len);
         return len;
     }
+    if ((len = PsycoUnicode_BuiltLength(po, self)) != VINFO_OK)
+        return len;
     return unicode_length(po, self);
 }
 
@@ -1736,6 +1712,9 @@ punicode_join(PsycoObject *po, vinfo_t *self, vinfo_t *x)
     vinfo_t *list, *r;
     PyTypeObject *tp;
     le_layout_t *l;
+    r = PsycoUnicode_JoinParts(po, self, x);
+    if (r != VINFO_OK)
+        return r;
     switch (PsycoList_Block(po, x, &l)) {
         case 1:
             /* a compact list's items read as a tuple of them */
@@ -1760,214 +1739,6 @@ done:
     if (r != NULL)
         Psyco_AssertType(po, r, &PyUnicode_Type);
     return r;
-}
-
-/* ---- f-strings: an int's part not yet made ---- */
-
-/* FORMAT_VALUE of an exact int with no conversion and no spec is
-   PyObject_Format(v, NULL), which is PyObject_Str(v): a decimal holds the
-   int and is forced by PyObject_Str. BUILD_STRING writes it into its one
-   result without making it (cimpl_build_parts). Made only for an int that
-   can't reach int_max_str_digits' error (at most DEC_DIGITS_MAX digits of
-   PyLong_SHIFT bits, below the threshold CPython tests first), so writing
-   it later fails only where an allocation would. */
-#define iDEC_INT FIELDS_TOTAL(UNICODE_state)
-#define DEC_TOTAL (iDEC_INT + 1)
-#define DEC_DIGITS_MAX 70
-
-static source_virtual_t psyco_computed_decimal;
-
-static bool
-is_decimal(vinfo_t *v)
-{
-    return v->source == VirtualTime_New(&psyco_computed_decimal);
-}
-
-static bool
-compute_decimal(PsycoObject *po, vinfo_t *v)
-{
-    vinfo_t *r = psyco_generic_call(po, PyObject_Str, CfCommonNewRefPyObject,
-                                    "v", v->array->items[iDEC_INT]);
-    if (r == NULL)
-        return false;
-    vinfo_array_shrink(po, v, iDEC_INT);
-    vinfo_move(po, v, r);
-    return true;
-}
-
-static PyObject *
-direct_compute_decimal(vinfo_t *v, char *data)
-{
-    PyObject *n = direct_xobj_vinfo(vinfo_getitem(v, iDEC_INT), data), *r;
-    if (n == NULL)
-        return NULL;
-    r = PyObject_Str(n);
-    Py_DECREF(n);
-    return r;
-}
-
-DEFINEFN
-int
-PsycoUnicode_DecimalPart(PsycoObject *po, vinfo_t *n, vinfo_t **part)
-{
-    vinfo_t *v;
-    condition_code_t cc;
-    if (is_compiletime(n->source)) {
-        Py_ssize_t s =
-            le_long_size((PyObject *)CompileTime_Get(n->source)->value);
-        if (s < -DEC_DIGITS_MAX || s > DEC_DIGITS_MAX)
-            return 0;
-    }
-    else if (!PsycoLong_IsVirtual(n)) {
-        cc = PsycoLong_SizeWithin(po, n, DEC_DIGITS_MAX);
-        if (cc == CC_ERROR)
-            return -1;
-        if (!runtime_condition_t(po, cc))
-            return 0;
-    }
-    v = vinfo_new(VirtualTime_New(&psyco_computed_decimal));
-    v->array = array_new(DEC_TOTAL);
-    v->array->items[iOB_TYPE] =
-        vinfo_new(CompileTime_New((long)&PyUnicode_Type));
-    need_reference(po, n);
-    vinfo_incref(n);
-    v->array->items[iDEC_INT] = n;
-    *part = v;
-    return 1;
-}
-
-/* a part of cimpl_build_parts: 2 bits each above the count's 4 */
-enum { PART_STR, PART_INT, PART_WORD };
-#define PARTS_MAX 6
-
-/* the decimal digits of x into 'buf' from its end; their count */
-static int
-word_digits(char *end, long x)
-{
-    unsigned long u = x < 0 ? 0UL - (unsigned long)x : (unsigned long)x;
-    char *p = end;
-    do *--p = (char)('0' + u % 10);
-    while ((u /= 10) != 0);
-    if (x < 0)
-        *--p = '-';
-    return (int)(end - p);
-}
-
-/* _PyUnicode_JoinArray('', parts) where a part is a str or the str() of
-   an int not made: the length and widest kind summed first, one
-   PyUnicode_New, then the copies, as JoinArray does (a sum of 0 is its
-   shared empty str; one part is never given). An int of more than a word
-   is made with PyObject_Str first. */
-static PyObject *
-cimpl_build_parts(long tags, const long *parts)
-{
-    long a[PARTS_MAX];
-    PyObject *made[PARTS_MAX] = {NULL}, *res = NULL, *s;
-    char digits[PARTS_MAX][24];
-    int tag[PARTS_MAX], lens[PARTS_MAX], i, j, n = tags & 15, overflow;
-    Py_ssize_t sz = 0, pos = 0;
-    Py_UCS4 maxchar = 0;
-    for (i = 0; i < n; i++) {
-        a[i] = parts[i];
-        tag[i] = (tags >> (4 + 2 * i)) & 3;
-        if (tag[i] == PART_INT) {
-            long x = PyLong_AsLongAndOverflow((PyObject *)a[i], &overflow);
-            if (!overflow) {
-                a[i] = x;
-                tag[i] = PART_WORD;
-            }
-            else if ((made[i] = PyObject_Str((PyObject *)a[i])) == NULL)
-                goto done;
-            else {
-                a[i] = (long)made[i];
-                tag[i] = PART_STR;
-            }
-        }
-        if (tag[i] == PART_WORD) {
-            lens[i] = word_digits(digits[i] + sizeof(digits[i]), a[i]);
-            sz += lens[i];
-            maxchar = Py_MAX(maxchar, (Py_UCS4)127);
-            continue;
-        }
-        s = (PyObject *)a[i];
-        if (PyUnicode_READY(s) == -1)
-            goto done;
-        if (PyUnicode_GET_LENGTH(s) > PY_SSIZE_T_MAX - sz) {
-            PyErr_SetString(PyExc_OverflowError,
-                            "join() result is too long for a Python string");
-            goto done;
-        }
-        sz += PyUnicode_GET_LENGTH(s);
-        maxchar = Py_MAX(maxchar, PyUnicode_MAX_CHAR_VALUE(s));
-    }
-    res = PyUnicode_New(sz, maxchar);
-    if (res == NULL || sz == 0)
-        goto done;
-    for (i = 0; i < n; i++) {
-        if (tag[i] == PART_WORD) {
-            const char *d = digits[i] + sizeof(digits[i]) - lens[i];
-            int kind = PyUnicode_KIND(res);
-            void *data = PyUnicode_DATA(res);
-            for (j = 0; j < lens[i]; j++)
-                PyUnicode_WRITE(kind, data, pos + j, d[j]);
-            pos += lens[i];
-        }
-        else {
-            s = (PyObject *)a[i];
-            le_unicode_copy_characters(res, pos, s, 0,
-                                       PyUnicode_GET_LENGTH(s));
-            pos += PyUnicode_GET_LENGTH(s);
-        }
-    }
-done:
-    for (i = 0; i < n; i++) Py_XDECREF(made[i]);
-    return res;
-}
-
-/* BUILD_STRING of the n items from 'items' when one is a decimal: 1 with
-   the str in *result, 0 if not, -1 on an error */
-DEFINEFN
-int
-PsycoUnicode_BuildParts(PsycoObject *po, vinfo_t **items, int n,
-                        vinfo_t **result)
-{
-    vinfo_array_t *a;
-    vinfo_t *r;
-    long tags = n;
-    int i, any = 0;
-    if (n < 2 || n > PARTS_MAX)
-        return 0;
-    a = array_new(n);
-    for (i = 0; i < n; i++) {
-        vinfo_t *x = items[i];
-        int tag = PART_STR;
-        if (is_decimal(x)) {
-            x = x->array->items[iDEC_INT];
-            tag = PART_INT;
-            if (PsycoLong_IsVirtual(x)) {
-                x = x->array->items[iLONG_VALUE];
-                tag = PART_WORD;
-            }
-            any = 1;
-        }
-        a->items[i] = x;
-        tags |= (long)tag << (4 + 2 * i);
-    }
-    /* the parts go as one array: a collection inside the call can walk
-       the frame, so it takes no stack arguments (x64/iencoding.c) */
-    r = !any ? NULL
-             : psyco_generic_call(
-                   po, cimpl_build_parts,
-                   CfCommonNewRefPyObject | CfNoPython | CfNoBlock, "li", tags,
-                   a);
-    array_release(a);
-    if (!any)
-        return 0;
-    if (r == NULL)
-        return -1;
-    Psyco_AssertType(po, r, &PyUnicode_Type);
-    *result = r;
-    return 1;
 }
 
 /* case_map against Py_TOLOWER and Py_TOUPPER on every length to 40 and
@@ -2015,8 +1786,6 @@ psy_unicodeobject_init(void)
     Psyco_DefineMeta(unicode_subscript, punicode_subscript);
     if ((unicode_empty = PyUnicode_New(0, 0)) == NULL)
         Py_FatalError("lejit: no empty string");
-    Psyco_DefineMeta(PyUnicode_Type.tp_as_sequence->sq_concat,
-                     PsycoUnicode_Concat);
     /* the views' metas, which fall back on the translated ones */
     Psyco_DefineMeta(PyUnicode_Type.tp_as_sequence->sq_length,
                      punicode_length);
@@ -2047,8 +1816,6 @@ psy_unicodeobject_init(void)
                   4, NW_FORCE);
     INIT_SVIRTUAL(psyco_computed_casemap, compute_casemap,
                   direct_compute_casemap, 1 << iCASE_ROOT, 4, NW_FORCE);
-    INIT_SVIRTUAL(psyco_computed_decimal, compute_decimal,
-                  direct_compute_decimal, 1 << iDEC_INT, 4, NW_FORCE);
     INIT_SVIRTUAL(psyco_computed_splitlist, compute_splitlist,
                   direct_compute_splitlist,
                   (1 << iSPLIT_SRC) | (1 << iSPLIT_ROOT), 1, NW_FORCE);

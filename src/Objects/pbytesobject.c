@@ -1,5 +1,6 @@
 #include "pobject.h"
 #include "pabstract.h"
+#include "pstrbuild.h"
 #include "plongobject.h"
 #include "psliceobject.h"
 #include "../psyfunc.h"
@@ -99,6 +100,9 @@ fail:
 static vinfo_t *
 bytes_length(PsycoObject *po, vinfo_t *a)
 {
+    vinfo_t *len = PsycoBytes_BuiltLength(po, a);
+    if (len != VINFO_OK)
+        return len;
     return psyco_get_field(po, a, FIX_size);
 }
 
