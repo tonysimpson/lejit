@@ -57,7 +57,11 @@ handlers would make real (with_block), hasattr() asks about
 instances of a class whose __setattr__, inlined, checks the name and calls
 object.__setattr__, stored with two names (setattr_hook); or
 instances passed to an inlined body whose branches meet again
-(joined_calls).
+(joined_calls); or instances whose __class__ is read (class_read), made
+by an __init__ that calls super().__init__() up to object's
+(super_init), by a frozen dataclass (frozen_dataclass), by a class with a
+__new__ of its own (own_new) and by a class method calling
+super(C, cls).__new__(cls) (new_in_classmethod).
 Counts the object
 allocator's allocations outside compiles (testing.c:le_allocs_begin), and
 blocks made real, after the loops are warm. That is speed, not a result:
@@ -65,7 +69,7 @@ a loop that allocates is listed, and only a crash fails.
 
     python3.X tests/jit/stays_virtual.py [-v]
 """
-import ctypes, importlib.machinery, os, sys
+import ctypes, dataclasses, importlib.machinery, os, sys
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..')
 sys.path.insert(0, ROOT)
 import lejit
@@ -855,6 +859,77 @@ def setattr_hook(n):
     return c
 
 
+class SuperInitBase:
+    def __init__(self):
+        super().__init__()
+
+
+class SuperInit(SuperInitBase):
+    def __init__(self, v):
+        super().__init__()
+        self.v = v
+
+
+def class_read(n):
+    c = 0
+    for i in range(n):
+        p = SuperInit(i)
+        c += p.__class__ is SuperInit
+    return c
+
+
+def super_init(n):
+    c = 0
+    for i in range(n):
+        c += SuperInit(i).v
+    return c
+
+
+@dataclasses.dataclass(frozen=True)
+class FrozenPoint:
+    x: int
+    y: int = 0
+
+
+def frozen_dataclass(n):
+    c = 0
+    for i in range(n):
+        c += FrozenPoint(i).x
+    return c
+
+
+class OwnNew:
+    def __new__(cls, n, d=1):
+        self = super().__new__(cls)
+        self.n = n
+        self.d = d
+        return self
+
+    def __add__(self, other):
+        return OwnNew(self.n * other.d + other.n * self.d, self.d * other.d)
+
+    @classmethod
+    def made(cls, n):
+        self = super(OwnNew, cls).__new__(cls)
+        self.n = n
+        self.d = 1
+        return self
+
+
+def own_new(n):
+    t = OwnNew(0)
+    for i in range(n):
+        t = t + OwnNew(1)
+    return t.n
+
+
+def new_in_classmethod(n):
+    c = 0
+    for i in range(n):
+        c += OwnNew.made(i).n
+    return c
+
+
 LOOPS = [fast_class, point, contains_hash, id_compare, id_compact_tree, for_generator, sum_generator, instance_consumers, max_list_generator, instance_loops,
          zip_generators,
          enumerate_generator, map_generator, yield_from, try_generator,
@@ -867,7 +942,8 @@ LOOPS = [fast_class, point, contains_hash, id_compare, id_compact_tree, for_gene
          node_list, comprehension_list, returned_list, filled_later, int_list,
          float_list, tuple_list, tuple_slot, int_set, empty_constructors, id_set,
          with_block,
-         hasattr_block, del_block, setattr_hook, instance_set, hashed_set]
+         hasattr_block, del_block, setattr_hook, instance_set, hashed_set,
+         class_read, super_init, frozen_dataclass, own_new, new_in_classmethod]
 # loops that make a block real each pass for now: not checked for it
 MAKE_REAL = {branched_init}
 allocating = 0
