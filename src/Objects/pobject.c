@@ -4585,7 +4585,7 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
         return inline_store(po, obj, tp, v, store_cache(tp, name), false);
     }
     /* a managed dict with no values (members first, 3.13+): CPython's */
-    if (tp->tp_dictoffset < 0)
+    if (tp->tp_dictoffset < 0 && !no_members(tp))
         goto dict_set;
     if (v != NULL && keys_inline(po, tp))
         return inline_store(po, obj, tp, v, store_cache(tp, name), false);
