@@ -236,6 +236,7 @@ decref_may_run_python(PsycoObject *po, vinfo_t *v, PyTypeObject *tp)
 {
     if (!psyco_dealloc_may_run_python(tp))
         return;
+    LE_TYPES_MAY_CHANGE(po);
     if (v != psyco_raw_block_word && PsycoCompact_AnyBorrowed(po))
         PsycoCompact_OwnBorrowed(po, NULL);
 }

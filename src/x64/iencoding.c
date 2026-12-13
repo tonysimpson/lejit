@@ -1176,6 +1176,7 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
     bool body;
 
     po->pr.python_call = 1;
+    LE_TYPES_MAY_CHANGE(po);
     BEGIN_CODE
     /* cannot use NEED_CC(): it might clobber one of the registers
        mentioned in argsources */
@@ -1626,6 +1627,7 @@ call_on_frame(PsycoObject *po, vinfo_t *ventry, Source argsources[],
         is_runtime(vframe->source));
 
     po->pr.python_call = 1;
+    LE_TYPES_MAY_CHANGE(po);
     BEGIN_CODE
     ccflags = HAS_CCREG(po);
     if (ccflags)
