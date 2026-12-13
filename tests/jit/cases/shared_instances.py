@@ -672,7 +672,7 @@ def taken_compact(n):
         r = walks_keeps(p, kept)
         p.a = r
         out.append((r, kept[-1] is p, kept[-1].a))
-        gc.collect()
+    gc.collect()
     return out, [k.a for k in kept]
 
 
