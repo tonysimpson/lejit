@@ -62,7 +62,9 @@ instances passed to an inlined body whose branches meet again
 by an __init__ that calls super().__init__() up to object's
 (super_init), by a frozen dataclass (frozen_dataclass), by a class with a
 __new__ of its own (own_new) and by a class method calling
-super(C, cls).__new__(cls) (new_in_classmethod).
+super(C, cls).__new__(cls) (new_in_classmethod); or a slice and a strip
+searched by startswith, endswith, find, rfind, count and `in`
+(str_search).
 Counts the object
 allocator's allocations outside compiles (testing.c:le_allocs_begin), and
 blocks made real, after the loops are warm. That is speed, not a result:
@@ -858,6 +860,22 @@ class Checked:
         object.__setattr__(self, name, value)
 
 
+def str_search(n):
+    # startswith, endswith, find, rfind, count and 'in' on a slice and a
+    # strip, searched without making them real; results as words
+    s = 'key = value; other = thing'
+    c = 0
+    for i in range(n):
+        v = s[i % 4:]
+        w = v.strip('k ')
+        if v.startswith('ey') or w.endswith(('ing', 'x')):
+            c += 1
+        if '=' in v:
+            c += v.find('=') + v.rfind('e', 1, -1) + w.count('e')
+        c += w.find('val', 2) + v.count('th')
+    return c
+
+
 def setattr_hook(n):
     c = 0
     for i in range(n):
@@ -954,7 +972,8 @@ LOOPS = [fast_class, point, contains_hash, id_compare, id_compact_tree, for_gene
          float_list, tuple_list, reversed_list, tuple_slot, int_set, empty_constructors, id_set,
          with_block,
          hasattr_block, del_block, setattr_hook, instance_set, hashed_set,
-         class_read, super_init, frozen_dataclass, own_new, new_in_classmethod]
+         class_read, super_init, frozen_dataclass, own_new, new_in_classmethod,
+         str_search]
 # loops that make a block real each pass for now: not checked for it
 MAKE_REAL = {branched_init}
 allocating = 0

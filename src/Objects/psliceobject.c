@@ -195,6 +195,13 @@ slice_index(PsycoObject *po, vinfo_t *v, Py_ssize_t dflt, vinfo_t **pw,
     return *pw != NULL ? 1 : -1;
 }
 
+DEFINEFN
+int
+PsycoSlice_Index(PsycoObject *po, vinfo_t *v, Py_ssize_t dflt, vinfo_t **pw)
+{
+    return slice_index(po, v, dflt, pw, false);
+}
+
 static bool
 heap_bound(vinfo_t *v)
 {
