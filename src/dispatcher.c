@@ -49,6 +49,7 @@
 #include "Objects/pobject.h"
 #include "Objects/pboolobject.h"
 #include "Objects/pfloatobject.h"
+#include "Objects/plistobject.h"
 #include "Objects/plongobject.h"
 #include "Objects/pfuncobject.h"
 #include "Python/pycompiler.h" /* for pyc_data_xxx() */
@@ -3126,8 +3127,9 @@ made_real_when_dead(vinfo_t *vi)
 /* Past a merge point's cap, a dead local holding a virtual object is made
    real there: it is the object CPython holds in that local anyway, and
    then psyco_forget_dead_vars drops what is known about it, so states
-   that differ only in it share a block. A virtual instance is made
-   compact instead, with what it reaches. Otherwise a big function's loop
+   that differ only in it share a block. A virtual instance or list is
+   made compact instead, with what it reaches: a list made real would
+   make the instances it holds real too. Otherwise a big function's loop
    heads keep one block per combination of what its dead locals held
    (re's parser: a character set's list and its bound append method,
    kept after use). Not before the cap: making real costs an allocation
@@ -3158,6 +3160,10 @@ psyco_make_dead_virtuals_real(PsycoObject *po, mergepoint_t *mp)
             r = PsycoInstance_MakeCompact(po, a);
             array_delete(a, po);
             if (r < 0)
+                return false;
+        }
+        else if (PsycoList_IsVirtual(vi)) {
+            if (!PsycoList_Compact(po, vi))
                 return false;
         }
         else if (!compute_vinfo(vi, po))
