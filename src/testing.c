@@ -2,7 +2,7 @@
    counters and what it made of a code object. Only checked builds
    (LEJIT_DEV_TRACE=1) have them, and the code size counts only codestats
    builds (LEJIT_DEV_CODESTATS=1). lejit.c adds them to the module. */
-#include "arenas.h"
+#include "blockmem.h"
 #include "Python/frames.h"
 #include "eval_hook.h"
 #include "segments.h"
@@ -18,6 +18,7 @@
 #include "psyco.h"
 #include "psyfunc.h"
 #include "testing.h"
+#include "blockmem.h"
 #include "Python/genreal.h"
 #include <sched.h>
 
@@ -449,9 +450,7 @@ le_unreadied_iter(long n, int typed)
 }
 
 /* For tests/jit: counts the object allocator's allocations (PyObject_Malloc,
-   _Calloc, and _Realloc of NULL) made outside compiles, but for a block's
-   real object made in its twin (arenas.c:le_twin_arm), whose place the
-   block already had, from
+   _Calloc, and _Realloc of NULL) made outside compiles, from
    le_allocs_begin to le_allocs_end. They are plain C functions, called
    through ctypes, so a run without LeJIT counts the same way without
    importing lejit. */
@@ -463,7 +462,7 @@ static void *
 allocs_malloc(void *ctx, size_t size)
 {
     void *p = allocs_under.malloc(allocs_under.ctx, size);
-    allocs_made += le_compiler()->depth == 0 && !le_twin_handed(p);
+    allocs_made += le_compiler()->depth == 0;
     return p;
 }
 
@@ -516,12 +515,12 @@ le_allocs_end(void)
     return allocs_made;
 }
 
-/* the objects in LeJIT's twins, which sys.getallocatedblocks doesn't
-   count, for tests/jit's leak check; 0 without LeJIT */
+/* the blocks LeJIT keeps freed, which sys.getallocatedblocks counts, for
+   tests/jit's leak check; 0 without LeJIT */
 LE_EXPORTED long
-le_twins_count(void)
+le_blocks_kept_count(void)
 {
-    return le_twins_live;
+    return le_blocks_kept;
 }
 
 /* the calls to lejit._core's test functions since le_allocs_begin */

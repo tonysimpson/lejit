@@ -1,0 +1,217 @@
+/*
+ * Memory for blocks and for the real objects their ids name.
+ *
+ * Blocks come from the object allocator found when LeJIT starts
+ * (pymalloc, or whatever hook was in by then: tracemalloc, the debug
+ * hooks), called directly, so that a tracemalloc started later doesn't
+ * see them. Each size's freed blocks are kept on a list, which compiled
+ * code pops and pushes inline, and never given back.
+ *
+ * A block has no address of its own that Python sees. Its first id()
+ * reserves memory for its real object from the same allocator, not
+ * initialised and unknown to the collector, and the address its object
+ * will have there is its id (compact.c:le_compact_address). Making it
+ * real has CPython build the object in that memory, through a hook on the
+ * object allocator put in at start-up: armed with the reservation, its
+ * next allocation of the object's size on this thread is given it; every
+ * other allocation and free passes to the allocator under it. Taking a
+ * real object back to a block keeps its memory as the block's reservation
+ * the same way: armed with it, the hook leaves its next free undone.
+ *
+ * tracemalloc.stop() puts back the allocator tracemalloc found when it
+ * started. Where it traced when LeJIT started, that is the one under the
+ * hook, which would take the hook out for good; so the hook is then put
+ * in only while armed, over whatever allocator is in then.
+ */
+#include "blockmem.h"
+#include "codemanager.h"
+
+static le_block_class_t *classes = NULL;
+
+DEFINEFN le_block_class_t *
+le_block_class(size_t size)
+{
+    le_block_class_t *k;
+    size = (size + 15) & ~(size_t)15;
+    for (k = classes; k != NULL; k = k->next)
+        if (k->size == size)
+            return k;
+    k = PyMem_RawCalloc(1, sizeof(*k));
+    if (k == NULL) {
+        PyErr_NoMemory();
+        return NULL;
+    }
+    k->size = size;
+    k->next = classes;
+    classes = k;
+    return k;
+}
+
+/* the object allocator found at start-up */
+static PyMemAllocatorEx found;
+#if ALL_CHECKS
+DEFINEVAR long le_blocks_kept = 0;
+#endif
+
+DEFINEFN le_compact_t *
+le_block_alloc(le_block_class_t *k)
+{
+    le_compact_t *c = k->free;
+    if (c != NULL) {
+        k->free = (le_compact_t *)c->head;
+#if ALL_CHECKS
+        le_blocks_kept--;
+#endif
+        return c;
+    }
+    c = found.malloc(found.ctx, k->size);
+    if (c == NULL)
+        PyErr_NoMemory();
+    return c;
+}
+
+DEFINEFN void *
+le_reserve(size_t size)
+{
+    return found.malloc(found.ctx, size);
+}
+
+DEFINEFN void
+le_reserve_free(void *p)
+{
+    found.free(found.ctx, p);
+}
+
+/*** The hook ***/
+
+/* what the hook passes allocations to */
+static PyMemAllocatorEx under;
+/* tracemalloc traced at start-up: the hook is in only while armed, by
+   'arms' armings */
+static bool traced_at_start = false;
+static int arms = 0;
+
+/* what is armed on this thread: 'size' SIZE_MAX, which the allocator is
+   never asked for, where nothing is; 'given' whether it was */
+static _Thread_local le_armed_t armed __attribute__((tls_model(
+    "initial-exec"))) = {NULL, SIZE_MAX, false};
+static _Thread_local void *keep __attribute__((tls_model("initial-exec")));
+static _Thread_local bool kept __attribute__((tls_model("initial-exec")));
+
+static void *
+hook_malloc(void *ctx, size_t size)
+{
+    if (__builtin_expect(size == armed.size, 0)) {
+        armed.size = SIZE_MAX;
+        armed.given = true;
+        return armed.at;
+    }
+    return under.malloc(under.ctx, size);
+}
+
+static void *
+hook_calloc(void *ctx, size_t nelem, size_t elsize)
+{
+    if (__builtin_expect(elsize != 0 && nelem <= SIZE_MAX / elsize &&
+                             nelem * elsize == armed.size,
+                         0))
+        return memset(hook_malloc(ctx, armed.size), 0, nelem * elsize);
+    return under.calloc(under.ctx, nelem, elsize);
+}
+
+static void *
+hook_realloc(void *ctx, void *ptr, size_t size)
+{
+    return under.realloc(under.ctx, ptr, size);
+}
+
+static void
+hook_free(void *ctx, void *ptr)
+{
+    if (__builtin_expect(ptr == keep && ptr != NULL, 0)) {
+        keep = NULL;
+        kept = true;
+        return;
+    }
+    under.free(under.ctx, ptr);
+}
+
+static void
+hook_in(void)
+{
+    PyMemAllocatorEx hook = {NULL, hook_malloc, hook_calloc, hook_realloc,
+                             hook_free};
+    PyMem_GetAllocator(PYMEM_DOMAIN_OBJ, &under);
+    PyMem_SetAllocator(PYMEM_DOMAIN_OBJ, &hook);
+}
+
+/* an arming begins: the hook in, where it is in only while armed */
+static inline void
+arm_begin(void)
+{
+    if (traced_at_start && arms++ == 0)
+        hook_in();
+}
+
+/* an arming ends: the hook out, where it is in only while armed; where
+   something was put over it meanwhile, it stays in for good, as where
+   tracemalloc didn't trace at start-up */
+static inline void
+arm_end(void)
+{
+    PyMemAllocatorEx now;
+    if (!traced_at_start || --arms > 0)
+        return;
+    PyMem_GetAllocator(PYMEM_DOMAIN_OBJ, &now);
+    if (now.malloc == hook_malloc)
+        PyMem_SetAllocator(PYMEM_DOMAIN_OBJ, &under);
+    else
+        traced_at_start = false;
+}
+
+DEFINEFN le_armed_t
+le_build_arm(void *p, size_t size)
+{
+    le_armed_t was = armed;
+    arm_begin();
+    armed.at = p;
+    armed.size = size;
+    armed.given = false;
+    return was;
+}
+
+DEFINEFN bool
+le_build_disarm(le_armed_t was)
+{
+    bool given = armed.given;
+    armed = was;
+    arm_end();
+    return given;
+}
+
+DEFINEFN void
+le_keep_arm(void *p)
+{
+    arm_begin();
+    keep = p;
+    kept = false;
+}
+
+DEFINEFN bool
+le_keep_disarm(void)
+{
+    keep = NULL;
+    arm_end();
+    return kept;
+}
+
+DEFINEFN void
+le_blockmem_init(void)
+{
+    PyMem_GetAllocator(PYMEM_DOMAIN_OBJ, &found);
+    traced_at_start = le_tracemalloc_tracing() != 0;
+    if (traced_at_start)
+        return;
+    hook_in();
+    le_untraced_object_allocator_changed();
+}

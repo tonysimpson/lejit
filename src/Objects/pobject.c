@@ -36,7 +36,7 @@
 #include "../segments.h"
 #include "../initialize.h"
 #include "../compact.h"
-#include "../arenas.h"
+#include "../blockmem.h"
 #include "../Python/frames.h"
 #include "../generators.h"
 #include "../psyfunc.h"
@@ -1000,7 +1000,8 @@ helper:
      a virtual object too.
    Made real (compute_instance) as CPython made it: the allocation, then
    each value stored into the instance's own storage; one with a home is
-   made compact in it, then real from it, its face in the home's twin.
+   made compact in it, then real from it, its face in the home's
+   reservation where an id was taken.
    Every call that may run Python makes them compact
    (PsycoInstance_MakeCompact) or real (PsycoInstance_MakeReal) first, but
    a free: a __del__ it runs may read the frame, whose record gives them
@@ -3560,8 +3561,7 @@ layout_slot(PyTypeObject *tp, PyObject *name)
 
 /* The slots every instance block of a class has: one for each name the
    class may learn, so that a block made before its class learned a name
-   takes it in place, in an unset slot (le_layout_store). The arenas give
-   every instance block this much room. */
+   takes it in place, in an unset slot (le_layout_store). */
 #define INST_ROOM INST_SLOTS_MAX
 
 /* Classes that needed a name past their layout's last slot: their
@@ -4205,8 +4205,8 @@ DEFINEVAR bool psyco_record_homes = false;
 /* made real from a call's record, as a frame read finds it while a free
    runs Python (Python/frames.c:level_values): as compute_instance makes
    it, the attributes stored in the order they were set. One with a home
-   is made in it (its face in the home's twin, so its id is the one given
-   out) only while psyco_record_homes says the frame is being handed to
+   is made in it (its face in the home's reservation, so its id is the one
+   given out) only while psyco_record_homes says the frame is being handed to
    ceval, which goes on with that object; a home made real before is
    given as it is. Otherwise the frame goes on compiled and fills its home
    itself, so the reader is given a copy. A shared one (iINST_WORD) is its
@@ -4360,6 +4360,7 @@ own_reference(PsycoObject *po, vinfo_t *v)
 
 #define COMPACT_word FMUT(DEF_ARRAY(long, 0))
 #define COMPACT_HEAD offsetof(le_compact_t, head)
+#define COMPACT_ID offsetof(le_compact_t, id)
 /* the head's low half: the layout, or the real object tagged */
 #define COMPACT_dword FMUT(DEF_ARRAY(unsigned int, 0))
 /* the head's high half, which holds its flags */
@@ -5189,17 +5190,30 @@ compute_compact(PsycoObject *po, vinfo_t *v)
     return compact_real(po, v);
 }
 
+static condition_code_t
+compact_head_tagged(PsycoObject *po, vinfo_t *obj);
+
+/* the block's id word where it is set and C code hasn't made the block
+   real; else le_compact_address, which reserves */
 DEFINEFN
 vinfo_t *
 PsycoInstance_CompactAddress(PsycoObject *po, vinfo_t *v)
 {
     vinfo_t *a;
-    condition_code_t cc;
-    if (!le_twins_on) {
-        if (!compute_vinfo(v, po))
+    condition_code_t cc = compact_head_tagged(po, v);
+    if (cc == CC_ERROR)
+        return NULL;
+    if (!runtime_condition_f(po, cc)) {
+        a = psyco_get_field_offset(po, v->array->items[iCOMPACT_BLOCK],
+                                   COMPACT_word, COMPACT_ID);
+        cc = a == NULL ? CC_ERROR : integer_non_null(po, a);
+        if (cc == CC_ERROR) {
+            vinfo_xdecref(a, po);
             return NULL;
-        vinfo_incref(v);
-        return v;
+        }
+        if (runtime_condition_t(po, cc))
+            return a;
+        vinfo_decref(a, po);
     }
     a = psyco_generic_call(po, le_compact_address,
                            CfReturnTypePtr | CfNoPython, "v",
@@ -6539,8 +6553,7 @@ PsycoBlock_GetSlot(PsycoObject *po, vinfo_t *holder, le_layout_t *l, int s)
         }
         kind = LE_SLOT_OBJECT;
     }
-    if (kind == LE_SLOT_OBJECT && le_twins_on &&
-        (l->tp->tp_flags & Py_TPFLAGS_HEAPTYPE))
+    if (kind == LE_SLOT_OBJECT && (l->tp->tp_flags & Py_TPFLAGS_HEAPTYPE))
         return slot_taken_back(po, holder, block, s, w);
     return PsycoCompact_KindValue(po, holder, kind, w);
 }
@@ -7534,13 +7547,14 @@ taken_type_kept(PyTypeObject *tp)
     return true;
 }
 
-/* Real instance o made compact: the block at its twin's place (the same
-   id), of its class's formats, its attributes copied in, and o freed, its
-   memory given back; NULL, o unchanged, where compiled code can't take
-   it: held by more than one reference (its holder's), weakly referenced,
-   of a class that isn't a plain one or is full, an attribute with no slot
-   (where LeJIT keeps the class's names, one it hasn't seen), a dict held by
-   more than o, or not in LeJIT's arenas. No Python runs. */
+/* Real instance o made compact: a block of its class's formats, its
+   attributes copied in, and o freed, its memory kept as the block's
+   reservation (blockmem.h:le_keep_arm), so that its id stays; NULL, o
+   unchanged, where compiled code can't take it: held by more than one
+   reference (its holder's), weakly referenced, of a class that isn't a
+   plain one or is full, an attribute with no slot (where LeJIT keeps the
+   class's names, one it hasn't seen), a dict held by more than o, or no
+   memory. No Python runs. */
 static le_compact_t *
 instance_take(PyObject *o)
 {
@@ -7574,13 +7588,20 @@ instance_take(PyObject *o)
         PyErr_Clear();
         return NULL;
     }
-    if (!taken_type_kept(tp) || (c = LeBlock_Take(layout, o)) == NULL)
+    if (layout->rsize == 0 || !taken_type_kept(tp) ||
+        (c = LeBlock_New(layout)) == NULL) {
+        PyErr_Clear();
         return NULL;
+    }
     for (i = 0; i < n; i++)
         c->slots[slots[i]] = real_word(kinds[slots[i]], values[i]);
     /* its dealloc lets go of what the block now holds a reference of its
-       own to, and gives its memory back, the place staying the block's */
+       own to; its memory stays, the block's id, where its free comes now
+       (not where CPython puts the dealloc off to a shallower one) */
+    le_keep_arm((char *)o - layout->presize);
     Py_DECREF(o);
+    if (le_keep_disarm())
+        c->id = (uintptr_t)o;
     return c;
 }
 

@@ -572,9 +572,10 @@ PsycoInstance_IsCompact(vinfo_t *v);
    class is then promoted as any object's), -1 to promote or on an error */
 EXTERNFN int
 PsycoInstance_CompactType(PsycoObject *po, vinfo_t *v, PyTypeObject **tp);
-/* the address compact instance v has, or will have once real, its id (in
-   its twin, arenas.h), a new reference; where it has no twin, v made real
-   and given back, a new reference; NULL on an error */
+/* the address compact instance v has, or will have once real, its id (its
+   reservation, compact.c:le_compact_address), a new reference; where it
+   can have none, v made real and given back, a new reference; NULL on an
+   error */
 EXTERNFN vinfo_t *
 PsycoInstance_CompactAddress(PsycoObject *po, vinfo_t *v);
 EXTERNFN bool

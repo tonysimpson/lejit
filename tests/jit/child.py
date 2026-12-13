@@ -19,11 +19,12 @@ calls = eval(sys.argv[5], dict(vars(mod), nan=float('nan'), inf=float('inf')))
 # those alive before them, and whether the case called lejit._core's test
 # functions meanwhile. Both start after the warm-up, so what compiling
 # makes and keeps isn't counted.
-# sys.getallocatedblocks doesn't count objects in LeJIT's arenas, so the
-# leak check adds them (testing.c:le_twins_count; none in a release run)
+# sys.getallocatedblocks counts the blocks LeJIT keeps freed for reuse, so
+# the leak check takes them off (testing.c:le_blocks_kept_count; none in a
+# release run)
 import gc
 allocs_begin = allocs_end = allocs_asked = None
-twins = int
+kept = int
 counting = sys.argv[10] == '1'
 if counting:
     import ctypes, importlib.machinery, os
@@ -33,11 +34,11 @@ if counting:
         core = ctypes.PyDLL(core)
         allocs_begin, allocs_end = core.le_allocs_begin, core.le_allocs_end
         allocs_asked = core.le_allocs_asked
-        twins = core.le_twins_count
-        allocs_end.restype = allocs_asked.restype = twins.restype = ctypes.c_long
+        kept = core.le_blocks_kept_count
+        allocs_end.restype = allocs_asked.restype = kept.restype = ctypes.c_long
     except (OSError, AttributeError):
         allocs_begin = allocs_end = allocs_asked = None
-        twins = int
+        kept = int
 # '0' plain, '1' a checked build of LeJIT, 'release' a release build, which
 # can't say whether it compiled the function
 use_lejit = sys.argv[6] != '0'
@@ -137,7 +138,7 @@ while True:
         gc.collect()
         exec(COUNT_ALIVE, {'gc': gc}, counted)
         alive_before = counted['alive']
-    before = sys.getallocatedblocks() + twins()
+    before = sys.getallocatedblocks() - kept()
     gc.disable()
     if allocs_begin:
         allocs_begin()
@@ -148,13 +149,13 @@ while True:
             except Exception:
                 pass
         if _ % 10 == 9:
-            blocks[_ // 10] = sys.getallocatedblocks() + twins()
+            blocks[_ // 10] = sys.getallocatedblocks() - kept()
     allocs = allocs_end() if allocs_end else -1
     asked = allocs_asked() if allocs_asked else 0
     gc.enable()
     clear_type_cache()
     gc.collect()
-    leak = (sys.getallocatedblocks() + twins()) - before
+    leak = (sys.getallocatedblocks() - kept()) - before
     if release:
         if leak <= 0 or repeats == min(max_repeats, 1):
             break
