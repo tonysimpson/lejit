@@ -364,7 +364,7 @@ psyco_forking(PsycoObject *po, vinfo_array_t *array)
        mutable Python objects.  We hope it does not hurt in other cases,
        but could be defeated by the "is" operator. */
     return psyco_limit_nested_weight(po, array, NWI_FUNCALL,
-                                     NESTED_WEIGHT_END);
+                                     LE_TIER(po)->nested_weight);
 }
 
 /*****************************************************************/

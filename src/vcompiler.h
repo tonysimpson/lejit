@@ -356,10 +356,10 @@ set_ct_value(CompileTimeSource s, long v)
  *  signed char nested_weight[2];
  *     a value > 0 prevents infinite nesting of virtual 'vinfo_t's inside
  *     of other virtual 'vinfo_t's: the sum of all 'nested_weight' fields
- *     of a chain of nested 'vinfo_t's should always be less than
- *     NESTED_WEIGHT_END. There are two values because limiting some kind
- *     of virtual 'vinfo_t's is more important across function calls than
- *     inside the same function.
+ *     of a chain of nested 'vinfo_t's should always be less than the
+ *     tier's nested_weight, at most NESTED_WEIGHT_END. There are two
+ *     values because limiting some kind of virtual 'vinfo_t's is more
+ *     important across function calls than inside the same function.
  **/
 #define NESTED_WEIGHT_END 15
 #define NWI_NORMAL 0  /* use nested_weight[0] */
@@ -387,6 +387,37 @@ set_ct_value(CompileTimeSource s, long v)
    same object */
 #define NW_TUPLES_FUNCALL NW_FORCE
 #define NW_FORCE NESTED_WEIGHT_END /* always force */
+
+/* The compiler's allowances: how much it inlines, how many versions it
+   keeps and how deep virtual values nest. A compile reads them through
+   its state's tier (pr.tier, kept in snapshots, so a replay reads the
+   same); a site that compiles at run time reads the tier it was compiled
+   in. There is one tier, tier 0 (vcompiler.c:le_tiers). */
+typedef struct {
+    /* inlining (psyfunc.c:inline_room, mergepoints.c:psyco_inlinable):
+       frames inlined each in the one before, at most LE_INLINE_DEPTH; the
+       weight of one body (its instructions that make code) and of the
+       bodies inlined in one machine frame together; the copies a body
+       with joins but no loop makes; the places a generator compiled into
+       its consumer's loop pauses at */
+    int inline_depth, inline_weight, inline_chain_weight, inline_copies,
+        inline_places;
+    /* a merge point's blocks (vcompiler.c:mp_full): at most mp_block_cap,
+       and past mp_blocks_kept only while they have written under
+       mp_code_per_instr bytes for each instruction of their code; a
+       loop's passes compiled straight (vcompiler.c:loop_unrolls) */
+    int mp_block_cap, mp_blocks_kept, mp_code_per_instr, loop_unroll_passes;
+    /* the values a promotion site compiles before it goes megamorphic, at
+       most MEGAMORPHIC_MAX; the versions a call's return site compiles
+       before it merges, at most LE_RETURN_VERSIONS */
+    int megamorphic, return_versions;
+    /* the weight virtual values nested in each other may add up to, at
+       most NESTED_WEIGHT_END (psyco_limit_nested_weight) */
+    signed char nested_weight;
+} le_tier_t;
+#define LE_TIERS 1
+EXTERNVAR const le_tier_t le_tiers[LE_TIERS];
+#define LE_TIER(po) (&le_tiers[(po)->pr.tier])
 
 /* construction */
 PSY_INLINE VirtualTimeSource
@@ -1073,10 +1104,10 @@ vinfo_move(PsycoObject *po, vinfo_t *vtarget, vinfo_t *vsource);
 EXTERNFN code_t *
 psyco_compile(PsycoObject *po, mergepoint_t *mp, bool continue_compilation);
 
-/* whether 'mp' has compiled as many blocks as its cap, or as much code as
-   its budget (vcompiler.c) */
+/* whether 'mp' has compiled as many blocks as tier 't' allows, or as much
+   code (vcompiler.c) */
 EXTERNFN bool
-mp_capped(mergepoint_t *mp);
+mp_capped(const le_tier_t *t, mergepoint_t *mp);
 /* counts the code written since 'po->block_mark' to the merge point of the
    block it belongs to, and clears the mark: the main loop marks each
    instruction's start, and the code goes on elsewhere at a merge point,

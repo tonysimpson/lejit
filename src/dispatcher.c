@@ -2201,6 +2201,7 @@ psyco_return_site_init(PsycoObject *po, le_return_site_t *site,
         r->cont_cnt = site->respawn_cnt;
     }
     site->versions = inline_context >= 0 ? 1 : 0;
+    site->tier = po->pr.tier;
     site->entries = 0;
     site->inline_context = inline_context;
     site->room = site->room_end = NULL;
@@ -2402,7 +2403,7 @@ site_enter(le_return_site_t *site, long k, long *saved)
        throw-in is only ever a yield's (generators.h) */
     if (k == LE_RETURN_ERROR || k == LE_GEN_THROW_IN ||
         k == LE_GEN_AWAIT_PAUSE || i >= 0 ||
-        site->versions < LE_RETURN_VERSIONS ||
+        site->versions < le_tiers[site->tier].return_versions ||
         le_return_shape_shares(t->shapes[k]))
         return site_version(site, i, k);
     /* the general context: the version compiled for an object, which is
@@ -2617,7 +2618,8 @@ compact_joins_real(vinfo_t *a, Source bsource, int bcount,
        every pass to join this one */
     if ((bsource & (RunTime_NoRef | RunTime_NonNeg | RunTime_MaybeNull)) !=
             0 ||
-        !mp_capped(compatible_mp) || compatible_has_compact_form(a))
+        !mp_capped(LE_TIER(compatible_po), compatible_mp) ||
+        compatible_has_compact_form(a))
         return false;
     compatible_diff(result, a);
     if (bcount == 0)
@@ -4355,6 +4357,7 @@ struct rt_promotion_s { /* produced at compile time, read by the dispatcher */
     unsigned char compiling;
     unsigned long touch_freed_at;
     unsigned char pflags; /* PFlag..., which do_promotion switches on */
+    unsigned char tier;   /* compiled under (vcompiler.h:le_tier_t) */
 #if LE_CODESTATS
     int cs_site; /* pycompiler.c, psyco_cs_promo_site */
 #endif
@@ -5010,7 +5013,7 @@ do_promotion(rt_promotion_t *fs, long key)
         bool past_max =
             (pflags & (PFlagMegamorphic | PFlagFused)) &&
             lookup_count_previous_values(fs, &megabuf) + fs->compiling >=
-                MEGAMORPHIC_MAX;
+                le_tiers[fs->tier].megamorphic;
         bool not_static_type =
             (pflags & PFlagStaticType) &&
             (!LE_TYPE_CHECK((PyObject *)key) ||
@@ -5148,6 +5151,7 @@ psyco_finish_promotion(PsycoObject *po, vinfo_t *fix, int pflags)
     fs->local_chained_list = NULL;
     fs->forgotten = 0;
     fs->pflags = pflags;
+    fs->tier = po->pr.tier;
     psyco_stub_set_release(fs, &promotion_release);
     code = po->code;
     psyco_park(&fs->state, po, fix);

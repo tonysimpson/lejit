@@ -447,8 +447,8 @@ EXTERNVAR c_promotion_t psyco_nonfixed_promotion;
 EXTERNVAR c_promotion_t psyco_nonfixed_pyobj_promotion;
 
 /* The same, but detecting megamorphic sites, where many different run-time
-   values keep showing up.  Promotion stop after MEGAMORPHIC_MAX different
-   values. */
+   values keep showing up.  Promotion stops after the tier's megamorphic
+   different values (vcompiler.h:le_tier_t), at most MEGAMORPHIC_MAX. */
 EXTERNVAR c_promotion_t psyco_nonfixed_promotion_mega;
 EXTERNVAR c_promotion_t psyco_nonfixed_pyobj_promotion_mega;
 

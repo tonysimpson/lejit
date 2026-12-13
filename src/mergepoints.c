@@ -72,6 +72,7 @@ typedef struct report_s {
        instruction. Allocated after the merge points. */
     unsigned char *breaker_checks;
     int inline_places; /* psyco_inline_places */
+    int inline_copies; /* psyco_inlinable */
     /*
     NULL terminated.
     on allocation we extend this array to count(mergepoints) + 1.
@@ -167,25 +168,20 @@ psyco_report_free(co_report_t *whole)
    (a namedtuple of thousands of fields) and stays in ceval */
 #define MAX_FRAME_VALUES 1000
 
-/* inlining: at most this many instructions that are not "light"
-   (produce little or no code), a handler's counted too. A global read may
-   be inlined. */
-#define INLINE_MAXIMUM_WEIGHT 16
-/* An inlined body with no loop has no merge points
-   (psyco_inline_merge_points): each path through it is compiled on its
-   own, past its joins and on into its caller up to the caller's next
-   merge point. Such a body whose paths outnumber its exits (returns and
-   raises) by more than this isn't inlined: each path beyond the first to
-   reach an exit is one more copy of the code after a join, and of the
-   caller's code after the call. A body with a loop or a handler has its
-   merge points, copied for each call site (psyco_site_merge_points). */
-#define INLINE_MAXIMUM_COPIES 4
-/* the most places a generator compiled into its consumer's loop can pause
-   at. The consumer's loop is compiled once for each, so the compile grows
-   faster than the places, while a heavier body still compiles cheaper
-   than stepping it. Above this, the compile costs more than the steps it
-   saves on the few items a generator usually yields. */
-#define INLINE_MAXIMUM_PLACES 4
+/* Inlining (psyco_inlinable): a body weighs its instructions that are
+   not "light" (produce little or no code), a handler's counted too. A
+   global read may be inlined. A body with no loop has no merge points
+   (psyco_inline_merge_points): each path through it is compiled on its own,
+   past its joins and on into its caller up to the caller's next merge point,
+   so it makes copies: each path beyond the first to reach an exit (a return or
+   raise) is one more copy of the code after a join, and of the caller's code
+   after the call. A body with a loop or a handler has its merge points, copied
+   for each call site (psyco_site_merge_points). A generator compiled into its
+   consumer's loop has that loop compiled once per place it can pause at,
+   so the compile grows faster than the places, while a heavier body
+   still compiles cheaper than stepping it; past a few places the compile
+   costs more than the steps it saves on the few items a generator
+   usually yields. The tier says how much of each (vcompiler.h:le_tier_t). */
 #define IS_LIGHT_INSTR(op) (le_op_flags(op) & LE_OPF_LIGHT)
 
 /* ceval tests eval_breaker before every instruction it reaches through
@@ -750,7 +746,7 @@ _find_merge_points(PyCodeObject *co, const le_instr_t *decoded, int ndecoded,
     unsigned char *is_start, *breaker_check, *is_target, *is_loop_head;
     /* per code unit: the paths from the start that reach it, counted up
        to PATHS_MAX, exact where no jump goes back; and the copies, the
-       paths into exits less one each (INLINE_MAXIMUM_COPIES) */
+       paths into exits less one each (psyco_inlinable) */
     int *paths = PyMem_Calloc(entry_count_len, sizeof(int));
     int copies = 0;
     int bad_jump = 0;
@@ -916,13 +912,13 @@ _find_merge_points(PyCodeObject *co, const le_instr_t *decoded, int ndecoded,
     memcpy(report->breaker_checks, breaker_check, entry_count_len);
     if (loop_blocks || any_loop_head)
         flags |= MP_FLAGS_LOOPS;
-    if (weight <= INLINE_MAXIMUM_WEIGHT &&
-        ((flags &
-          (MP_FLAGS_LOOPS | MP_FLAGS_HAS_EXCEPT | MP_FLAGS_HAS_FINALLY)) ||
-         copies <= INLINE_MAXIMUM_COPIES))
-        flags |= MP_FLAGS_INLINABLE;
+    flags |= MP_FLAGS_INLINABLE;
     report->flags = flags;
     report->inline_weight = weight;
+    report->inline_copies =
+        flags & (MP_FLAGS_LOOPS | MP_FLAGS_HAS_EXCEPT | MP_FLAGS_HAS_FINALLY)
+            ? 0
+            : copies;
     /* each try or with block, and the handler's block that replaces it */
     report->blocks = loop_blocks + 2 * handler_blocks;
     report->fuse_stopped = 0;
@@ -1408,9 +1404,9 @@ handlers_away_from_yields(PyCodeObject *co, le_code_t c, unsigned char *state,
    body (psyfunc.c:psyco_gen_inline_next), each step running the code from
    where it paused to a yield. It is a plain generator whose handlers are
    away from its yields (handlers_away_from_yields), no break or continue,
-   and no yield from but of a call (yield_from_of_call); with at most
-   INLINE_MAXIMUM_PLACES places it can pause at, its yields. Its loops are
-   merge points of its call site (psyco_site_merge_points). */
+   and no yield from but of a call (yield_from_of_call), with a place it
+   can pause at, a yield; the tier bounds how many (psyco_gen_inlinable).
+   Its loops are merge points of its call site (psyco_site_merge_points). */
 static int
 inlinable_generator(PyCodeObject *co, le_code_t c, report_t *report)
 {
@@ -1457,8 +1453,7 @@ inlinable_generator(PyCodeObject *co, le_code_t c, report_t *report)
     }
     try_handlers(co, c, handler);
     /* the consumer's loop is compiled once per place */
-    ok = yields > 0 && yields <= INLINE_MAXIMUM_PLACES &&
-         handlers_away_from_yields(co, c, state, work, handler);
+    ok = yields > 0 && handlers_away_from_yields(co, c, state, work, handler);
     PyMem_Free(work);
     if (ok)
         report->inline_places = yields;
@@ -1972,9 +1967,10 @@ psyco_inline_blocks(co_report_t *mergepoints)
 }
 
 DEFINEFN int
-psyco_inline_places(co_report_t *mergepoints)
+psyco_inline_places(const le_tier_t *t, co_report_t *mergepoints)
 {
-    return mergepoints->report->inline_places;
+    int places = mergepoints->report->inline_places;
+    return places <= t->inline_places ? places : 0;
 }
 
 DEFINEFN mergepoint_t *
@@ -1997,6 +1993,23 @@ DEFINEFN void
 psyco_mp_not_inlinable(co_report_t *mergepoints)
 {
     mergepoints->report->flags &= ~MP_FLAGS_INLINABLE;
+}
+
+DEFINEFN bool
+psyco_inlinable(const le_tier_t *t, co_report_t *mergepoints)
+{
+    report_t *r = mergepoints->report;
+    return (r->flags & MP_FLAGS_INLINABLE) &&
+           r->inline_weight <= t->inline_weight &&
+           r->inline_copies <= t->inline_copies;
+}
+
+DEFINEFN bool
+psyco_gen_inlinable(const le_tier_t *t, co_report_t *mergepoints)
+{
+    report_t *r = mergepoints->report;
+    return (r->flags & MP_FLAGS_GEN_INLINABLE) &&
+           r->inline_places <= t->inline_places;
 }
 
 DEFINEFN int
