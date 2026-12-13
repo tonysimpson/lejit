@@ -384,12 +384,10 @@ generic_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
         BEGIN_CODE
         code = psyco_xmm_store(po, code);
         END_CODE
-        if (!(flags & CfNoPython)) {
-            po->pr.class_unchecked = 1; /* it may assign __class__ */
+        if (!(flags & CfNoPython))
             po->pr.python_call = 1;
-        }
-        /* any call may: some that run no Python code free objects,
-           whose finalisers can, or start a collection */
+        /* any call may change a class: some that run no Python code
+           free objects, whose finalisers can, or start a collection */
         LE_TYPES_MAY_CHANGE(po);
         /* a call that runs no Python is noted only where it walks or a
            collection can run in it, and with no store: its return address

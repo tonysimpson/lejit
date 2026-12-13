@@ -1175,7 +1175,6 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
     int context = 0;
     bool body;
 
-    po->pr.class_unchecked = 1; /* the callee may assign __class__ */
     po->pr.python_call = 1;
     LE_TYPES_MAY_CHANGE(po);
     BEGIN_CODE
@@ -1627,7 +1626,6 @@ call_on_frame(PsycoObject *po, vinfo_t *ventry, Source argsources[],
         (ventry == NULL || is_runtime(sentry) || is_compiletime(sentry)) &&
         is_runtime(vframe->source));
 
-    po->pr.class_unchecked = 1; /* the callee may assign __class__ */
     po->pr.python_call = 1;
     LE_TYPES_MAY_CHANGE(po);
     BEGIN_CODE

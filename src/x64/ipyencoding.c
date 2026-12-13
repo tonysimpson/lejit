@@ -265,6 +265,64 @@ psyco_compact_new(PsycoObject *po, le_layout_t *layout)
     return v;
 }
 
+/*   RG = [class's free]; test RG, RG; je SLOW
+     [class's free] = [RG]; [class's count] -= 1; jmp DONE
+   SLOW: (live XMM saved) call le_reserve(class); RG = rax
+   DONE: test RG, RG
+   le_reserve's pop where the class has one free; the caller writes the
+   first word. Checked builds always call. */
+DEFINEFN vinfo_t *
+psyco_reserve_take(PsycoObject *po, le_block_class_t *cls)
+{
+    char xmm_call = po->xmm_call;
+    int xmm_live, xmm_area = 0;
+    vinfo_t *v;
+    reg_t rg, kept = REG_TRANSIENT_2;
+    code_t *empty = NULL, *done = NULL;
+    if (!is_respawning(po) && po->codelimit - po->code < 128)
+        PsycoObject_EmergencyCodeRoom(po);
+    BEGIN_CODE
+    NEED_CC();
+    NEED_REGISTER(REG_X64_RAX);
+    NEED_REGISTER(REG_X64_RCX);
+    NEED_REGISTER(REG_X64_RDX);
+    NEED_REGISTER(REG_X64_RSI);
+    NEED_REGISTER(REG_X64_RDI);
+    NEED_REGISTER(REG_X64_R8);
+    NEED_REGISTER(REG_X64_R9);
+    NEED_FREE_REG(rg); /* callee-saved: the call keeps it */
+    xmm_live = xmm_live_count(po);
+    if (!ALL_CHECKS) {
+        MOV_R_I(kept, (long)&cls->free);
+        MOV_R_A(rg, kept);
+        TEST_R_R(rg, rg);
+        code = short_jump(code, CC_E, &empty);
+        MOV_R_A(REG_X64_RCX, rg);
+        MOV_A_R(kept, REG_X64_RCX);
+        SUB_O8_I8(kept, offsetof(le_block_class_t, count), 1);
+        code = near_jump(code, CC_ALWAYS_TRUE, &done);
+        short_jump_land(code, empty);
+    }
+    if (xmm_live > 0) {
+        code = xmm_save_live(po, code, &xmm_area);
+        po->xmm_call = XMM_CALL_KEPT;
+    }
+    BEGIN_CALL(1);
+    CALL_SET_ARG_IMMED((long)cls, 0);
+    END_CALL_I(le_reserve);
+    if (xmm_area > 0)
+        code = xmm_restore_live(po, code, xmm_area);
+    po->xmm_call = xmm_call;
+    MOV_R_R(rg, REG_X64_RAX);
+    if (done != NULL)
+        psyco_near_land(code, done);
+    TEST_R_R(rg, rg);
+    END_CODE
+    v = vinfo_new(RunTime_New(rg, false, false));
+    REG_NUMBER(po, rg) = v;
+    return v;
+}
+
 /*   [type unknown] cmp [RG + ob_type], type; jne GENERIC
      [ints]         cmp qword [RG + lv_tag], 16; jae GENERIC   (not compact)
      [ref tracer]   cmp qword [tracer], 0; jne GENERIC

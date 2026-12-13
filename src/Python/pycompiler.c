@@ -10457,6 +10457,15 @@ compile_blocks_and_exceptions(PsycoObject *po, int opcode, int oparg,
                     break;
                 case 1:
                     w = NTOP(1); /* exc */
+                    /* a standin's raise StopIteration is the C's end of
+                       an iterator: nothing is made unless it is seen */
+                    if (le_standin_code(co) && is_compiletime(w->source) &&
+                        CompileTime_Get(w->source)->value ==
+                            (long)PyExc_StopIteration) {
+                        PycException_SetVInfo(po, PyExc_StopIteration,
+                                              psyco_vi_None());
+                        break;
+                    }
                     psyco_generic_call(po, cimpl_do_raise, CfPyErrAlways, "vv",
                                        w, v);
                     break;

@@ -43,7 +43,8 @@ stored into, sliced and unpacked (comprehension_list), returned compact
 (returned_list), or made empty by an __init__ and filled by a method
 (filled_later); or a list of ints (int_list) or floats (float_list),
 kept raw, appended to, stored into and walked; or a list of tuples of an
-int and an instance, unpacked (tuple_list), and such a tuple stored in an
+int and an instance, unpacked (tuple_list), or walked backwards by reversed()
+(reversed_list), and such a tuple stored in an
 instance's slot and read back (tuple_slot); or a set of ints added to,
 tested and iterated (int_set), or made with set(), as list(), dict()
 and tuple() make theirs, each as its empty display does
@@ -609,6 +610,16 @@ def tuple_list(n):
     return s
 
 
+def reversed_list(n):
+    s = 0
+    for i in range(n):
+        undo = [(i & 7, Node(i, 1)), (2, Node(1, i & 3))]
+        undo.append((3, Node(0, 0)))
+        for a, node in reversed(undo):
+            s += a - node.y
+    return s
+
+
 def tuple_slot(n):
     keep = Node(None, None)
     s = 0
@@ -865,7 +876,7 @@ LOOPS = [fast_class, point, contains_hash, id_compare, id_compact_tree, for_gene
          update_generator, generator_walk, compact_tree, compact_floats, returned_tree,
          rebuilt_walk, unlinked_walk, dead_at_head, branched_init, joined_calls,
          node_list, comprehension_list, returned_list, filled_later, int_list,
-         float_list, tuple_list, tuple_slot, int_set, empty_constructors, id_set,
+         float_list, tuple_list, reversed_list, tuple_slot, int_set, empty_constructors, id_set,
          with_block,
          hasattr_block, del_block, setattr_hook, instance_set, hashed_set]
 # loops that make a block real each pass for now: not checked for it

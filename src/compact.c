@@ -1834,6 +1834,11 @@ layout_reserves(le_layout_t *l)
         (l->storage != &tuple_storage || l->nslots > 0) &&
         l->storage != &weakref_storage)
         l->rsize = real_size(l, &l->presize);
+    /* where there is no memory for its class, an id makes it real */
+    if (l->rsize != 0 && (l->rcls = le_block_class(l->rsize)) == NULL) {
+        PyErr_Clear();
+        l->rsize = 0;
+    }
 }
 
 /*** Weak cells (compact.h:LE_CELL_TARGET) ***/
@@ -1871,6 +1876,12 @@ cell_layout_get(void)
         return NULL;
     cell_layout = l;
     return l;
+}
+
+DEFINEFN le_layout_t *
+le_cell_layout(void)
+{
+    return cell_layout_get();
 }
 
 DEFINEFN bool
@@ -1929,7 +1940,7 @@ le_compact_cell(le_compact_t *c)
     if (c->id != 0)
         return (le_compact_t *)c->id;
     l = LAYOUT_OF(c);
-    if (l->rsize == 0 || (p = le_reserve(l->rsize)) == NULL)
+    if (l->rsize == 0 || (p = le_reserve(l->rcls)) == NULL)
         return NULL;
     if (le_compact_id_set(c, (uintptr_t)(p + l->presize)) < 0) {
         le_reserve_free(p);

@@ -166,8 +166,9 @@ le_format_join(int a, int b)
    skipped), one made maybe unset that way last.
 
    'cls' is the class its blocks come from (blockmem.h). 'rsize' is what the
-   allocation of its real object asks for, which an id reserves, and 'presize'
-   how far into that the object starts; 'rsize' is 0 where an id makes the
+   allocation of its real object asks for, which an id reserves, from class
+   'rcls' (blockmem.h:le_reserve), and 'presize' how far into that the
+   object starts; 'rsize' is 0 where an id makes the
    block real first. A compact tuple's layout has 'tp' &PyTuple_Type and a slot
    for each item, in order (Objects/pobject.c:tuple_compact). 'raw' is a
    block's size in words where it holds no reference (no object slot, no
@@ -197,6 +198,7 @@ typedef struct {
     uintptr_t raw;
     le_block_class_t *cls;
     size_t rsize, presize;
+    le_block_class_t *rcls;
     unsigned char kinds[LE_LAYOUT_SLOTS_MAX];
     bool deprecated; /* its class's formats are wider now */
     bool objects;    /* whether a slot of the fixed part holds a reference */
@@ -490,6 +492,7 @@ le_compact_address(le_compact_t *c);
    le_compact_id_set: block c, with no id, given 'address', memory reserved
    for its real object, as its id, with a cell; -1 with no exception set
    where there is no memory. le_block_is_cell: whether block c is a cell.
+   le_cell_layout: the cells' layout; NULL with a MemoryError.
    le_compact_id_real: cell's block, where it is still alive and compact,
    made real, so that C code reading the address finds its object; 0, or
    -1 with an exception. Slot LE_CELL_REFS is the block's weak list: the
@@ -505,6 +508,8 @@ EXTERNFN int
 le_compact_id_set(le_compact_t *c, uintptr_t address);
 EXTERNFN bool
 le_block_is_cell(le_compact_t *c);
+EXTERNFN le_layout_t *
+le_cell_layout(void);
 EXTERNFN int
 le_compact_id_real(le_compact_t *cell);
 /* A compact weakref: weakref.ref(x) of a compact x, a block of

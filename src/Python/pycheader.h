@@ -192,8 +192,10 @@ typedef struct {
        its own, a generator's compiled into its consumer's loop
        (pycompiler.c:level_blocks) */
     unsigned char block_bases[LE_INLINE_DEPTH];
-    char class_unchecked; /* a call that may assign __class__ was emitted
-                             since the known types were last forgotten
+    char class_unchecked; /* a hand-off's replay, from its call to where
+                             the frame is handed over: a class may have
+                             been assigned, and the known types are
+                             forgotten as each instruction ends
                              (pobject.c:Psyco_ForgetClasses) */
     char python_call;     /* a call that may run Python code, so may have
                              started tracing, was emitted in this instruction

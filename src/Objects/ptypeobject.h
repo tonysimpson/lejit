@@ -86,5 +86,7 @@ EXTERNFN PyObject *
 le_standin_frozen(PyObject *self, PyObject *s);
 EXTERNFN PyObject *
 le_standin_stepped(PyObject *self, PyObject *x);
+EXTERNFN PyObject *
+le_standin_reverse_iter(PyObject *self, PyObject *args);
 
 #endif /* _PSY_TYPEOBJECT_H */
