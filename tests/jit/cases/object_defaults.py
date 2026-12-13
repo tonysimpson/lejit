@@ -360,6 +360,29 @@ class AbstractNew(abc.ABC):
         pass
 
 
+class ABCNew(abc.ABC):
+    def __new__(cls, x):
+        self = super().__new__(cls)
+        self.x = x
+        return self
+
+    def __init__(self, x):
+        self.y = x + 1
+
+
+# its __new__ becomes a data descriptor, which slot_tp_new's lookup on a
+# class finds before the class's own
+class LaterMeta(type):
+    pass
+
+
+class MetaLater(metaclass=LaterMeta):
+    def __new__(cls, x):
+        self = super().__new__(cls)
+        self.x = x
+        return self
+
+
 def plain_new(cls, x):
     self = object.__new__(cls)
     self.plain = x
@@ -398,6 +421,11 @@ def class_new_calls(n):
         out.append((Subclassed(i).x, list(Subclassed.seen)))
         out.append(err(lambda: AbstractNew(i)))
         out.append(LateNew(i).plain)
+        a = ABCNew(i)
+        out.append((a.x, a.y))
+        if i == n - 1:
+            LaterMeta.__new__ = property(lambda c: lambda k, *a: ('later', a))
+        out.append(err(lambda: MetaLater(i).x))
         out.append(err(lambda: Value()))
         out.append(err(lambda: ValueNoInit.__new__()))
         out.append(err(lambda: type(Frac(1)).__name__))

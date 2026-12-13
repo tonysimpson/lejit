@@ -1461,8 +1461,7 @@ static bool
 object_new_base_ok(PyTypeObject *tp)
 {
     PyTypeObject *base = tp;
-    while (base != NULL && base->tp_new == slot_tp_new)
-        base = base->tp_base;
+    while (base != NULL && base->tp_new == slot_tp_new) base = base->tp_base;
     return base != NULL && base->tp_new == PyBaseObject_Type.tp_new &&
            (tp->tp_flags & Py_TPFLAGS_HEAPTYPE);
 }
@@ -1506,8 +1505,8 @@ object_new_call_meta(PsycoObject *po, vinfo_t *vself, vinfo_t *vargs,
                         if (vobj != NULL) {
                             Py_INCREF(tp);
                             vinfo_setitem(po, vobj, iOB_TYPE,
-                                          vinfo_new(CompileTime_NewSk(sk_new(
-                                              (long)tp, SkFlagPyObj))));
+                                          vinfo_new(CompileTime_NewSk(
+                                              sk_new((long)tp, SkFlagPyObj))));
                         }
                         return vobj;
                     case -1:
@@ -1647,11 +1646,27 @@ new_call_ok(PyTypeObject *tp)
 }
 static psyco_template_t new_call = {new_call_ok};
 
-/* type_call for a class whose metaclass is type and whose __new__ is its
-   own: slot_tp_new's lookup of __new__ on the class (type's own is no data
-   descriptor) and its call with the class first, inlined where it may be,
-   then type_call's end (new_step). NULL with no exception set where the
-   class is not such a class now: the caller's call. */
+/* The facts slot_tp_new's lookup of __new__ on a class relies on for a
+   metaclass other than type (abc.ABCMeta): its load is type's, and what it
+   has of that name is no data descriptor, so the class's own wins. Its
+   type is static, so it can't gain a __set__ the guard doesn't see. */
+static bool
+meta_new_ok(PyTypeObject *meta)
+{
+    PyObject *d;
+    if (meta->tp_getattro != PyType_Type.tp_getattro)
+        return false;
+    d = _PyType_Lookup(meta, new_name);
+    return d == NULL || (!(Py_TYPE(d)->tp_flags & Py_TPFLAGS_HEAPTYPE) &&
+                         Py_TYPE(d)->tp_descr_set == NULL);
+}
+static psyco_template_t meta_new = {meta_new_ok};
+
+/* type_call for a class whose __new__ is its own: slot_tp_new's lookup of
+   __new__ on the class, where the metaclass's own is no data descriptor
+   (type's never is), and its call with the class first, inlined where it
+   may be, then type_call's end (new_step). NULL with no exception set
+   where the class is not such a class now: the caller's call. */
 static vinfo_t *
 new_class_call(PsycoObject *po, PyTypeObject *tp, vinfo_t *vtype,
                vinfo_t *varg, vinfo_t *vkw, int n, bool inline_ok)
@@ -1659,6 +1674,11 @@ new_class_call(PsycoObject *po, PyTypeObject *tp, vinfo_t *vtype,
     PyObject *descr;
     vinfo_t *vnew, *r;
     struct inline_step_s step;
+    PyTypeObject *meta = Py_TYPE(tp);
+    if (meta != &PyType_Type &&
+        (!(meta->tp_flags & Py_TPFLAGS_HEAPTYPE) ||
+         Psyco_TemplateGuard(po, meta, &meta_new) <= 0))
+        return NULL;
     if (Psyco_TemplateGuard(po, tp, &new_call) <= 0)
         return NULL;
     switch (class_attribute(po, tp, &tp->tp_new, new_name, &descr)) {
@@ -1744,8 +1764,7 @@ psyco_heap_type_call(PsycoObject *po, PyTypeObject *tp, vinfo_t *vtype,
     seen.new = tp->tp_new;
     seen.init = tp->tp_init;
     LE_LOG_READ(po, seen, 0);
-    if (seen.new == slot_tp_new &&
-        slot_tp_new != NULL &&Py_TYPE(tp) == &PyType_Type) {
+    if (seen.new == slot_tp_new && slot_tp_new != NULL) {
         r = new_class_call(po, tp, vtype, varg, vkw, n, inline_ok);
         if (r != NULL || PycException_Occurred(po))
             return r;
