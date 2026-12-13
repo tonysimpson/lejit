@@ -1481,9 +1481,22 @@ respawn_compile(respawn_t *rs, long respawn_value)
     return codebuf->codestart;
 }
 
+/* as psyco_respawn_detected; with 'kept', a replay that ends here goes on
+   where the code written so far has got to, which stays: the point is
+   inside the code of one operation, whose jumps from before it are still
+   to be landed (psyco_handoff_point) */
+static void
+respawn_detected(PsycoObject *po, bool kept);
+
 DEFINEFN
 void
 psyco_respawn_detected(PsycoObject *po)
+{
+    respawn_detected(po, false);
+}
+
+static void
+respawn_detected(PsycoObject *po, bool kept)
 {
     /* this is called when detect_respawn() succeeds. We can now proceed
        to the next code block in the picture above. When we reach the
@@ -1524,6 +1537,13 @@ psyco_respawn_detected(PsycoObject *po)
         po->respawn_cnt = -respawn_cnt;
         /* where that block's compile built its snapshot */
         Psyco_ForgetConstantClasses(po);
+    }
+    if (finished && kept) {
+        /* the code written so far stays, entered only by the jumps back
+           of the operation the point is in, whose jumps from before it
+           land in it; the replay's code starts here */
+        codebuf->codestart = po->code;
+        return;
     }
     /* restart at the beginning of the buffer, overriding the code written
        so far. What the overwritten code made (constants, frame records) is
@@ -2102,15 +2122,13 @@ DEFINEFN void
 psyco_handoff_point(PsycoObject *po, le_call_record_t *r)
 {
     /* the replay reached the call: a hand-off's, a switch's or both */
-    if (detect_respawn(po)) {
+    if (detect_respawn_ex(po)) {
+        respawn_detected(po, true);
         replay_flags_take(po, po->respawn_value);
         return;
     }
     if (r == NULL || is_respawning(po) || r->count == 0)
         return;
-    /* the eval breaker's call is replayed to only for a holder switch:
-       ceval takes a hand-off over after it */
-    r->breaker = po->pr.breaker_at != 0;
     r->cont_from = po->respawn_proxy;
     r->cont_cnt = po->respawn_cnt;
 #if ALL_CHECKS
@@ -2125,12 +2143,6 @@ psyco_handoff_point(PsycoObject *po, le_call_record_t *r)
 static code_t *
 site_version_compile(le_return_site_t *site, long value, le_piece_t **piece,
                      struct le_in_place_s *in_place);
-
-DEFINEFN code_t *
-psyco_handoff_compile(le_call_record_t *r, long k)
-{
-    return psyco_replay_compile(r, k, LE_RESPAWN_HANDOFF);
-}
 
 DEFINEFN code_t *
 psyco_replay_compile(le_call_record_t *r, long k, long flags)
@@ -2189,6 +2201,7 @@ psyco_return_site_init(PsycoObject *po, le_return_site_t *site,
         r->cont_cnt = site->respawn_cnt;
     }
     site->versions = inline_context >= 0 ? 1 : 0;
+    site->tier = po->pr.tier;
     site->entries = 0;
     site->inline_context = inline_context;
     site->room = site->room_end = NULL;
@@ -2390,7 +2403,7 @@ site_enter(le_return_site_t *site, long k, long *saved)
        throw-in is only ever a yield's (generators.h) */
     if (k == LE_RETURN_ERROR || k == LE_GEN_THROW_IN ||
         k == LE_GEN_AWAIT_PAUSE || i >= 0 ||
-        site->versions < LE_RETURN_VERSIONS ||
+        site->versions < le_tiers[site->tier].return_versions ||
         le_return_shape_shares(t->shapes[k]))
         return site_version(site, i, k);
     /* the general context: the version compiled for an object, which is
@@ -2605,7 +2618,8 @@ compact_joins_real(vinfo_t *a, Source bsource, int bcount,
        every pass to join this one */
     if ((bsource & (RunTime_NoRef | RunTime_NonNeg | RunTime_MaybeNull)) !=
             0 ||
-        !mp_capped(compatible_mp) || compatible_has_compact_form(a))
+        !mp_capped(LE_TIER(compatible_po), compatible_mp) ||
+        compatible_has_compact_form(a))
         return false;
     compatible_diff(result, a);
     if (bcount == 0)
@@ -4343,6 +4357,7 @@ struct rt_promotion_s { /* produced at compile time, read by the dispatcher */
     unsigned char compiling;
     unsigned long touch_freed_at;
     unsigned char pflags; /* PFlag..., which do_promotion switches on */
+    unsigned char tier;   /* compiled under (vcompiler.h:le_tier_t) */
 #if LE_CODESTATS
     int cs_site; /* pycompiler.c, psyco_cs_promo_site */
 #endif
@@ -4998,7 +5013,7 @@ do_promotion(rt_promotion_t *fs, long key)
         bool past_max =
             (pflags & (PFlagMegamorphic | PFlagFused)) &&
             lookup_count_previous_values(fs, &megabuf) + fs->compiling >=
-                MEGAMORPHIC_MAX;
+                le_tiers[fs->tier].megamorphic;
         bool not_static_type =
             (pflags & PFlagStaticType) &&
             (!LE_TYPE_CHECK((PyObject *)key) ||
@@ -5136,6 +5151,7 @@ psyco_finish_promotion(PsycoObject *po, vinfo_t *fix, int pflags)
     fs->local_chained_list = NULL;
     fs->forgotten = 0;
     fs->pflags = pflags;
+    fs->tier = po->pr.tier;
     psyco_stub_set_release(fs, &promotion_release);
     code = po->code;
     psyco_park(&fs->state, po, fix);

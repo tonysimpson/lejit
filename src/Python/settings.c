@@ -48,26 +48,41 @@ tools_on(PyThreadState *ts)
 
 /* the compiled frames running in thread 't' go on in ceval, as each
    call they wait in returns, if a tool is on for it: they would
-   otherwise run on unseen, not all of them reaching a call that asks */
-static void
+   otherwise run on unseen, not all of them reaching a call that asks.
+   -1 with MemoryError if there's no memory for it: 't' tries again at
+   its next eval breaker. */
+static int
 hand_off_if_tools_on(le_thread_state *t)
 {
+    if (t->tstate != NULL && tools_on(t->tstate) && le_hand_off_thread(t) < 0)
+        return -1;
     t->handoff_seen = le_settings_version;
-    if (t->tstate != NULL && tools_on(t->tstate))
-        le_hand_off_thread(t);
+    return 0;
 }
 
-DEFINEFN void
+DEFINEFN int
 le_settings_changed(void)
 {
-    le_thread_state *ts;
+    le_thread_state *ts, *here = le_thread_state_get();
+    PyObject *t, *v, *tb;
+    bool failed = false;
     le_settings_version++;
-    le_thread_state_get()->c_stack_soft_limit = UINTPTR_MAX;
+    here->c_stack_soft_limit = UINTPTR_MAX;
+    PyErr_Fetch(&t, &v, &tb);
     for (ts = le_thread_state_next(NULL); ts != NULL;
          ts = le_thread_state_next(ts)) {
         ts->c_stack_soft_limit = UINTPTR_MAX;
-        hand_off_if_tools_on(ts);
+        if (hand_off_if_tools_on(ts) < 0) {
+            PyErr_Clear();
+            failed |= ts == here;
+        }
     }
+    if (t != NULL || !failed) {
+        PyErr_Restore(t, v, tb);
+        return 0;
+    }
+    PyErr_NoMemory();
+    return -1;
 }
 
 DEFINEFN int
@@ -76,10 +91,12 @@ le_eval_breaker_run(void)
     le_thread_state *ts = le_thread_state_get();
     int r = le_eval_breaker_handler();
     /* another thread can change a setting only while this one waits
-       for the GIL, or the world is stopped, which happen here */
+       for the GIL, or the world is stopped, which happen here; an
+       exception raised here is raised in the running frame, as a signal
+       handler's is */
     if (r == 0 && ts->handoff_seen != le_settings_version &&
         ts->tstate == PyThreadState_GET())
-        hand_off_if_tools_on(ts);
+        r = hand_off_if_tools_on(ts);
     return r;
 }
 
@@ -88,16 +105,15 @@ le_eval_breaker_run(void)
    of their own on */
 static long own_tools_codes = 0;
 
-DEFINEFN void
+DEFINEFN int
 le_own_tools_seen(PyCodeObject *co, le_code_extra_t *x)
 {
     bool on = le_code_monitored(co) != 0;
     if (on == (x->own_tools != 0))
-        return;
+        return 0;
     x->own_tools = on;
     own_tools_codes += on ? 1 : -1;
-    if (on)
-        le_settings_changed();
+    return on ? le_settings_changed() : 0;
 }
 
 DEFINEFN void
@@ -110,20 +126,20 @@ le_own_tools_forget(le_code_extra_t *x)
 
 /* code 'co' was given events of its own (set_local_events), in the
    current interpreter. Where its record can't be made, every compiled
-   call is checked, for good. */
-static void
+   call is checked, for good. -1 as le_own_tools_seen gives. */
+static int
 local_events_set(PyObject *co)
 {
     le_code_extra_t *x;
     if (!PyCode_Check(co))
-        return;
+        return 0;
     x = le_code_extra((PyCodeObject *)co);
     if (x == NULL) {
         PyErr_Clear(); /* out of memory */
         setter_unseen = true;
-        return;
+        return 0;
     }
-    le_own_tools_seen((PyCodeObject *)co, x);
+    return le_own_tools_seen((PyCodeObject *)co, x);
 }
 #endif
 
@@ -197,8 +213,9 @@ le_call_guard(void)
    number. */
 typedef long (*setter_fn)(long, long, long, long);
 #define SETTERS_MAX 24
-#define REPLACED_SETS 1  /* turns a setting on */
-#define REPLACED_LOCAL 2 /* sys.monitoring.set_local_events */
+#define REPLACED_SETS 1   /* turns a setting on */
+#define REPLACED_LOCAL 2  /* sys.monitoring.set_local_events */
+#define REPLACED_METHOD 4 /* a method, which returns an object */
 static setter_fn originals[SETTERS_MAX];
 static void *replaced[SETTERS_MAX];
 static int replaced_how[SETTERS_MAX];
@@ -208,18 +225,30 @@ static long
 setter_ran(int i, long a, long b, long c, long d)
 {
     long r = originals[i](a, b, c, d);
+    bool failed = false;
 #if LE_HAS_MONITORING
     /* (module, args, nargs): the code object is the second argument */
     if ((replaced_how[i] & REPLACED_LOCAL) && r != 0 && c == 3) {
-        local_events_set(((PyObject *const *)b)[1]);
+        failed = local_events_set(((PyObject *const *)b)[1]) < 0;
         /* a frame running that code goes on in ceval as the call it waits
            in returns, where it can, as for a tool turned on: one
            inlined in another may reach no test of its own first */
-        le_hand_off_all();
+        failed |= le_hand_off_all() < 0;
     }
 #endif
-    if (replaced_how[i] & REPLACED_SETS)
-        le_settings_changed();
+    /* each keeps an exception set before it */
+    if ((replaced_how[i] & REPLACED_SETS) && le_settings_changed() < 0)
+        failed = true;
+    if (!failed)
+        return r;
+    /* a method returns its MemoryError; a C function has no way to, and
+       this thread tries again at its next eval breaker, as another does */
+    if (replaced_how[i] & REPLACED_METHOD) {
+        Py_XDECREF((PyObject *)r);
+        return 0;
+    }
+    PyErr_Clear();
+    le_thread_state_get()->handoff_seen = 0;
     return r;
 }
 
@@ -306,7 +335,8 @@ replace_method(PyObject *module, const char *name, int how)
         return;
     }
     if (PyCFunction_Check(f))
-        replace((void *)((PyCFunctionObject *)f)->m_ml->ml_meth, name, how);
+        replace((void *)((PyCFunctionObject *)f)->m_ml->ml_meth, name,
+                how | REPLACED_METHOD);
     Py_DECREF(f);
 }
 

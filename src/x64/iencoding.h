@@ -924,10 +924,16 @@ psyco_write_far_jump(code_t *code, code_t *target);
 #define CALL_RECORD_NOP_SIZE 7
 EXTERNFN code_t *
 psyco_call_record_nop(PsycoObject *po, code_t *code);
-#define CALL_RECORD_HERE()                          \
-    do {                                            \
-        if (po->call_record != NULL)                \
-            code = psyco_call_record_nop(po, code); \
+/* a call_replay's point right after the call too: a replay that reaches
+   it goes on from here */
+EXTERNFN code_t *
+psyco_call_replay_here(PsycoObject *po, code_t *code);
+#define CALL_RECORD_HERE()                           \
+    do {                                             \
+        if (po->call_replay)                         \
+            code = psyco_call_replay_here(po, code); \
+        else if (po->call_record != NULL)            \
+            code = psyco_call_record_nop(po, code);  \
     } while (0)
 #if ALL_CHECKS
 EXTERNFN code_t *

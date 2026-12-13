@@ -1212,7 +1212,8 @@ le_entry_remove(void)
     le_eval_frame_fn now = get_eval_frame();
     if (now == LeEval_EvalFrame) {
         set_eval_frame(original_eval_frame);
-        le_settings_changed();
+        if (le_settings_changed() < 0)
+            PyErr_Clear(); /* tried again at the next eval breaker */
     }
     else if (now != original_eval_frame)
         return -1;

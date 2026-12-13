@@ -133,11 +133,9 @@
 /* a generator's own body, run on its tiny stack (generators.h): a yield
    returns to the resumer and goes on when the call address is called */
 #define GENEXPR_BODY 17
-/* how deep frames are inlined, each in the one before (pr.inline_depth),
-   and how much the bodies inlined in one frame may weigh together, each
-   at most mergepoints.c:INLINE_MAXIMUM_WEIGHT (psyfunc.c:inline_room) */
+/* the most frames inlined, each in the one before (pr.inline_depth); a
+   tier's inline_depth is at most this (vcompiler.h:le_tier_t) */
 #define LE_INLINE_DEPTH 5
-#define LE_INLINE_CHAIN_WEIGHT 32
 #define GENEXPR_SLOTS 2
 /* the code whose body may run compiled on its own frame, with the slots
    above (psyco_generator_mode) */
@@ -186,6 +184,7 @@ typedef struct {
                              locals, whose own holds the next out
                              (psyfunc.c:psyco_save_inline_po) */
     unsigned char iblock; /* index in blockstack */
+    unsigned char tier;   /* the allowances compiled under (le_tiers) */
     /* while frames are inlined, how many of the blocks there were as each
        level was entered, by its parent's level: those above a level's are
        its own, a generator's compiled into its consumer's loop
@@ -205,7 +204,7 @@ typedef struct {
                              (pycompiler.c:exit_function): its calls get
                              no record, so a walk doesn't see it */
     char handing_off;     /* code compiled after a call by a replay to it
-                             (dispatcher.c:psyco_handoff_compile): the
+                             (dispatcher.c:psyco_replay_compile): the
                              frame is handed to ceval at its next
                              instruction in the level the call was in
                              or one out from it; that level's
@@ -261,9 +260,6 @@ typedef struct {
     int main_call_pops; /* and the items it takes above them */
     /* 1 + the instruction an eval_breaker test is before, or 0 */
     int breaker_at;
-    char resume_marked; /* the call of the instruction being compiled can
-                          hand the frame to ceval (codegen.c:
-                          psyco_resume_mark) */
     /* the instruction being compiled resumed a generator: a call like
        any other, whose threshold compare is all a changed setting needs
        (psyfunc.c:gen_resume_words), with no test after it */

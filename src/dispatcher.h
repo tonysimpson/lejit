@@ -364,7 +364,7 @@ psyco_forking(PsycoObject *po, vinfo_array_t *array)
        mutable Python objects.  We hope it does not hurt in other cases,
        but could be defeated by the "is" operator. */
     return psyco_limit_nested_weight(po, array, NWI_FUNCALL,
-                                     NESTED_WEIGHT_END);
+                                     LE_TIER(po)->nested_weight);
 }
 
 /*****************************************************************/
@@ -428,17 +428,16 @@ EXTERNFN int
 psyco_respawn_context(PsycoObject *po);
 /* Right after a C call with a record, 'r' (NULL in a replay): the point
    a replay to it reaches, whose code goes on in ceval from the next
-   instruction. */
+   instruction. The point may be inside the code of one operation (a
+   free's or a glue's call, x64/iencoding.h:CALL_RECORD_HERE): the code
+   the replay wrote before it stays, for that code's jumps. */
 EXTERNFN void
 psyco_handoff_point(PsycoObject *po, le_call_record_t *r);
 /* the code that goes on after the call of record 'r', which has
-   cont_from (frames.h), returned to with context 'k' (a C call's: 0), and
-   then in ceval from the next instruction: compiled by a replay to the
-   call */
-EXTERNFN code_t *
-psyco_handoff_compile(le_call_record_t *r, long k);
-/* as psyco_handoff_compile, with 'flags' LE_RESPAWN_HANDOFF,
-   LE_RESPAWN_SWITCH or both */
+   cont_from (frames.h), returned to with context 'k' (a C call's: 0),
+   compiled by a replay to the call; with 'flags' LE_RESPAWN_HANDOFF, it
+   goes on in ceval from the next instruction, and with LE_RESPAWN_SWITCH
+   it is the holder switch's */
 EXTERNFN code_t *
 psyco_replay_compile(le_call_record_t *r, long k, long flags);
 

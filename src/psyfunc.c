@@ -966,19 +966,20 @@ psyco_save_inline_po(PsycoObject *po, vinfo_t *func, vinfo_t *cont)
 }
 
 /* whether a call of code 'co', whose merge points are 'mps', may be
-   inlined in the frame being compiled: an inlinable body, at most
-   LE_INLINE_DEPTH frames deep, and not code already on the chain, which
-   bounds recursion through cells and closures; the bodies inlined in the
-   machine frame weigh at most LE_INLINE_CHAIN_WEIGHT. A generator body
-   compiled into its consumer's loop isn't weighed: its places bound it
-   (mergepoints.c:inlinable_generator). A body isn't inlined where its
+   inlined in the frame being compiled: a body inlinable under the tier
+   (mergepoints.c:psyco_inlinable), at most the tier's inline_depth frames
+   deep, and not code already on the chain, which bounds recursion through
+   cells and closures; the bodies inlined in the machine frame weigh at
+   most the tier's inline_chain_weight. A generator body compiled into its
+   consumer's loop isn't weighed: its places bound it
+   (mergepoints.c:psyco_gen_inlinable). A body isn't inlined where its
    blocks would overflow the block stack. */
 static bool
 inline_room(PsycoObject *po, PyCodeObject *co, co_report_t *mps)
 {
+    const le_tier_t *t = LE_TIER(po);
     int k, weight;
-    if (!(psyco_mp_flags(mps) & MP_FLAGS_INLINABLE) ||
-        po->pr.inline_depth >= LE_INLINE_DEPTH ||
+    if (!psyco_inlinable(t, mps) || po->pr.inline_depth >= t->inline_depth ||
         po->pr.iblock + psyco_inline_blocks(mps) > LE_MAXBLOCKS)
         return false;
     weight = psyco_inline_weight(mps);
@@ -989,7 +990,7 @@ inline_room(PsycoObject *po, PyCodeObject *co, co_report_t *mps)
         if (k > 0 && !(c->co_flags & LE_BODY_FLAGS))
             weight += psyco_inline_weight(psyco_get_merge_points(c));
     }
-    return weight <= LE_INLINE_CHAIN_WEIGHT;
+    return weight <= t->inline_chain_weight;
 }
 
 DEFINEFN
@@ -2115,7 +2116,7 @@ gen_crossing_settle(PsycoObject *po, vinfo_t *v)
     vinfo_t *args = v->array->items[iGENEXPR_ARGS];
     vinfo_t *viter = v->array->items[iGENEXPR_ITER];
     if (args != NULL && !args_settle(po, args->array, tuple_or_compact_spared,
-                                     NESTED_WEIGHT_END))
+                                     LE_TIER(po)->nested_weight))
         return false;
     if (viter != NULL && is_virtualtime(viter->source) &&
         !tuple_or_compact_spared(viter) && !PsycoCompact_Ready(po, viter))
@@ -2238,7 +2239,8 @@ dict_shareable(vinfo_t *v)
 static bool
 entry_capped(PsycoObject *po, struct fncall_arg_s *fncall)
 {
-    bool capped = mp_capped(psyco_first_merge_point(fncall->merge_points));
+    bool capped =
+        mp_capped(LE_TIER(po), psyco_first_merge_point(fncall->merge_points));
     LE_LOG_READ(po, capped, 0);
     return capped;
 }
@@ -2472,7 +2474,7 @@ gen_args_compact(PsycoObject *po, vinfo_array_t *a)
     return args_gens_compact(po, a) >= 0 &&
            PsycoInstance_MakeCompact(po, a) >= 0 &&
            gen_args_tuples_compact(po, a, 0) &&
-           args_settle(po, a, gen_arg_spared, NESTED_WEIGHT_END);
+           args_settle(po, a, gen_arg_spared, LE_TIER(po)->nested_weight);
 }
 
 /* psyco_call_pyfunc, leaving the values a dict's keywords bound to in
@@ -2581,7 +2583,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
     if (!(generator
               ? le_gen_iter_start(co) || gen_args_compact(po, arg_tuple->array)
               : args_settle(po, arg_tuple->array, tuple_or_instance_spared,
-                            NESTED_WEIGHT_END)) ||
+                            LE_TIER(po)->nested_weight)) ||
         (kwnames != NULL && !psyco_forking(po, kw->array)))
         return NULL;
 
@@ -2620,7 +2622,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
     share = !inlining && !generator && !entry_capped(po, &fncall);
     if (inlining
             ? !args_settle(po, arg_tuple->array, tuple_or_instance_spared,
-                           NESTED_WEIGHT_END)
+                           LE_TIER(po)->nested_weight)
             : !generator &&
                   ((!share && args_gens_compact(po, arg_tuple->array) < 0) ||
                    (!share &&
@@ -2628,7 +2630,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
                    !args_settle(po, arg_tuple->array,
                                 share ? tuple_compact_or_shared_spared
                                       : tuple_or_compact_spared,
-                                NESTED_WEIGHT_END))) {
+                                LE_TIER(po)->nested_weight))) {
         vinfo_decref(vbuiltins, po);
         return NULL;
     }
@@ -3137,10 +3139,11 @@ genexpr_bind(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
        compiled apart, compact instances go as into such a callee
        (psyco_call_pyfunc), virtual ones made compact */
     if (!(mode == GENEXPR_INLINED
-              ? args_settle(po, args->array, gen_arg_spared, NESTED_WEIGHT_END)
+              ? args_settle(po, args->array, gen_arg_spared,
+                            LE_TIER(po)->nested_weight)
               : PsycoInstance_MakeCompact(po, args->array) >= 0 &&
                     args_settle(po, args->array, PsycoInstance_IsCompact,
-                                NESTED_WEIGHT_END)) ||
+                                LE_TIER(po)->nested_weight)) ||
         !fncall_init(fncall, co, nfrees))
         psyco_fatal_msg("generator call");
     /* fixed: the compiled code reads it at compile time (pycompiler.c), so
@@ -4391,13 +4394,13 @@ inlgen_code(vinfo_t *vgen)
 /* the places the generator 'v' compiled into its loop, paused, can pause
    at, with those of the generators its yield from steps */
 static int
-inlgen_places(vinfo_t *v)
+inlgen_places(const le_tier_t *t, vinfo_t *v)
 {
     int places = 1;
     while (v != NULL) {
         PyCodeObject *co =
             PsycoInlineGen_Check(v) ? inlgen_code(v) : pending_code(v);
-        int p = psyco_inline_places(psyco_get_merge_points(co));
+        int p = psyco_inline_places(t, psyco_get_merge_points(co));
         places *= p > 0 ? p : 1;
         v = PsycoInlineGen_Check(v) ? psyco_gen_inline_delegate(v) : NULL;
     }
@@ -4415,7 +4418,7 @@ psyco_gen_inline_places_here(PsycoObject *po)
         vinfo_t *v = po->vlocals.items[po->pr.stack_base + i];
         if (v != NULL && PsycoInlineGen_Check(v) &&
             PsycoInlineGen_Place(v) >= 0)
-            return inlgen_places(v);
+            return inlgen_places(LE_TIER(po), v);
     }
     return 0;
 }
@@ -4552,13 +4555,14 @@ gen_inlinable(PsycoObject *po, vinfo_t *vgen, int first_level)
     PyCodeObject *co;
     co_report_t *mps;
     int k;
-    if (po->pr.inline_depth >= LE_INLINE_DEPTH || !PsycoGenexpr_Check(vgen) ||
-        !gen_loop_holds(po, vgen) || !pending_bindable(po, vgen))
+    if (po->pr.inline_depth >= LE_TIER(po)->inline_depth ||
+        !PsycoGenexpr_Check(vgen) || !gen_loop_holds(po, vgen) ||
+        !pending_bindable(po, vgen))
         return 0;
     co = pending_code(vgen);
     mps = psyco_get_merge_points(co);
     if (!(co->co_flags & CO_GENERATOR) || mps == NULL ||
-        !(psyco_mp_flags(mps) & MP_FLAGS_GEN_INLINABLE))
+        !psyco_gen_inlinable(LE_TIER(po), mps))
         return 0;
     for (k = first_level; k <= po->pr.inline_depth; k++)
         if (psyco_level_code(po, k) == co)

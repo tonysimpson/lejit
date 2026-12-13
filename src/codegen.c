@@ -482,7 +482,7 @@ typedef struct {
 } resume_level_t;
 
 /* whether no item on level 'level''s stack is one only compiled code can
-   make real (level_resumable) */
+   make real (psyco_level_resumable) */
 static bool
 level_stack_resumable(PsycoObject *po, int level)
 {
@@ -533,8 +533,8 @@ body_resumable(PsycoObject *po, int level)
    ceval at a call: a generator's body only as body_resumable says; not
    one with a generator compiled into its loop, which only compiled code
    can make real */
-static bool
-level_resumable(PsycoObject *po, int level)
+DEFINEFN bool
+psyco_level_resumable(PsycoObject *po, int level)
 {
     PyCodeObject *co = psyco_level_code(po, level);
     if ((co->co_flags & LE_BODY_FLAGS) && !body_resumable(po, level))
@@ -549,7 +549,7 @@ psyco_resumable(PsycoObject *po)
     return (psyco_can_go_interpreted(po) ||
             ((psyco_level_code(po, d)->co_flags & LE_BODY_FLAGS) &&
              body_resumable(po, d))) &&
-           level_resumable(po, d);
+           psyco_level_resumable(po, d);
 }
 
 /* level 'level''s blocks into 'l', for ceval to go on with */
@@ -726,7 +726,7 @@ resume_level_after(PsycoObject *po, int level, const long *reg_pos,
     vinfo_t *cont = rec[LOC_INLINE_CONT];
     long tail, step;
     int kept, nstack;
-    if (cont == NULL || !level_resumable(po, level))
+    if (cont == NULL || !psyco_level_resumable(po, level))
         return false;
     tail = CompileTime_Get(cont->array->items[LE_CONT_TAIL]->source)->value;
     step = CompileTime_Get(cont->array->items[LE_CONT_STEP]->source)->value;
@@ -794,18 +794,13 @@ static void
 resume_mark(PsycoObject *po, const long *reg_pos, resume_level_t *levels)
 {
     int k, d = po->pr.inline_depth;
-    bool own = po->pr.breaker_at == 0 && !po->pr.free_ends;
     if (!resume_innermost(po, reg_pos, &levels[d]))
         return;
     for (k = d - 1; k >= 0; k--)
         if (!resume_level_after(po, k, reg_pos, &levels[k]))
             break;
-    if (k >= 0 || !resume_owned(po, reg_pos)) {
+    if (k >= 0 || !resume_owned(po, reg_pos))
         for (k = 0; k <= d; k++) levels[k].takeover = LE_TAKEOVER_NONE;
-        return;
-    }
-    if (own)
-        po->pr.resume_marked = 1;
 }
 
 /* the record of the C call about to be emitted, at 'lasti'; where
@@ -821,9 +816,7 @@ note_call_site(PsycoObject *po, int lasti, bool python, const long *reg_pos)
     if (lasti < 0)
         return;
     po->pr.call_noted = 1;
-    /* a later call is the instruction's last */
-    if (!call_record_new(po, false, python, lasti, reg_pos) && python)
-        po->pr.resume_marked = 0;
+    call_record_new(po, false, python, lasti, reg_pos);
 }
 
 /* the record of the C call about to be emitted, at 'lasti' */
@@ -1118,7 +1111,6 @@ record_build(PsycoObject *po, const resume_level_t *levels, bool site,
     r->coro = po->call_coro;
     r->await_pause = false;
     r->yield_from = false;
-    r->breaker = false;
     r->depth = (unsigned char)po->pr.inline_depth;
     r->cont_from = NULL;
     r->cont_cnt = 0;
@@ -1180,7 +1172,6 @@ psyco_takes_over_at(PsycoObject *po, int at)
     /* every register given: the call's record keeps each it needs */
     long reg_pos[REG_TOTAL];
     int k, breaker_at = po->pr.breaker_at;
-    char marked = po->pr.resume_marked;
     for (k = 0; k < REG_TOTAL; k++) reg_pos[k] = RUNTIME_STACK_NONE + 1;
     for (k = 0; k <= po->pr.inline_depth; k++) {
         memset(&levels[k], 0, sizeof levels[k]);
@@ -1189,7 +1180,6 @@ psyco_takes_over_at(PsycoObject *po, int at)
     po->pr.breaker_at = at + 1;
     resume_mark(po, reg_pos, levels);
     po->pr.breaker_at = breaker_at;
-    po->pr.resume_marked = marked;
     return levels[0].takeover != LE_TAKEOVER_NONE;
 }
 
