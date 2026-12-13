@@ -574,27 +574,34 @@ module_getattr(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name)
     return v;
 }
 
-/* Whether 'd' is object.__getattribute__, __setattr__ or __delattr__,
-   and with 'name' not NULL, the one of that name, else NULL. Loaded from
-   object they are always the wrappers in its dict (type's own are not
-   data descriptors), which nothing changes. */
+/* Whether 'd' is one of object's own methods that compiled code calls as
+   the default operation it stands for: the wrappers of __getattribute__,
+   __setattr__, __delattr__ and __init__ (pwrapperdescr_call), and __new__
+   (ptypeobject.c's meta of tp_new_wrapper); with 'name' not NULL, the one
+   of that name, else NULL. Loaded from object they are always the ones in
+   its dict (type's own are not data descriptors), which nothing changes. */
+static PyObject *object_new_method;
+
 static PyObject *
-object_hook(PyObject *d, PyObject *name)
+object_method(PyObject *d, PyObject *name)
 {
+    void *w;
     if (name != NULL) {
-        if (!PyUnicode_CheckExact(name) ||
-            (PyUnicode_CompareWithASCIIString(name, "__getattribute__") != 0 &&
-             PyUnicode_CompareWithASCIIString(name, "__setattr__") != 0 &&
-             PyUnicode_CompareWithASCIIString(name, "__delattr__") != 0))
+        if (!PyUnicode_CheckExact(name))
             return NULL;
         d = PyDict_GetItem(le_type_dict(&PyBaseObject_Type), name);
     }
-    if (d == NULL || Py_TYPE(d) != &PyWrapperDescr_Type ||
-        PyDescr_TYPE(d) != &PyBaseObject_Type ||
-        (((PyWrapperDescrObject *)d)->d_wrapped !=
-             (void *)PyObject_GenericGetAttr &&
-         ((PyWrapperDescrObject *)d)->d_wrapped !=
-             (void *)PyObject_GenericSetAttr))
+    if (d == NULL)
+        return NULL;
+    if (d == object_new_method)
+        return d;
+    if (Py_TYPE(d) != &PyWrapperDescr_Type ||
+        PyDescr_TYPE(d) != &PyBaseObject_Type)
+        return NULL;
+    w = ((PyWrapperDescrObject *)d)->d_wrapped;
+    if (w != (void *)PyObject_GenericGetAttr &&
+        w != (void *)PyObject_GenericSetAttr &&
+        w != (void *)PyBaseObject_Type.tp_init)
         return NULL;
     return d;
 }
@@ -634,7 +641,7 @@ PsycoObject_GetAttr(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name)
         return class_getattr(po, o, attr_name);
     if (r > 0 && tp == &PyType_Type && is_compiletime(o->source) &&
         CompileTime_Get(o->source)->value == (long)&PyBaseObject_Type) {
-        PyObject *d = object_hook(
+        PyObject *d = object_method(
             NULL, (PyObject *)CompileTime_Get(attr_name->source)->value);
         if (d != NULL) {
             Py_INCREF(d);
@@ -1933,8 +1940,9 @@ int
 PsycoObject_SuperMethod(PsycoObject *po, vinfo_t *vclass, vinfo_t *self,
                         PyObject *name, void *key, PyObject **f)
 {
-    PyObject *cls, *descr, *kind;
+    PyObject *cls, *descr, *kind, *selfobj;
     PyTypeObject *tp;
+    bool class_mode = false;
     int r;
     if (!PyUnicode_CheckExact(name) ||
         PyUnicode_CompareWithASCIIString(name, "__class__") == 0)
@@ -1945,9 +1953,21 @@ PsycoObject_SuperMethod(PsycoObject *po, vinfo_t *vclass, vinfo_t *self,
     r = Psyco_NeedTypeMega(po, self, &tp);
     if (r <= 0)
         return r;
-    /* typeobject.c:supercheck's case of an instance */
-    if (PyType_IsSubtype(tp, &PyType_Type))
-        return 0;
+    /* typeobject.c:supercheck: a class known now is the start type
+       itself where it is a subclass of cls (tested under the guard); any
+       other type is CPython's */
+    if (PyType_IsSubtype(tp, &PyType_Type)) {
+        source_known_t *sk;
+        if (!is_compiletime(self->source))
+            return 0;
+        sk = CompileTime_Get(self->source);
+        sk_mark_used(po, sk);
+        selfobj = (PyObject *)sk->value;
+        if (!PyType_Check(selfobj))
+            return 0;
+        tp = (PyTypeObject *)selfobj;
+        class_mode = true;
+    }
     r = super_lookup(po, tp, (PyTypeObject *)cls, key, name, &descr, &kind);
     if (r < 0)
         return -1;
@@ -1962,13 +1982,20 @@ PsycoObject_SuperMethod(PsycoObject *po, vinfo_t *vclass, vinfo_t *self,
        they are read only under the guard. For a method load ceval asks
        for the method form only where tp's tp_getattro is the generic one,
        but a function called with self or bound to it does the same, so
-       tp_getattro doesn't matter. */
-    if (!PyType_IsSubtype(tp, (PyTypeObject *)cls) || descr == NULL ||
-        !(PyFunction_Check(descr) || object_hook(descr, NULL)))
+       tp_getattro doesn't matter. object.__new__ has no __get__: it is
+       the attribute in either form. */
+    if (!PyType_IsSubtype(tp, (PyTypeObject *)cls) || descr == NULL)
+        return 0;
+    if (descr == object_new_method)
+        r = 2;
+    else if (!class_mode &&
+             (PyFunction_Check(descr) || object_method(descr, NULL)))
+        r = 1;
+    else
         return 0;
     le_piece_pin(descr); /* the compiled code calls it */
     *f = descr;
-    return 1;
+    return r;
 }
 
 #if LE_HAS_MANAGED_DICT
@@ -9015,11 +9042,49 @@ PsycoObject_SelfIter(PsycoObject *po, vinfo_t *obj)
     return obj;
 }
 
-/* A call of object.__getattribute__, __setattr__ or __delattr__, known
-   now, with a name known now (wrapperdescr_call, then wrap_binaryfunc,
-   wrap_setattr or wrap_delattr): the generic load or store, compiled, so
-   that the instance stays as it is. Any other call of a wrapper is
-   CPython's. */
+DEFINEFN
+vinfo_t *
+PsycoObject_Type(PsycoObject *po, vinfo_t *v)
+{
+    vinfo_t *vt = is_runtime(v->source) ? vinfo_getitem(v, iOB_TYPE) : NULL;
+    /* a run-time type already loaded (a megamorphic site's) is not
+       forgotten after a call that may assign __class__: read it again */
+    if (vt != NULL && is_runtime(vt->source))
+        return psyco_get_field(po, v, FMUT(OB_type));
+    vt = psyco_get_field(po, v, OB_type);
+    /* a standin's object is the builtin's, except in a standin's own
+       code */
+    if (vt != NULL && is_compiletime(vt->source) &&
+        !le_standin_code(po->pr.co)) {
+        PyObject *b =
+            le_standin_builtin((PyObject *)CompileTime_Get(vt->source)->value);
+        if (b != NULL) {
+            vinfo_decref(vt, po);
+            Py_INCREF(b);
+            return vinfo_new(CompileTime_NewSk(sk_new((long)b, SkFlagPyObj)));
+        }
+    }
+    return vt;
+}
+
+/* object.__class__'s getter, object_get_class: the type, as type(x) */
+static vinfo_t *
+pobject_get_class(PsycoObject *po, vinfo_t *self, long closure)
+{
+    return PsycoObject_Type(po, self);
+}
+
+/* A call of object.__getattribute__, __setattr__, __delattr__ or
+   __init__ (wrapperdescr_call, then wrap_binaryfunc, wrap_setattr,
+   wrap_delattr or wrap_init) with no keywords: the generic load or store,
+   compiled, for a name known now, and __init__ with no other argument
+   None (object_init's errors are for more), so that the instance stays as
+   it is. A wrapper not known now (one from a closure's cell, as
+   dataclasses' frozen __init__ has object's __setattr__) is checked at run
+   time to be object's one for the number of arguments. Any other call of
+   a wrapper is CPython's. */
+static PyObject *object_wrapper_by_args[4];
+
 static vinfo_t *
 pwrapperdescr_call(PsycoObject *po, vinfo_t *func, vinfo_t *args, vinfo_t *kw)
 {
@@ -9029,10 +9094,30 @@ pwrapperdescr_call(PsycoObject *po, vinfo_t *func, vinfo_t *args, vinfo_t *kw)
     PyTypeObject *tp;
     int n = PsycoTuple_Load(args), r;
     bool del;
-    if (!is_compiletime(func->source) || n < 2 || !psyco_knowntobe(kw, 0))
+    if (n < 1 || !psyco_knowntobe(kw, 0))
         goto generic;
-    d = (PyWrapperDescrObject *)CompileTime_Get(func->source)->value;
-    if (object_hook((PyObject *)d, NULL) == NULL)
+    if (is_compiletime(func->source))
+        d = (PyWrapperDescrObject *)CompileTime_Get(func->source)->value;
+    else if (is_runtime(func->source) && n <= 3 &&
+             object_wrapper_by_args[n] != NULL) {
+        condition_code_t cc =
+            integer_cmp_i(po, func, (long)object_wrapper_by_args[n], Py_NE);
+        if (cc == CC_ERROR)
+            return NULL;
+        if (runtime_condition_f(po, cc))
+            goto generic;
+        d = (PyWrapperDescrObject *)object_wrapper_by_args[n];
+    }
+    else
+        goto generic;
+    if (object_method((PyObject *)d, NULL) == NULL)
+        goto generic;
+    if (d->d_wrapped == (void *)PyBaseObject_Type.tp_init) {
+        if (n != 1)
+            goto generic;
+        return psyco_vi_None();
+    }
+    if (n < 2)
         goto generic;
     self = PsycoTuple_GET_ITEM(args, 0);
     vname = PsycoTuple_GET_ITEM(args, 1);
@@ -9070,6 +9155,20 @@ psy_object_init(void)
        the one from Psyco */
     Psyco_DefineMeta(PyObject_GenericGetAttr, PsycoObject_GenericGetAttr);
     Psyco_DefineCallMeta(&PyWrapperDescr_Type, pwrapperdescr_call);
+    {
+        PyObject *od = le_type_dict(&PyBaseObject_Type);
+        object_new_method = PyDict_GetItemString(od, "__new__");
+        object_wrapper_by_args[1] =
+            object_method(PyDict_GetItemString(od, "__init__"), NULL);
+        object_wrapper_by_args[2] =
+            object_method(PyDict_GetItemString(od, "__getattribute__"), NULL);
+        object_wrapper_by_args[3] =
+            object_method(PyDict_GetItemString(od, "__setattr__"), NULL);
+        PyObject *d = PyDict_GetItemString(od, "__class__");
+        if (d != NULL && Py_TYPE(d) == &PyGetSetDescr_Type)
+            Psyco_DefineMeta(((PyGetSetDescrObject *)d)->d_getset->get,
+                             pobject_get_class);
+    }
     if (PyType_Ready(&MegaWitness_Type) < 0)
         OUT_OF_MEMORY();
     Psyco_DefineMeta(PyRangeIter_Type.tp_iter, PsycoObject_SelfIter);
