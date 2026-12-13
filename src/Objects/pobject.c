@@ -4670,7 +4670,8 @@ PsycoInstance_TemplateOk(PyTypeObject *tp)
     PyMemberDef *defs[INST_SLOTS_MAX];
     Py_ssize_t i;
     bool plain, members;
-    if (p == NULL || !(tp->tp_flags & Py_TPFLAGS_HEAPTYPE))
+    if (p == NULL || !(tp->tp_flags & Py_TPFLAGS_HEAPTYPE) ||
+        tp->tp_dealloc != p->tp_dealloc)
         return false;
     plain = instance_has_dict(tp) && no_members(tp);
     members = !plain && class_members(tp, defs) >= 0;
