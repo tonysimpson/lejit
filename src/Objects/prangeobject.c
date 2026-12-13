@@ -331,19 +331,22 @@ prange_iter(PsycoObject *po, vinfo_t *v)
                              len);
 }
 
-DEFINEFN
-int
-PsycoRange_Reversed(PsycoObject *po, vinfo_t *v, vinfo_t **result)
+static PyCFunction range_reverse;
+
+/* range.__reversed__: of a virtual range, a virtual iterator */
+static vinfo_t *
+prange_reverse(PsycoObject *po, vinfo_t *v, vinfo_t *noarg)
 {
-    vinfo_t *len, *last, *span, *start, *step, **items;
+    vinfo_t *len, *last, *span, *start, *step, *result, **items;
     if (v->source != VirtualTime_New(&psyco_computed_range))
-        return 0;
+        return psyco_generic_call(po, range_reverse, CfCommonNewRefPyObject,
+                                  "vl", v, 0L);
     items = v->array->items;
     /* range_reverse: from start + (len - 1) * step by -step; every word
        is one digit, so none of it overflows */
     len = range_len(po, items);
     if (len == NULL)
-        return -1;
+        return NULL;
     last = integer_add_i(po, len, -1, false);
     span = last != NULL ? integer_mul(po, last, items[iVRANGE_STEP], false)
                         : NULL;
@@ -355,11 +358,11 @@ PsycoRange_Reversed(PsycoObject *po, vinfo_t *v, vinfo_t **result)
     if (step == NULL) {
         vinfo_xdecref(start, po);
         vinfo_decref(len, po);
-        return -1;
+        return NULL;
     }
-    *result = rangeiter_virtual(po, start, step, len);
+    result = rangeiter_virtual(po, start, step, len);
     vinfo_decref(step, po);
-    return 1;
+    return result;
 }
 
 /* rangeiter_next */
@@ -465,6 +468,8 @@ psy_rangeobject_init(void)
     range_iter = PyRange_Type.tp_iter;
     Psyco_DefineMeta(range_iter, prange_iter);
     Psyco_DefineMeta(PyRangeIter_Type.tp_iternext, prangeiter_next);
+    range_reverse = Psyco_DefineMethodFn(&PyRange_Type, "__reversed__",
+                                         METH_NOARGS, prange_reverse);
     /* ranges are immutable, iterators not: both are forced across calls,
        so that f(r) is r holds */
     INIT_SVIRTUAL_NOCALL(psyco_computed_range, compute_range, 4);

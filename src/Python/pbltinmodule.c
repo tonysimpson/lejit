@@ -1085,16 +1085,6 @@ ptype_call(PsycoObject *po, vinfo_t *vtype, vinfo_t *varg, vinfo_t *vkw)
             return range_call(po, vtype, varg, vkw, n);
         goto fallback;
     }
-    /* reversed(range(...)): range is immutable, so its __reversed__ is
-       range_reverse */
-    if (m != 0 && t == (PyObject *)&PyReversed_Type &&
-        psyco_knowntobe(vkw, 0) && PsycoTuple_Load(varg) == 1) {
-        int r = PsycoRange_Reversed(po, PsycoTuple_GET_ITEM(varg, 0), &x);
-        if (r < 0)
-            return NULL;
-        if (r > 0)
-            return x;
-    }
     /* set(), list(), tuple() and dict(): what the empty display makes */
     if (m != 0 && psyco_knowntobe(vkw, 0) && PsycoTuple_Load(varg) == 0) {
         if (t == (PyObject *)&PySet_Type)

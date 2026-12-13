@@ -821,20 +821,25 @@ le_standin_builtin(PyObject *cls)
 }
 
 /* a builtin's call is the standin's, but in a standin, whose own calls of
-   the builtin (__real__'s) are CPython's */
+   the builtin (__real__'s) are CPython's. A builtin type may have a class
+   standing for its objects and a function standing for its calls (reversed,
+   whose call may give another type's object): the call is the function's. */
 DEFINEFN PyObject *
 le_standin_of(PsycoObject *po, vinfo_t *callable)
 {
-    PyObject *b;
+    PyObject *b, *found = NULL;
     int i;
     if (nstandins == 0 || !is_compiletime(callable->source) ||
         le_standin_code(po->pr.co))
         return NULL;
     b = (PyObject *)CompileTime_Get(callable->source)->value;
     for (i = 0; i < nstandins; i++)
-        if (standin_builtin[i] == b)
-            return standin_obj[i];
-    return NULL;
+        if (standin_builtin[i] == b) {
+            found = standin_obj[i];
+            if (!PyType_Check(found))
+                break;
+        }
+    return found;
 }
 
 /* the standin of method 'ml' (its C function) of 'self', where compiled
@@ -886,7 +891,11 @@ le_standin_add(PyObject *self, PyObject *args)
                         "lejit: every standin is in one file");
         return NULL;
     }
-    for (i = 0; i < nstandins && standin_builtin[i] != b; i++);
+    /* a class and a function of the same builtin are both kept */
+    for (i = 0;
+         i < nstandins && (standin_builtin[i] != b ||
+                           PyType_Check(standin_obj[i]) != PyType_Check(o));
+         i++);
     if (i == STANDINS_MAX) {
         PyErr_SetString(PyExc_ValueError, "lejit: too many standins");
         return NULL;
@@ -922,6 +931,34 @@ le_standin_real(PyObject *self, PyObject *o)
         (real_name = PyUnicode_InternFromString("__real__")) == NULL)
         return NULL;
     return PyObject_CallMethodObjArgs(o, real_name, NULL);
+}
+
+/* lejit._core._reverse_iter(tp, seq, index): a new object of tp, reversed
+   or list_reverseiterator, holding seq (None: it has ended) and index as
+   they are, for a standin's __real__: reversed() would call seq's methods
+   again, and __setstate__ moves the index into the list's length */
+DEFINEFN PyObject *
+le_standin_reverse_iter(PyObject *self, PyObject *args)
+{
+    PyTypeObject *tp;
+    PyObject *seq;
+    Py_ssize_t index;
+    reverseiterobject *r;
+    if (!PyArg_ParseTuple(args, "O!On", &PyType_Type, &tp, &seq, &index))
+        return NULL;
+    if ((tp != &PyReversed_Type && tp != &PyListRevIter_Type) ||
+        (tp == &PyListRevIter_Type && seq != Py_None && !PyList_Check(seq))) {
+        PyErr_BadInternalCall();
+        return NULL;
+    }
+    r = PyObject_GC_New(reverseiterobject, tp);
+    if (r == NULL)
+        return NULL;
+    r->index = index;
+    r->seq = seq == Py_None ? NULL : seq;
+    Py_XINCREF(r->seq);
+    PyObject_GC_Track((PyObject *)r);
+    return (PyObject *)r;
 }
 
 /* lejit._core._stepped(x): whether a consumer standin steps x in Python,
