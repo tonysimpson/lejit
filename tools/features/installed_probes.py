@@ -1245,6 +1245,20 @@ def LIST_INIT_SIZES():
 
 
 @probe
+def LIST_REVITER_ENDS_KEEPING_LIST():
+    """a list's reverse iterator stepped past its first item still has the
+    list: __setstate__ moves it back (run)"""
+    r = reversed([1])
+    next(r)
+    next(r, None)
+    r.__setstate__(0)
+    got = list(r)
+    if got not in ([], [1]):
+        raise Unanswered('the iterator gave %r' % got)
+    return got == [1], 'the iterator gave %r after __setstate__(0)' % got
+
+
+@probe
 def TUPLE_LENGTH_HINT():
     """tuple(x) calls x.__len__ (run)"""
     calls = []

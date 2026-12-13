@@ -85,7 +85,9 @@ def _orders(fn, n):
     for i in range(1, 10):
         for j in range(1, 10):
             out.append(fn([i, j] * n))
-    out.append(fn(list(range(10)) * n))
+    # a display: list(range(10)) of a virtual range, known better, reaches
+    # the loop head in fewer states
+    out.append(fn([0, 1, 2, 3, 4, 5, 6, 7, 8, 9] * n))
     return out
 
 

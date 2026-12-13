@@ -663,6 +663,8 @@ msg('DICT_ITEM_NOTE', "the note on dict(x)'s error for an item that isn't "
     'try:\n    dict([(1, 2)] * args[0] + [1])\n'
     'except TypeError as e:\n    raise TypeError(e.__notes__[0])',
     [I('zd')], ints=[[7], [9]], requires=_DICT_ITEM_NOTED)
+msg('NOT_REVERSIBLE', "reversed() of an object that isn't a sequence",
+    'TypeError', 'reversed(args[0]())', [T()])
 msg('JOIN_NOT_ITERABLE', "str.join() of something that isn't iterable",
     'TypeError', "''.join(1)", text=True)
 msg('BYTES_JOIN_NOT_ITERABLE', "bytes.join() of something that isn't "
