@@ -1,5 +1,5 @@
 /*
- * Metas for member and method descriptor __get__, reached from
+ * Metas for member, getset and method descriptor __get__, reached from
  * pobject.c:generic_getattr through Psyco_META3 with the argument format
  * "lvl": (po, PyObject *descr, vinfo_t *obj, PyTypeObject *type). They skip
  * descrobject.c's descr_check; generic_getattr uses them only when obj's
@@ -115,10 +115,24 @@ pmethod_get(PsycoObject *po, PyMethodDescrObject *descr, vinfo_t *obj,
     return PsycoCFunction_New(po, descr->d_method, obj);
 }
 
+/* getset_get: the getter through its meta, where it has one */
+static vinfo_t *
+pgetset_get(PsycoObject *po, PyGetSetDescrObject *descr, vinfo_t *obj,
+            PyTypeObject *type)
+{
+    getter get = descr->d_getset->get;
+    if (get != NULL && Psyco_Lookup(get) != NULL)
+        return Psyco_META2(po, get, CfCommonNewRefPyObject, "vl", obj,
+                           descr->d_getset->closure);
+    return psyco_generic_call(po, PyGetSetDescr_Type.tp_descr_get,
+                              CfCommonNewRefPyObject, "lvl", descr, obj, type);
+}
+
 INITIALIZATIONFN
 void
 psy_descrobject_init(void)
 {
+    Psyco_DefineMeta(PyGetSetDescr_Type.tp_descr_get, pgetset_get);
     Psyco_DefineMeta(PyMemberDescr_Type.tp_descr_get, member_get);
     Psyco_DefineMeta(PyMethodDescr_Type.tp_descr_get, pmethod_get);
 #ifdef METH_METHOD

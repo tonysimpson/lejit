@@ -163,13 +163,15 @@ EXTERNFN void
 cimpl_type_lookup_changed(PyTypeObject *tp, PyObject *name, PyObject *descr);
 
 /* super(class, self).name for the builtin super (LOAD_SUPER_ATTR, or a
-   call of super with no arguments and a load), resolved while compiling
-   where CPython's lookup would find a Python function, or object's
-   __getattribute__, __setattr__ or __delattr__: a class, and self an
-   instance of it whose type is known. 1 with *f the function (to call
-   with self, or, a Python function, to bind to it), under a guard of self's
-   type, as Psyco_TypeLookup's, on the lookup in its MRO after class; 0 to load
-   as CPython does; -1 on error. 'key' is an address of the site's. */
+   call of super and a load), resolved while compiling where CPython's
+   lookup would find a Python function or one of object's own methods
+   (pobject.c:object_method): a class, and self an instance of it whose
+   type is known, or a subclass of it known now. 1 with *f the function (to
+   call with self, or, a Python function, to bind to it); 2 with *f the
+   attribute itself, which binds to nothing (object.__new__); under a
+   guard of the start type, as Psyco_TypeLookup's, on the lookup in its MRO
+   after class; 0 to load as CPython does; -1 on error. 'key' is an address
+   of the site's. */
 EXTERNFN int
 PsycoObject_SuperMethod(PsycoObject *po, vinfo_t *vclass, vinfo_t *self,
                         PyObject *name, void *key, PyObject **f);
@@ -301,6 +303,9 @@ EXTERNVAR bool psyco_cs_load_respawn;
 
 EXTERNFN vinfo_t *
 PsycoObject_RichCompare(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op);
+/* type(v), and object.__class__'s getter: v's type */
+EXTERNFN vinfo_t *
+PsycoObject_Type(PsycoObject *po, vinfo_t *v);
 /* Objects/object.c:PyObject_Hash; the result is a Py_hash_t word */
 EXTERNFN vinfo_t *
 PsycoObject_Hash(PsycoObject *po, vinfo_t *v);

@@ -3926,7 +3926,9 @@ cimpl_load_super_attr(PyObject *global_super, PyObject *class, PyObject *self,
 /* super(class, self).name resolved while compiling
    (PsycoObject_SuperMethod), for the site whose next instruction is at
    'site': 1 with *res the function, to call with self, for a method load,
-   else the bound method its __get__ makes; 0 to load as CPython does; -1 */
+   else the bound method its __get__ makes; 2 with *res the attribute,
+   which binds to nothing (a method load pushes it with its NULL); 0 to
+   load as CPython does; -1 */
 static int
 super_attr_known(PsycoObject *po, vinfo_t *vclass, vinfo_t *self,
                  PyObject *name, bool method, int site, vinfo_t **res)
@@ -3937,14 +3939,14 @@ super_attr_known(PsycoObject *po, vinfo_t *vclass, vinfo_t *self,
         po, vclass, self, name, (void *)(le_code(po->pr.co).bytes + site), &f);
     if (found <= 0)
         return found;
-    /* bound to self, object's attribute hooks are method-wrappers */
-    if (!method && !PyFunction_Check(f))
+    /* bound to self, object's methods are method-wrappers */
+    if (found == 1 && !method && !PyFunction_Check(f))
         return 0;
     Py_INCREF(f);
     v = vinfo_new(CompileTime_NewSk(sk_new((long)f, SkFlagPyObj)));
-    if (method) {
+    if (method || found == 2) {
         *res = v;
-        return 1;
+        return found;
     }
     *res = PsycoMethod_New(v, self);
     vinfo_decref(v, po);
@@ -4022,19 +4024,22 @@ pending_super_new(PsycoObject *po, vinfo_t **callable_at)
     return 1;
 }
 
-/* super().name where CPython's bytecode calls super with no arguments,
-   the callable in *callable_at, and then loads the attribute (LOAD_ATTR)
-   or method (LOAD_METHOD) at next_instr: super_attr_known with the
-   pending super's class and first argument. 1 with *res, *self the self
-   to push after it for a method load (else NULL) and *after the
+/* super().name or super(class, self).name where CPython's bytecode calls
+   super with no arguments or with two ('args', the two on the stack), the
+   callable in *callable_at, and then loads the attribute (LOAD_ATTR) or
+   method (LOAD_METHOD) at next_instr: super_attr_known with the pending
+   super's class and first argument, or with the two. 1 with *res, *self
+   the self to push after it for a method load (else NULL), *with_null
+   whether a method load pushes *res with its NULL instead, and *after the
    instruction after the load; 0 to call super as CPython does; -1. */
 static int
-super_call_known(PsycoObject *po, vinfo_t **callable_at, int next_instr,
-                 vinfo_t **res, vinfo_t **self, int *after)
+super_call_known(PsycoObject *po, vinfo_t **callable_at, vinfo_t **args,
+                 int nargs, int next_instr, vinfo_t **res, vinfo_t **self,
+                 bool *with_null, int *after)
 {
     le_code_t c = le_code(po->pr.co);
     le_instr_t in;
-    vinfo_t *v;
+    vinfo_t *v, *vclass, *vself;
     int r;
     if (next_instr >= c.size)
         return 0;
@@ -4042,26 +4047,36 @@ super_call_known(PsycoObject *po, vinfo_t **callable_at, int next_instr,
     if (in.op != LOAD_ATTR && in.op != LOAD_METHOD)
         return 0;
     v = *callable_at;
-    if (!is_virtualtime(v->source) ||
-        VirtualTime_Get(v->source) != &pending_super) {
-        r = pending_super_new(po, callable_at);
-        if (r <= 0)
-            return r;
-        v = *callable_at;
+    if (nargs == 2) {
+        if (!psyco_knowntobe(v, (long)&PySuper_Type))
+            return 0;
+        vclass = args[0];
+        vself = args[1];
     }
-    r = super_attr_known(po, v->array->items[iSUPER_CLASS],
-                         v->array->items[iSUPER_SELF],
+    else {
+        if (!is_virtualtime(v->source) ||
+            VirtualTime_Get(v->source) != &pending_super) {
+            r = pending_super_new(po, callable_at);
+            if (r <= 0)
+                return r;
+            v = *callable_at;
+        }
+        vclass = v->array->items[iSUPER_CLASS];
+        vself = v->array->items[iSUPER_SELF];
+    }
+    r = super_attr_known(po, vclass, vself,
                          PyTuple_GET_ITEM(po->pr.co->co_names, in.arg),
                          in.op == LOAD_METHOD, in.next, res);
-    if (r == 0 && !compute_vinfo(v, po))
+    if (r < 0 || (r == 0 && nargs == 0 && !compute_vinfo(v, po)))
         return -1;
     *self = NULL;
-    if (r > 0 && in.op == LOAD_METHOD) {
-        *self = v->array->items[iSUPER_SELF];
+    *with_null = r == 2 && in.op == LOAD_METHOD;
+    if (r == 1 && in.op == LOAD_METHOD) {
+        *self = vself;
         vinfo_incref(*self);
     }
     *after = in.next;
-    return r;
+    return r > 0;
 }
 
 /* the end of ceval.c GET_AITER: iter must have __anext__ */
@@ -7945,6 +7960,11 @@ compile_attributes_and_globals(PsycoObject *po, int opcode, int oparg,
                 POP(self);
                 POP_DECREF();
                 POP_DECREF();
+                if (found == 2 && (oparg & 1)) {
+                    vinfo_decref(self, po);
+                    PUSH_WITH_NULL(v);
+                    goto fine;
+                }
                 PUSH(v);
                 if (oparg & 1)
                     PUSH(self);
@@ -9644,6 +9664,7 @@ compile_calls(PsycoObject *po, int opcode, int oparg, int target,
     vinfo_t *x, *super_self;
     int next_instr = *next_instr_io;
     int ended, found, super_after, super_pop;
+    bool super_null;
     /* some versions have no case that uses these */
     (void)co;
 
@@ -9783,13 +9804,14 @@ compile_calls(PsycoObject *po, int opcode, int oparg, int target,
                 callable_at =
                     STACK_POINTER() -
                     (oparg + 1 + kw + (null && LE_HAS_CALLABLE_UNDER_NULL));
-            if (!ex && !kw && oparg == 0) {
-                /* super, and its NULL if it has one */
-                found = super_call_known(po, callable_at, next_instr, &x,
-                                         &super_self, &super_after);
+            if (!ex && !kw && (oparg == 0 || oparg == 2)) {
+                /* super, its NULL if it has one, and its arguments */
+                found = super_call_known(
+                    po, callable_at, STACK_POINTER() - oparg, oparg,
+                    next_instr, &x, &super_self, &super_null, &super_after);
                 if (found < 0)
                     break;
-                super_pop = 1 + null;
+                super_pop = 1 + null + oparg;
                 if (found)
                     goto super_known;
             }
@@ -9826,7 +9848,10 @@ compile_calls(PsycoObject *po, int opcode, int oparg, int target,
            LOAD_SUPER_ATTR: the load's place may have been a merge point */
         super_known:
             while (super_pop--) POP_DECREF();
-            PUSH(x);
+            if (super_null)
+                PUSH_WITH_NULL(x);
+            else
+                PUSH(x);
             if (super_self != NULL)
                 PUSH(super_self);
             next_instr = super_after;
