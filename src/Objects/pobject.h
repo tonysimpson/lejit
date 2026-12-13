@@ -597,26 +597,49 @@ PsycoInstance_MakeCompactBut(PsycoObject *po, vinfo_array_t *a,
    PsycoInstance_IsShared: whether v is one. PsycoInstance_Shareable:
    whether virtual instance v can be: not shared yet, with no home and not
    a standin's. PsycoInstance_Share: v shared, the address of its word
-   'vaddr' (consumed). PsycoInstance_Unshare: v the frame's alone again,
+   'vaddr' (consumed). PsycoInstance_ShareWritten: what this frame knows
+   of its writes into shared v (pobject.c:iINST_WRITTEN), -1 for none, for
+   PsycoInstance_Take; the callee is given v as the call's 'index'-th,
+   written in no slot. PsycoInstance_Unshare: v the frame's alone again,
    where no frame has seen the word. PsycoInstance_WordOwned: the word at
    stack depth 'word', with the count it owns, for the call's record (a
    hand-off lets go of it). PsycoInstance_Take, after the call, for v
    shared by it: v becomes the block the word holds, if a frame of the
-   call made one, else stays virtual, the frame's alone again where it
-   pushed the word at stack depth 'word' (else 'word' is -1, and v stays
-   shared with the frame that did); false on an error. */
+   call made one, else stays virtual with the fields the call wrote
+   ('written': NULL, or one new value or NULL per slot), the frame's
+   alone again where it pushed the word at stack depth 'word' (else
+   'word' is -1, and v stays shared with the frame that did, written in
+   the slots of 'saved', ShareWritten's, and those the call wrote); false
+   on an error. */
 EXTERNFN bool
 PsycoInstance_IsShared(vinfo_t *v);
 EXTERNFN bool
 PsycoInstance_Shareable(vinfo_t *v);
 EXTERNFN void
 PsycoInstance_Share(vinfo_t *v, vinfo_t *vaddr);
+EXTERNFN long
+PsycoInstance_ShareWritten(PsycoObject *po, vinfo_t *v, int index);
 EXTERNFN void
 PsycoInstance_Unshare(PsycoObject *po, vinfo_t *v);
 EXTERNFN vinfo_t *
 PsycoInstance_WordOwned(int word);
 EXTERNFN bool
-PsycoInstance_Take(PsycoObject *po, vinfo_t *v, int word);
+PsycoInstance_Take(PsycoObject *po, vinfo_t *v, int word, long saved,
+                   vinfo_t *written);
+/* For the shared instances a frame wrote (pycheader.h:INDEX_LOC_SHARED's
+   'holder', or NULL), at its return. PsycoInstance_Writes: what it wrote
+   into them, for its return context, in *out: NULL if nothing, else a
+   value whose item i is NULL where the holder's i-th has no writes, else
+   one whose item s is the value written into slot s, or NULL; 1 if
+   anything was written, 0 if not, -1 on an error. Values written that
+   hold virtual instances are made compact first.
+   PsycoInstance_WritesCompact: each written one made compact through its
+   word instead, where the return can't carry the writes (an error, a
+   return as an object); false on an error. */
+EXTERNFN int
+PsycoInstance_Writes(PsycoObject *po, vinfo_t *holder, vinfo_t **out);
+EXTERNFN bool
+PsycoInstance_WritesCompact(PsycoObject *po, vinfo_t *holder);
 /* the names of virtual or compact instance v's attributes, in the order
    its dict would hold them, a new tuple in *names: 1; 0 where v isn't one
    (or C code made it real); -1 on an error */

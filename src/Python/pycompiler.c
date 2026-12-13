@@ -5702,6 +5702,16 @@ exit_function(PsycoObject *po)
             retsource != SOURCE_DUMMY && retsource != po->pr.val->source;
     }
     else {
+        /* what the frame wrote into the instances its caller shares with
+           it goes compact through their words, as its error's context
+           carries nothing */
+        if (!PsycoInstance_WritesCompact(po, LOC_SHARED))
+            return NULL;
+        if (LOC_SHARED != NULL) {
+            vinfo_t *holder = LOC_SHARED;
+            LOC_SHARED = NULL;
+            vinfo_decref(holder, po);
+        }
         if (!compute_and_raise_exception(po))
             return NULL;
         /* PEP 479, as gen_send_ex: StopIteration leaving a fused generator
