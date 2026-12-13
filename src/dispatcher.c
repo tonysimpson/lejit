@@ -2386,7 +2386,7 @@ site_enter(le_return_site_t *site, long k, long *saved)
     if (k == LE_RETURN_ERROR || k == LE_GEN_THROW_IN ||
         k == LE_GEN_AWAIT_PAUSE || i >= 0 ||
         site->versions < LE_RETURN_VERSIONS ||
-        le_return_shape_writes(t->shapes[k]))
+        le_return_shape_shares(t->shapes[k]))
         return site_version(site, i, k);
     /* the general context: the version compiled for an object, which is
        the inline context's if that is the object, but for a generator's,

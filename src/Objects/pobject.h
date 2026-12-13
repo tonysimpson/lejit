@@ -638,6 +638,28 @@ PsycoInstance_Take(PsycoObject *po, vinfo_t *v, int word, long saved,
    return as an object); false on an error. */
 EXTERNFN int
 PsycoInstance_Writes(PsycoObject *po, vinfo_t *holder, vinfo_t **out);
+/* A virtual instance returned from a compiled call that isn't inlined
+   goes back in its parts (x64/iencoding.c:vr_walk). One the call shares
+   goes back as itself: PsycoInstance_SharedIndex gives its index among
+   the instances the call shares (psyfunc.c:share_instances), -1 for one
+   not shared. Another, where PsycoInstance_Shareable, goes back as its
+   item i says (PsycoInstance_ReturnedItem): dropped, as it is (a known
+   constant), or as a field holding an object; the caller's copy is the
+   instance, as nothing has seen it. */
+#define LE_INSTANCE_ITEM_NONE 0
+#define LE_INSTANCE_ITEM_KNOWN 1
+#define LE_INSTANCE_ITEM_FIELD 2
+EXTERNFN int
+PsycoInstance_SharedIndex(vinfo_t *v);
+EXTERNFN int
+PsycoInstance_ReturnedItem(int i);
+/* Before virtual instance v goes back in its parts: each field holding
+   an int constant CPython caches, or a float constant, made a virtual
+   one of its word, as a store into a slot keeps it (pobject.c:
+   slot_kind), so that the caller's copy keeps it as a number; false on
+   an error */
+EXTERNFN bool
+PsycoInstance_ReturnFields(PsycoObject *po, vinfo_t *v);
 EXTERNFN bool
 PsycoInstance_WritesCompact(PsycoObject *po, vinfo_t *holder);
 /* the names of virtual or compact instance v's attributes, in the order
