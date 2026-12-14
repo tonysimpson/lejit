@@ -792,6 +792,7 @@ pslot_mp_ass_subscript(PsycoObject *po, vinfo_t *self, vinfo_t *key,
     PyTypeObject *ts = Psyco_KnownType(self);
     PyObject *m = NULL;
     vinfo_t *args[2], *r;
+    struct inline_step_s step;
     objobjargproc f;
     if (ts == NULL || ts->tp_as_mapping == NULL || po->pr.class_unchecked)
         goto generic;
@@ -817,7 +818,13 @@ pslot_mp_ass_subscript(PsycoObject *po, vinfo_t *self, vinfo_t *key,
         goto generic;
     args[0] = key;
     args[1] = value;
-    r = psyco_call_special_n(po, m, self, args, value != NULL ? 2 : 1, NULL);
+    step.fn = result_step;
+    step.no = 0;
+    step.nsaved = 0;
+    r = psyco_call_with_step(
+        po, m, self, args, value != NULL ? 2 : 1, &step,
+        po->pr.inline_op == (const void *)PsycoObject_SetItem &&
+            po->pr.inline_a == self);
     if (r == NULL)
         return NULL;
     vinfo_decref(r, po);

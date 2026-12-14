@@ -8108,7 +8108,14 @@ compile_operators(PsycoObject *po, int opcode, int oparg, int target,
             container = NTOP(2);
             v = NTOP(3);
             sub = unfolded_slice(container, NTOP(1));
+            /* a Python __setitem__ may be inlined, its body returning into
+               the instruction's end */
+            po->pr.inline_tail = LE_INLINE_CONT_OP | LE_INLINE_CONT_DROP | 3;
+            po->pr.inline_op = (const void *)PsycoObject_SetItem;
+            po->pr.inline_a = container;
             err = PsycoObject_SetItem(po, container, sub, v);
+            po->pr.inline_tail = 0;
+            po->pr.inline_op = NULL;
             po->pr.proxy_write = may_write_locals_proxy(container);
             vinfo_decref(sub, po);
             if (!err) {
@@ -8126,7 +8133,12 @@ compile_operators(PsycoObject *po, int opcode, int oparg, int target,
             vinfo_t *sub;
             container = NTOP(2);
             sub = unfolded_slice(container, NTOP(1));
+            po->pr.inline_tail = LE_INLINE_CONT_OP | LE_INLINE_CONT_DROP | 2;
+            po->pr.inline_op = (const void *)PsycoObject_SetItem;
+            po->pr.inline_a = container;
             err = PsycoObject_DelItem(po, container, sub);
+            po->pr.inline_tail = 0;
+            po->pr.inline_op = NULL;
             po->pr.proxy_write = may_write_locals_proxy(container);
             vinfo_decref(sub, po);
             if (!err) {

@@ -6,7 +6,8 @@
 # while, not): its bool decides, and a result that isn't one raises
 # CPython's TypeError. A property's getter in the load: its result is the
 # attribute, called where the load is a method call's, and an
-# AttributeError it raises is the load's.
+# AttributeError it raises is the load's. __setitem__ and __delitem__ in
+# the store and the delete, slices included.
 import traceback
 
 
@@ -162,7 +163,37 @@ def properties(n):
     return out
 
 
+class S:
+    def __init__(self):
+        self.log = []
+
+    def __setitem__(self, k, v):
+        if k == 'bad':
+            raise KeyError(k)
+        self.log.append(('set', k, v))
+        return 'ignored'
+
+    def __delitem__(self, k):
+        self.log.append(('del', k))
+
+
+def item_stores(n):
+    s = S()
+    out = []
+    for i in range(n):
+        s[i] = i * 2
+        s[i:i + 2] = 'ab'
+        del s[i]
+        del s[:i]
+        try:
+            s['bad' if i % 3 == 0 else 'ok'] = i
+        except KeyError as e:
+            out.append(('KeyError', str(e)))
+    return s.log, out
+
+
 CASES = [
+    ('item_stores', [(7,)], {}),
     ('properties', [(12,)], {}),
     ('truths', [(20,)], {}),
     ('bad_truths', [(9,)], {}),
