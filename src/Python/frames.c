@@ -9018,6 +9018,12 @@ le_handoff_returned(long *sp, long *saved, long k)
     *slot = (char *)ret;
     held->handoff_ret = NULL;
     d = rec->count - 1;
+    /* a level inner than the call's, which returned into it, goes on
+       nowhere: what a gc lister built for it goes */
+    for (j = d + 1; j <= LE_INLINE_DEPTH; j++)
+        if (held->level[j].frame == NULL && held->level[j].written != NULL)
+            written_free(level_written_take(&held->level[j]),
+                         n_locals_plus(level_code(&held->level[j])));
     /* a C function leaves no context */
     if (!rec->site)
         k = 0;
