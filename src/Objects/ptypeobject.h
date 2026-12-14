@@ -18,8 +18,10 @@ psyco_heap_type_call(PsycoObject *po, PyTypeObject *tp, vinfo_t *vtype,
 EXTERNFN PyObject *
 psyco_object_new_checked(PyTypeObject *tp);
 
-/* An attribute of a virtual or compact instance's class, looked up on the
-   class as ceval's special lookups do, behind a guard of the class: 1 with
+/* An attribute of a virtual or compact instance's class (for __enter__
+   and __exit__, of any object of a heap type, its type promoted), looked
+   up on the class as ceval's special lookups do, behind a guard of the
+   class: 1 with
    *f what the class has, borrowed (NULL for none); 0 where it isn't known
    now (the class changed, or not a block): CPython's code is to look it
    up; -1 on an error */

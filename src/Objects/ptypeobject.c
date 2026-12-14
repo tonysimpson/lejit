@@ -1526,6 +1526,14 @@ PsycoInstance_ClassAttr(PsycoObject *po, vinfo_t *self, int which,
         if (r <= 0)
             return r;
     }
+    else if (which == LE_SPECIAL_ENTER || which == LE_SPECIAL_EXIT) {
+        /* a with's manager, in the frame: of the type it has */
+        tp = Psyco_NeedType(po, self);
+        if (tp == NULL)
+            return -1;
+        if (!(tp->tp_flags & Py_TPFLAGS_HEAPTYPE))
+            return 0;
+    }
     else
         return 0;
     /* an address of the class's own, one for each name */

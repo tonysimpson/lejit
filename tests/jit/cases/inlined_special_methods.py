@@ -7,7 +7,8 @@
 # CPython's TypeError. A property's getter in the load: its result is the
 # attribute, called where the load is a method call's, and an
 # AttributeError it raises is the load's. __setitem__ and __delitem__ in
-# the store and the delete, slices included.
+# the store and the delete, slices included. A with's __enter__ and
+# __exit__ on a manager made outside, its class changed between uses.
 import traceback
 
 
@@ -192,7 +193,56 @@ def item_stores(n):
     return s.log, out
 
 
+class M:
+    def __init__(self, log):
+        self.log = log
+
+    def __enter__(self):
+        self.log.append('enter')
+        return len(self.log)
+
+    def __exit__(self, t, v, tb):
+        self.log.append(('exit', t and t.__name__))
+        return t is KeyError
+
+
+def _other_exit(self, t, v, tb):
+    self.log.append(('other', t and t.__name__))
+    return False
+
+
+def managed(m, n):
+    out = []
+    for i in range(n):
+        try:
+            with m as x:
+                out.append(x)
+                if i % 3 == 1:
+                    raise KeyError(i)
+                if i % 3 == 2:
+                    raise ValueError(i)
+        except ValueError:
+            out.append('ValueError')
+    return out
+
+
+def managers(n):
+    log = []
+    m = M(log)
+    r = managed(m, n)
+    M.__exit__, old = _other_exit, M.__exit__
+    try:
+        try:
+            r2 = managed(m, 3)
+        except KeyError:
+            r2 = 'KeyError'
+    finally:
+        M.__exit__ = old
+    return r, r2, log
+
+
 CASES = [
+    ('managers', [(6,)], {}),
     ('item_stores', [(7,)], {}),
     ('properties', [(12,)], {}),
     ('truths', [(20,)], {}),
