@@ -1297,6 +1297,9 @@ typedef struct {
 } rec_slots_t;
 #define REC_SLOTS_BITS 10
 static rec_slots_t rec_slots[1 << REC_SLOTS_BITS];
+/* the entries in use, which the forget clears */
+static unsigned short rec_slots_used[1 << REC_SLOTS_BITS];
+static int rec_slots_nused;
 
 static rec_slots_t *
 record_slots(le_call_record_t *r)
@@ -1307,8 +1310,19 @@ record_slots(le_call_record_t *r)
     frame_values_t b = {NULL, 0, 0, false, true};
     rec_slot_t *slots;
     int i;
-    if (e->r == r)
+    if (e->r == r && e->slots != NULL)
         return e;
+    /* made at a record's second use: most are read once before the
+       table is forgotten */
+    if (e->r != r) {
+        if (e->r == NULL)
+            rec_slots_used[rec_slots_nused++] =
+                (unsigned short)(e - rec_slots);
+        PyMem_Free(e->slots);
+        e->slots = NULL;
+        e->r = r;
+        return NULL;
+    }
     record_collect_all(r, NULL, &b);
     slots = PyMem_Malloc(b.n * sizeof(rec_slot_t) + 1);
     if (b.failed || slots == NULL) {
@@ -1322,8 +1336,6 @@ record_slots(le_call_record_t *r)
         slots[i].owned = (char)b.v[i].owned;
     }
     PyMem_Free(b.v);
-    PyMem_Free(e->slots);
-    e->r = r;
     e->slots = slots;
     e->n = b.n;
     return e;
@@ -1332,11 +1344,11 @@ record_slots(le_call_record_t *r)
 static void
 record_slots_forget(void)
 {
-    int i;
-    for (i = 0; i < (1 << REC_SLOTS_BITS); i++) {
-        rec_slots[i].r = NULL;
-        PyMem_Free(rec_slots[i].slots);
-        rec_slots[i].slots = NULL;
+    while (rec_slots_nused > 0) {
+        rec_slots_t *e = &rec_slots[rec_slots_used[--rec_slots_nused]];
+        e->r = NULL;
+        PyMem_Free(e->slots);
+        e->slots = NULL;
     }
 }
 
