@@ -5,6 +5,7 @@
 #include "Objects/pmethodobject.h"
 #include "Objects/pobject.h"
 #include "Objects/ptypeobject.h"
+#include "Objects/pstrbuild.h"
 #include "blockmem.h"
 #include "codemanager.h"
 #include "dispatcher.h"
@@ -47,6 +48,7 @@ initialize_all_files(void)
     psy_typeobject_init();
     psy_convert_init();
     psy_unicodeobject_init();
+    psy_strbuild_init();
     psy_searchobject_init();
     psy_weakrefobject_init();
     psyco_initmath();
@@ -705,6 +707,8 @@ static PyMethodDef module_methods[] = {
      "The object as code outside compiled code sees it."},
     {"_stepped", le_standin_stepped, METH_O,
      "Whether a consumer standin steps the object in Python."},
+    {"_join", le_standin_join, METH_VARARGS,
+     "sep.join(x) for a str or bytes sep."},
     {"_reverse_iter", le_standin_reverse_iter, METH_VARARGS,
      "A reverse iterator of a sequence, at an index."},
     {"_frozen", le_standin_frozen, METH_O,

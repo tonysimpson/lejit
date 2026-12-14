@@ -72,7 +72,10 @@ method of a class whose metaclass is abc.ABCMeta (abc_classmethod); or a
 slice and a strip searched by startswith, endswith, find, rfind, count and
 `in` (str_search); or str views, slices, strip() and partition()'s,
 passed to inlined and compiled helpers and returned by one (str_parser),
-and bytes slices so (bytes_parser).
+and bytes slices so (bytes_parser); or strings built by +, f-strings,
+str(), % and str.format and only measured and compared (built_measured),
+made once a pass where C reads them (built_escapes, which EXPECT allows
+one allocation a pass), or grown by += (grown).
 Counts the object
 allocator's allocations outside compiles (testing.c:le_allocs_begin),
 blocks made real, and blocks C code made, after the loops are warm. That is speed, not a result:
@@ -981,6 +984,40 @@ def new_in_classmethod(n):
     return c
 
 
+# strings built from parts (pstrbuild.c): only measured and compared,
+# never made (built_measured); made once a pass, where C reads them
+# (built_escapes, EXPECT); grown by += in a buffer that is made again only
+# as it fills (grown)
+def built_measured(n):
+    a = 'ab'
+    c = 0
+    for i in range(n):
+        s = a + str(i % 10)
+        t = f'{a}-{i}'
+        u = '%s=%d' % (a, i)
+        v = '{}:{}'.format(i, a)
+        if s == 'ab3' or t == 'ab-7' or v == '1:ab':
+            c += 1
+        c += len(s) + len(t) + len(u) + len(v) + (s[0] == 'a')
+    return c
+
+
+def built_escapes(n):
+    a = 'ab'
+    c = 0
+    for i in range(n):
+        c += hash(f'{a}-{i}-{a}') & 1
+    return c
+
+
+def grown(n):
+    s = ''
+    for i in range(n):
+        s += 'ab'
+        s += str(i % 10)
+    return len(s)
+
+
 LINES = ['  name = value one  ', 'key=v', ' x =  y z ', 'caf\xe9 = cr\xe8me']
 
 
@@ -1170,9 +1207,12 @@ LOOPS = [char_scan, char_index, bytes_scan, fast_class, point, contains_hash, id
          hasattr_block, del_block, setattr_hook, instance_set, hashed_set,
          class_read, super_init, frozen_dataclass, own_new, new_in_classmethod,
          slots_point, slots_mixed, slots_tree, slots_unset, abc_classmethod,
-         str_search, str_parser, bytes_parser]
+         str_search, str_parser, bytes_parser, built_measured, built_escapes,
+         grown]
 # loops that make a block real each pass for now: not checked for it
 MAKE_REAL = {branched_init}
+# loops that allocate this many objects a pass, and no more
+EXPECT = {built_escapes: 1}
 # loops whose blocks C code must not make each pass either
 NO_BLOCKS = {rotated_list}
 allocating = 0
@@ -1188,7 +1228,8 @@ for loop in LOOPS:
     made_real = stats['blocks_real'] - made_real
     made = stats['blocks_made'] - made
     # a few one-off allocations are allowed, not one a pass
-    ok = 0 <= allocs < PASSES // 100 and (loop in MAKE_REAL or
+    expect = EXPECT.get(loop, 0) * PASSES
+    ok = expect <= allocs < expect + PASSES // 100 and (loop in MAKE_REAL or
                                           made_real < PASSES // 100)
     if loop in NO_BLOCKS:
         ok = ok and made < PASSES // 100

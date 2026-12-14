@@ -69,6 +69,7 @@
 #include "../Objects/psliceobject.h"
 #include "../Objects/pexcobject.h"
 #include "../Objects/punicodeobject.h"
+#include "../Objects/pstrbuild.h"
 #include "../Objects/pconvert.h"
 #include "../Objects/pmethodobject.h"
 #include "../segments.h"
@@ -3716,8 +3717,12 @@ same_object(PsycoObject *po, vinfo_t *a, vinfo_t *b)
    words must be equal). Elsewhere CPython's count is more than 2 or LeJIT
    cannot tell, and the translated case concatenates as PyUnicode_Append
    does then. On the in-place path the variable is unbound before the call,
-   as CPython's is, so an error leaves it unbound. Returns 1 with the sum
-   pushed, 0 for the translated case, -1 on an error. */
+   as CPython's is, so an error leaves it unbound. A sum stored back into
+   the local its left operand came from grows in a buffer
+   (pstrbuild.c:PsycoUnicode_Append), which takes the left string itself
+   where the frame's reference is its only one, as PyUnicode_Append
+   resizes it then. Returns 1 with the sum pushed, 0 for the translated
+   case, -1 on an error. */
 static int
 unicode_concatenate(PsycoObject *po, int next_instr)
 {
@@ -3729,35 +3734,35 @@ unicode_concatenate(PsycoObject *po, int next_instr)
     vinfo_t *left = NTOP(2), *right = NTOP(1), *var = NULL, *sum;
     condition_code_t cc;
 
-    if (!has_rtref(left->source) || Psyco_KnownType(left) != &PyUnicode_Type ||
+    if (Psyco_KnownType(left) != &PyUnicode_Type ||
         Psyco_KnownType(right) != &PyUnicode_Type)
+        return 0;
+    if (opcode == STORE_FAST && GETLOCAL(oparg) == left) {
+        bool steal = left->refcount == 2 && has_rtref(left->source);
+        if (steal)
+            SETLOCAL(oparg, psyco_vi_Zero());
+        sum = PsycoUnicode_Append(po, left, right, steal);
+        if (sum == NULL)
+            return -1;
+        goto done;
+    }
+    if (!has_rtref(left->source))
         return 0;
     if (opcode == STORE_FAST) {
         var = GETLOCAL(oparg);
-        if (var == left) {
-            if (left->refcount != 2)
-                return 0;
-            cc = refcnt_is(po, left, 1);
-            if (cc == CC_ERROR)
-                return -1;
-            if (!runtime_condition_t(po, cc))
-                return 0;
-        }
-        else {
-            if (var == NULL || left->refcount != 1 || var->refcount != 1 ||
-                !has_rtref(var->source))
-                return 0;
-            cc = refcnt_is(po, left, 2);
-            if (cc == CC_ERROR)
-                return -1;
-            if (!runtime_condition_t(po, cc))
-                return 0;
-            cc = same_object(po, var, left);
-            if (cc == CC_ERROR)
-                return -1;
-            if (!runtime_condition_t(po, cc))
-                return 0;
-        }
+        if (var == NULL || left->refcount != 1 || var->refcount != 1 ||
+            !has_rtref(var->source))
+            return 0;
+        cc = refcnt_is(po, left, 2);
+        if (cc == CC_ERROR)
+            return -1;
+        if (!runtime_condition_t(po, cc))
+            return 0;
+        cc = same_object(po, var, left);
+        if (cc == CC_ERROR)
+            return -1;
+        if (!runtime_condition_t(po, cc))
+            return 0;
         SETLOCAL(oparg, psyco_vi_Zero());
     }
     else if (opcode == STORE_DEREF) {
@@ -3795,6 +3800,7 @@ unicode_concatenate(PsycoObject *po, int next_instr)
                              "vv", left, right);
     if (sum == NULL)
         return -1;
+done:
     POP(right);
     POP(left);
     vinfo_decref(right, po);
@@ -3803,51 +3809,19 @@ unicode_concatenate(PsycoObject *po, int next_instr)
     return 1;
 }
 
-/* whether the item on top of the stack at next_instr is a part of an
-   f-string's BUILD_STRING with only loads, conversions and other
-   FORMAT_VALUEs between, read from the bytecode */
-static bool
-feeds_build_string(PyCodeObject *co, int next_instr)
-{
-    le_code_t c = le_code(co);
-    int depth = 1;
-    while (next_instr < c.size) {
-        le_instr_t in = le_instr(c, next_instr);
-        int op = in.op, arg = in.arg;
-        next_instr = in.next;
-        if (le_op_flags(op) & LE_OPF_LOAD)
-            depth++;
-        else if (op == LOAD_FAST_LOAD_FAST)
-            depth += 2;
-        else if (op == CONVERT_VALUE)
-            continue;
-        else if (op == FORMAT_VALUE)
-            depth -= (arg & 0x4) != 0;
-        else if (op == BUILD_STRING && arg >= depth)
-            return true;
-        else if (op == BUILD_STRING)
-            depth -= arg - 1;
-        else
-            return false;
-    }
-    return false;
-}
-
-/* f-strings: FORMAT_VALUE of an exact int with no conversion and no spec,
-   for a BUILD_STRING, is its str() not made yet, and a BUILD_STRING of
-   such parts writes them into its one result (punicodeobject.c). Returns
-   1 with the result on the stack, 0 for the translated case, -1 on an
-   error. */
+/* f-strings: FORMAT_VALUE of an exact int with no conversion and no spec
+   is its str() not made yet, and BUILD_STRING a str of its parts, made
+   once (pstrbuild.c). Returns 1 with the result on the stack, 0 for the
+   translated case, -1 on an error. */
 static int
-fstring_part(PsycoObject *po, int opcode, int oparg, int next_instr)
+fstring_part(PsycoObject *po, int opcode, int oparg)
 {
     vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
     vinfo_t *r, *v;
     int done;
     if (opcode == FORMAT_VALUE) {
         v = TOP();
-        if (oparg != 0 || Psyco_KnownType(v) != &PyLong_Type ||
-            !feeds_build_string(po->pr.co, next_instr))
+        if (oparg != 0 || Psyco_KnownType(v) != &PyLong_Type)
             return 0;
         done = PsycoUnicode_DecimalPart(po, v, &r);
         if (done <= 0)
@@ -3856,7 +3830,7 @@ fstring_part(PsycoObject *po, int opcode, int oparg, int next_instr)
         PUSH(r);
         return 1;
     }
-    done = PsycoUnicode_BuildParts(po, STACK_POINTER() - oparg, oparg, &r);
+    done = PsycoUnicode_BuildString(po, STACK_POINTER() - oparg, oparg, &r);
     if (done <= 0)
         return done;
     while (oparg--) POP_DECREF();
@@ -12316,7 +12290,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             }
 
             if (opcode == FORMAT_VALUE || opcode == BUILD_STRING) {
-                int done = fstring_part(po, opcode, oparg, next_instr);
+                int done = fstring_part(po, opcode, oparg);
                 if (done < 0)
                     break;
                 if (done > 0)

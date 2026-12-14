@@ -11,6 +11,7 @@
 #include "../Objects/ptypeobject.h"
 #include "../Objects/pconvert.h"
 #include "../Objects/pdictobject.h"
+#include "../Objects/pstrbuild.h"
 #include "../Objects/punicodeobject.h"
 #include "../psyfunc.h"
 #include "../mergepoints.h"
@@ -1211,6 +1212,25 @@ ptype_call(PsycoObject *po, vinfo_t *vtype, vinfo_t *varg, vinfo_t *vkw)
         if (cc == CC_ERROR)
             return NULL;
         return PsycoBool_FromCondition(po, cc);
+    }
+    /* str(x): an exact str itself, an exact int's decimal, not made yet */
+    if (m != 0 && t == (PyObject *)&PyUnicode_Type &&
+        psyco_knowntobe(vkw, 0) && PsycoTuple_Load(varg) == 1) {
+        v = PsycoTuple_GET_ITEM(varg, 0);
+        tp = Psyco_NeedType(po, v);
+        if (tp == NULL)
+            return NULL;
+        if (tp == &PyUnicode_Type) {
+            vinfo_incref(v);
+            return v;
+        }
+        if (tp == &PyLong_Type)
+            switch (PsycoUnicode_DecimalPart(po, v, &x)) {
+                case 1:
+                    return x;
+                case -1:
+                    return NULL;
+            }
     }
     /* an instance's __str__, __int__, __float__ or __complex__ */
     if (m != 0 && psyco_knowntobe(vkw, 0) && PsycoTuple_Load(varg) == 1) {

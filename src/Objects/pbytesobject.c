@@ -1,5 +1,6 @@
 #include "pbytesobject.h"
 #include "pabstract.h"
+#include "pstrbuild.h"
 #include "pboolobject.h"
 #include "piterobject.h"
 #include "plongobject.h"
@@ -564,6 +565,9 @@ PsycoBytes_IterItem(PsycoObject *po, vinfo_t *seq, vinfo_t *index, vinfo_t **r)
 static vinfo_t *
 bytes_length(PsycoObject *po, vinfo_t *a)
 {
+    vinfo_t *len = PsycoBytes_BuiltLength(po, a);
+    if (len != VINFO_OK)
+        return len;
     return psyco_get_field(po, a, FIX_size);
 }
 

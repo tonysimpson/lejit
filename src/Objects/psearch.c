@@ -30,6 +30,7 @@
 #include "psliceobject.h"
 #include "ptupleobject.h"
 #include "punicodeobject.h"
+#include "pstrbuild.h"
 #include "../pycodegen.h"
 #include "../Python/pycompiler.h"
 #include "../Python/pycheader.h"
@@ -542,7 +543,23 @@ done:
         }                                                                \
         return r;                                                        \
     }
-SEARCH_META(pstr_startswith, SEARCH_STR, SEARCH_STARTSWITH)
+SEARCH_META(pstr_startswith_view, SEARCH_STR, SEARCH_STARTSWITH)
+
+/* a str built from parts answers from its parts, unbuilt */
+static vinfo_t *
+pstr_startswith(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)
+{
+    if (PsycoTuple_Load(vargs) == 1) {
+        vinfo_t *r = PsycoUnicode_PartsStartsWith(
+            po, self, PsycoTuple_GET_ITEM(vargs, 0));
+        if (r != VINFO_OK) {
+            vinfo_t *b = r != NULL ? PsycoBool_FromZeroOrOne(po, r) : NULL;
+            vinfo_xdecref(r, po);
+            return b;
+        }
+    }
+    return pstr_startswith_view(po, self, vargs);
+}
 SEARCH_META(pstr_endswith, SEARCH_STR, SEARCH_ENDSWITH)
 SEARCH_META(pstr_find, SEARCH_STR, SEARCH_FIND)
 SEARCH_META(pstr_rfind, SEARCH_STR, SEARCH_RFIND)

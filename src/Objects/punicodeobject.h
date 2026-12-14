@@ -4,6 +4,14 @@
 #include "pabstract.h"
 #include "pobject.h"
 
+/* the fields of a str every kind shares (PyASCIIObject); 'state' is read
+   as its low byte, as the rest of the word may be uninitialised */
+#define UNICODE_length NONNEG_FIELD(PyASCIIObject, length, OB_type)
+#define UNICODE_hash DEF_FIELD(PyASCIIObject, hash, UNICODE_length)
+#define UNICODE_state \
+    FREAD_AS(uint8_t, DEF_FIELD(PyASCIIObject, state, UNICODE_hash))
+#define iUNICODE_LENGTH FIELD_INDEX(UNICODE_length)
+
 /* stringlib/eq.h:unicode_eq */
 static inline int
 le_unicode_eq(PyObject *a, PyObject *b)
@@ -65,17 +73,9 @@ PsycoUnicode_KeyChars(le_strkey_t *k, Py_hash_t *hash, char *buf,
                       PyObject *root, Py_ssize_t start, Py_ssize_t len,
                       long map);
 
-/* FORMAT_VALUE of 'n', an exact int, with no conversion and no spec, for
-   an f-string's BUILD_STRING: 1 with *part its str() not made yet, 0 if
-   it is not made (an int too long), -1 on an error or promotion */
-EXTERNFN int
-PsycoUnicode_DecimalPart(PsycoObject *po, vinfo_t *n, vinfo_t **part);
-
-/* BUILD_STRING of the n items from 'items' when one is such a part: 1
-   with *result the str, 0 if not, -1 on an error */
-EXTERNFN int
-PsycoUnicode_BuildParts(PsycoObject *po, vinfo_t **items, int n,
-                        vinfo_t **result);
+/* str.join(self, x) */
+EXTERNFN vinfo_t *
+PsycoUnicode_Join(PsycoObject *po, vinfo_t *self, vinfo_t *x);
 
 /* a one-character str not made yet, its code point a word
    (punicodeobject.c "characters") */
@@ -85,6 +85,10 @@ PsycoUnicode_IsChar(vinfo_t *v);
    range(0x110000) */
 EXTERNFN vinfo_t *
 PsycoUnicode_Char(PsycoObject *po, vinfo_t *code);
+/* the code point of a character known to be below 256 (borrowed), or
+   NULL */
+EXTERNFN vinfo_t *
+PsycoUnicode_SmallCharCode(vinfo_t *v);
 /* ord() of a character or a one-character exact str: a new reference to
    the code point; (vinfo_t *)1 where it isn't read here */
 EXTERNFN vinfo_t *
