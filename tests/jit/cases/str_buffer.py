@@ -200,11 +200,12 @@ def kinds(n):
 
 
 def huge(n):
+    # in place under CPython too: nothing else holds the text
     text = ''
     for i in range(n):
         text += 'abcdefgh'
         text += str(i)
-        text = add_far(text, 'xy')
+        text += item_text('xy')
     return len(text), text[:50], text[-50:]
 
 
@@ -293,7 +294,7 @@ CASES = [
     ('generators', [(WORDS,), (ASCII,)], {}),
     ('raised', [(WORDS,)], {}),
     ('kinds', [(3,), (0,)], {}),
-    ('huge', [(30000,)], {}),
+    ('huge', [(100000,)], {}),
     ('frame_read', [(WORDS,)], {}),
     ('to_c', [(WORDS,)], {}),
     ('aliases', [(WORDS,)], {}),
