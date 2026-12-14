@@ -490,10 +490,7 @@ CASES = [
     ('errors', [(2,)], {}),
     ('running', [(2,)], {}),
     ('trees', [(20,), (1,)], {}),
-    ('tracing', [(1,)],
-     {'xfail': 'a tool turned on inside a generator that a builtin\'s '
-               'standin (list()) steps compiled into its loop misses the '
-               'events of the steps after'}),
+    ('tracing', [(1,)], {}),
     ('exception_state', [(1,)], {}),
     ('end_locals', [(2,)], {}),
 ]

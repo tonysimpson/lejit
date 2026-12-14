@@ -488,7 +488,7 @@ typedef struct {
 } resume_level_t;
 
 /* whether no item on level 'level''s stack is one only compiled code can
-   make real (psyco_level_resumable) */
+   make real (psyco_level_resumable): a pseudo-exception tuple */
 static bool
 level_stack_resumable(PsycoObject *po, int level)
 {
@@ -499,8 +499,7 @@ level_stack_resumable(PsycoObject *po, int level)
     if (stack_base < le_code_nlocalsplus(co))
         stack_base = le_code_nlocalsplus(co);
     for (i = stack_base; i < count && locals[i] != NULL; i++)
-        if (PsycoInlineGen_Check(locals[i]) || PsycoGenexpr_Check(locals[i]) ||
-            is_pseudo_exception_tuple(locals[i]))
+        if (is_pseudo_exception_tuple(locals[i]))
             return false;
     return true;
 }
@@ -508,19 +507,29 @@ level_stack_resumable(PsycoObject *po, int level)
 static int
 level_stack(PsycoObject *po, int level, int *nstack);
 
+/* how level 'level' of the frame being compiled runs, if it is a
+   generator's code: GENEXPR_BODY, GENEXPR_DIRECT or GENEXPR_INLINED */
+static long
+level_gen_mode(PsycoObject *po, int level)
+{
+    PyCodeObject *co = psyco_level_code(po, level);
+    return CompileTime_Get(
+               psyco_level_vlocals(po, level)[GENEXPR_SLOT_MODE(co)]->source)
+        ->value;
+}
+
 /* whether level 'level' of the frame being compiled is a generator's
-   body on its tiny stack (generators.h) that can go on in ceval in its
-   generator after a call (Python/frames.c:gen_call_returned): the
-   machine frame's own level, with no handler's lasti on its stack, where
-   only an object can be */
+   code that can go on in ceval after a call in its generator, made real
+   if it isn't yet (Python/frames.c:le_handoff_returned): a body on its
+   tiny stack (generators.h) or a coroutine's body run as a call, the
+   machine frame's own level, or one compiled into its consumer's loop,
+   inlined; with no handler's lasti on its stack, where only an object
+   can be */
 static bool
 body_resumable(PsycoObject *po, int level)
 {
-    PyCodeObject *co = psyco_level_code(po, level);
-    if (level != 0 ||
-        CompileTime_Get(
-            psyco_level_vlocals(po, level)[GENEXPR_SLOT_MODE(co)]->source)
-                ->value != GENEXPR_BODY)
+    long mode = level_gen_mode(po, level);
+    if (level == 0 ? mode != GENEXPR_BODY : mode != GENEXPR_INLINED)
         return false;
 #if LE_HAS_TAGGED_LASTI
     {
@@ -535,10 +544,19 @@ body_resumable(PsycoObject *po, int level)
     return true;
 }
 
+/* whether level 'level' + 1 of the frame being compiled is a generator
+   compiled into the loop of level 'level', which steps it */
+static bool
+level_steps_gen(PsycoObject *po, int level)
+{
+    return level < po->pr.inline_depth &&
+           (psyco_level_code(po, level + 1)->co_flags & LE_BODY_FLAGS) &&
+           level_gen_mode(po, level + 1) == GENEXPR_INLINED;
+}
+
 /* whether level 'level' of the frame being compiled can be handed to
-   ceval at a call: a generator's body only as body_resumable says; not
-   one with a generator compiled into its loop, which only compiled code
-   can make real */
+   ceval at a call: a generator's code only as body_resumable says, and
+   not with a pseudo-exception tuple on its stack */
 DEFINEFN bool
 psyco_level_resumable(PsycoObject *po, int level)
 {
@@ -551,11 +569,7 @@ psyco_level_resumable(PsycoObject *po, int level)
 DEFINEFN bool
 psyco_resumable(PsycoObject *po)
 {
-    int d = po->pr.inline_depth;
-    return (psyco_can_go_interpreted(po) ||
-            ((psyco_level_code(po, d)->co_flags & LE_BODY_FLAGS) &&
-             body_resumable(po, d))) &&
-           psyco_level_resumable(po, d);
+    return psyco_level_resumable(po, po->pr.inline_depth);
 }
 
 /* level 'level''s blocks into 'l', for ceval to go on with */
@@ -627,7 +641,10 @@ owned_walk(struct owned_walk *w, vinfo_t *vi, bool inside)
             if (!owned_walk(w, b, inside))
                 return false;
         }
-        else if (!inside)
+        /* or one its caller gave it, the caller's, which ceval's frame
+           takes a reference to as it is made real */
+        else if (!inside && !(b != NULL && is_runtime(b->source) &&
+                              PsycoCompact_Given(vi)))
             return false;
         /* its fields may hold words read from its block that the frame
            owns */
@@ -685,11 +702,24 @@ record_gives(vinfo_t *vi, const long *reg_pos, int level)
             /* read from the frame (pycompiler.c:direct_compute_frame_word) */
             if (psyco_frame_word_index(vi) >= 0)
                 return true;
+            /* a generator, pending or compiled into its loop, is made from
+               its items, and given to a caller that shares it through its
+               word (frames.c:words_given); not a coroutine running as its
+               await's call, nor one whose yielded value its loop hasn't
+               taken yet */
+            if ((PsycoGenexpr_Check(vi) && PsycoGenexpr_RunsAsCall(vi)) ||
+                (PsycoInlineGen_Check(vi) &&
+                 vi->array->items[iINLGEN_RESULT] != NULL))
+                return false;
             if (VirtualTime_Get(vi->source)->direct_compute_fn == NULL ||
                 level > 3)
                 return false;
+            /* generators compiled into each other nest no deeper than
+               their frames are inlined: only what they hold counts */
+            if (!PsycoInlineGen_Check(vi))
+                level++;
             for (i = 0; i < vi->array->count; i++)
-                if (!record_gives(vi->array->items[i], reg_pos, level + 1))
+                if (!record_gives(vi->array->items[i], reg_pos, level))
                     return false;
             return true;
     }
@@ -752,6 +782,20 @@ resume_level_after(PsycoObject *po, int level, const long *reg_pos,
     int kept, nstack;
     if (cont == NULL || !psyco_level_resumable(po, level))
         return false;
+    if (level_steps_gen(po, level)) {
+        /* it waits in the step of the generator inside, with its whole
+           stack, the generator made real there among it */
+        level_stack(po, level, &nstack);
+        if (!level_gives(po, level, reg_pos, nstack))
+            return false;
+        l->takeover = LE_TAKEOVER_STEP;
+        l->stacktop = nstack;
+        l->at = psyco_call_lasti(
+            psyco_level_code(po, level),
+            (int)CompileTime_Get(rec[LOC_INLINE_NEXT_INSTR]->source)->value);
+        resume_blocks(po, level, l);
+        return true;
+    }
     tail = CompileTime_Get(cont->array->items[LE_CONT_TAIL]->source)->value;
     step = CompileTime_Get(cont->array->items[LE_CONT_STEP]->source)->value;
     level_stack(po, level, &nstack);

@@ -121,6 +121,13 @@ EXTERNFN int
 psyco_gen_inline_places_here(PsycoObject *po);
 EXTERNFN vinfo_t **
 psyco_gen_inline_local(vinfo_t *vgen, int k);
+/* the paused generator 'vgen' compiled into its consumer's loop: what its
+   frame item 'k' holds (INDEX_LOC_LOCALS_PLUS on, its locals then, past
+   its GENEXPR_SLOTS, its stack), and how many stack items it paused with */
+EXTERNFN vinfo_t *
+psyco_gen_inline_frame_item(vinfo_t *vgen, int k);
+EXTERNFN int
+psyco_gen_inline_depth(vinfo_t *vgen);
 /* A pending generator passed into a compiled call that isn't inlined
    crosses it as itself, its code and its arguments' values, with an
    identity word on the caller's stack (psyfunc.c:share_gen): two words,

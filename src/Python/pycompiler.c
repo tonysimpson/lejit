@@ -10806,11 +10806,6 @@ pause_virtual(PsycoObject *po, int place)
     PycException_Raise(po, vinfo_new(VirtualTime_New(&EReturn)), v);
 }
 
-#if !LE_HAS_EXCEPTION_TABLE
-static int
-code_blocks(PyCodeObject *co, int pos, int *blocks);
-#endif
-
 DEFINEFN le_gen_pause_t *
 psyco_gen_pause_inlined(PsycoObject *po, PyCodeObject *co,
                         PyFunctionObject *func, int place, int nstack,
@@ -10818,7 +10813,7 @@ psyco_gen_pause_inlined(PsycoObject *po, PyCodeObject *co,
 {
     int blocks[3 * LE_MAXBLOCKS] = {0}, nblocks = 0;
 #if !LE_HAS_EXCEPTION_TABLE
-    nblocks = code_blocks(co, place, blocks);
+    nblocks = psyco_code_blocks(co, place, blocks);
 #endif
     /* no handler is around a yield of such a body
        (mergepoints.c:inlinable_generator) */
@@ -11943,8 +11938,8 @@ compile_opcode(PsycoObject *po, int opcode, int oparg, int target,
    (mergepoints.c:handlers_away_from_yields), so what the stack holds under
    each is the iterators of the for loops around it and the __exit__ of
    the withs. */
-static int
-code_blocks(PyCodeObject *co, int pos, int *blocks)
+DEFINEFN int
+psyco_code_blocks(PyCodeObject *co, int pos, int *blocks)
 {
     le_code_t c = le_code(co);
     int at, level = 0, n = 0;
@@ -11984,7 +11979,8 @@ code_blocks(PyCodeObject *co, int pos, int *blocks)
 static void
 level_blocks(PsycoObject *po, int pos)
 {
-    int blocks[3 * LE_MAXBLOCKS], i, n = code_blocks(po->pr.co, pos, blocks);
+    int blocks[3 * LE_MAXBLOCKS], i,
+        n = psyco_code_blocks(po->pr.co, pos, blocks);
     for (i = 0; i < n; i++)
         block_setup(po, blocks[3 * i], blocks[3 * i + 1], blocks[3 * i + 2]);
 }

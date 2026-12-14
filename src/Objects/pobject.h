@@ -968,6 +968,15 @@ EXTERNFN vinfo_t *
 PsycoCompact_KindValue(PsycoObject *po, vinfo_t *holder, int kind, vinfo_t *w);
 EXTERNFN vinfo_t *
 PsycoCompact_LenderOf(vinfo_t *holder);
+/* whether compact instance 'v' is borrowed with no lender: given by the
+   caller, which keeps it while the frame runs */
+static inline bool
+PsycoCompact_Given(vinfo_t *v)
+{
+    return PsycoInstance_IsCompact(v) &&
+           (v->array->count <= iCOMPACT_LENDER ||
+            v->array->items[iCOMPACT_LENDER] == NULL);
+}
 EXTERNFN vinfo_t *
 PsycoCompact_Value(PsycoObject *po, vinfo_t *w, vinfo_t *lender);
 /* the same for a word whose reference the frame takes over, w holding

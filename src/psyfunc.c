@@ -3314,11 +3314,16 @@ psyco_call_genexpr(PsycoObject *po, vinfo_t *vgen, vinfo_t *acc)
             argcount = get_arguments_count(&mypo->vlocals);
             if (held)
                 mypo->pr.instances = 1;
+            vinfo_t *untested = vgen->array->items[iGENEXPR_UNTESTED];
             codebuf = compile_callee(mypo, co);
             po->call_coro = 1;
+            vgen->array->items[iGENEXPR_UNTESTED] = vinfo_new(
+                CompileTime_NewSk(sk_new(GENEXPR_RUNS_AS_CALL, SkFlagFixed)));
             result =
                 psyco_call_psyco(po, codebuf, le_returns_of(co), sources,
                                  argcount, LE_C_NONE, vfunc, NULL, 0, NULL);
+            vinfo_decref(vgen->array->items[iGENEXPR_UNTESTED], po);
+            vgen->array->items[iGENEXPR_UNTESTED] = untested;
             po->call_coro = 0;
             PyMem_FREE(sources);
             if (result != NULL && held &&
@@ -4579,6 +4584,18 @@ inlgen_slot(vinfo_t *vgen, int k)
     int nwords = vgen->array->count - iINLGEN_WORDS - 1;
     return k == inlgen_delegate_item(vgen) ? nwords
                                            : inlgen_word(inlgen_code(vgen), k);
+}
+
+DEFINEFN vinfo_t *
+psyco_gen_inline_frame_item(vinfo_t *vgen, int k)
+{
+    return vgen->array->items[iINLGEN_WORDS + inlgen_slot(vgen, k)];
+}
+
+DEFINEFN int
+psyco_gen_inline_depth(vinfo_t *vgen)
+{
+    return (int)inlgen_fixed(vgen, iINLGEN_DEPTH);
 }
 
 /* what the generator 'vgen' compiled into its consumer's loop, paused at

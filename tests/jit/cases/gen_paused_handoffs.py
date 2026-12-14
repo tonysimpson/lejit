@@ -88,13 +88,8 @@ def locals_written(n):
     return out
 
 
-OVER_INNER_WHY = (
-    'a generator compiled into a paused body on its stack is made real only '
-    'by compiled code: the body is handed to ceval at the first instruction '
-    'after its resume, and the resume\'s call event and its line are missed')
-
 CASES = [
-    ('paused_over_inner', [(4,)], {'xfail': OVER_INNER_WHY}),
+    ('paused_over_inner', [(4,)], {}),
     ('paused_in_handler', [(3,)], {}),
     ('paused_in_yield_from', [(3,)], {}),
     ('locals_written', [(4,)], {}),

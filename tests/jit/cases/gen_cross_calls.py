@@ -315,7 +315,6 @@ INLINE_WHY = ('a generator compiled into its consumer\'s loop has no '
               'generator object for a frame read or gc.get_referrers() to find')
 SENT_WHY = ('a compact generator sent itself and stepped by its body '
             'crashes where generators start with RETURN_GENERATOR')
-MON_WHY = 'a tool turned on from a running generator body misses its events'
 
 CASES = [
     ('consumed', [(0,), (5,)], {}),
@@ -324,7 +323,7 @@ CASES = [
     ('exceptions', [(4,)], {}),
     ('close_throw', [(3,)], {}),
     ('held_elsewhere', [(3,)], {}),
-    ('frames', [(3,)], {'xfail': INLINE_WHY}),
+    ('frames', [(3,)], {}),
     ('referrers', [(3,)], {'xfail': INLINE_WHY} if RUNNING_FOUND else {}),
     ('tracing', [(3,)], {}),
     ('sent_itself', [(2,)],
@@ -332,4 +331,4 @@ CASES = [
     ('builtins_given', [(0,), (5,)], {}),
 ]
 if MON is not None:
-    CASES.append(('monitoring', [(3,)], {'xfail': MON_WHY}))
+    CASES.append(('monitoring', [(3,)], {}))
