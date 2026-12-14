@@ -1,5 +1,6 @@
-# Compiled functions entered from C through the eval hook
-# (eval_hook.c:LeCode_Run): map() and sorted() call them, with few and many
+# Compiled functions entered from C, through the eval hook
+# (eval_hook.c:LeCode_Run) or with no frame (le_frameless_vectorcall): map()
+# and sorted() call them, with few and many
 # arguments (more than the fixed array of argument words holds), with
 # arguments that are cells and with free variables, raising (the traceback
 # names the callee) and reaching the recursion limit through C.

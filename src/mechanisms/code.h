@@ -108,6 +108,33 @@ le_code_local_is_cell(PyCodeObject *co, int i)
 {
     return (_PyLocals_GetKind(co->co_localspluskinds, i) & CO_FAST_CELL) != 0;
 }
+
+/* A frame's first 'nwords' slots, 'words', owned, at the start of a call:
+   its arguments bound, the rest NULL. Its own cells are made as
+   MAKE_CELL makes them, each in its slot, an argument's taking its value,
+   and its free variables' cells copied from 'closure' as COPY_FREE_VARS
+   does, where 'nwords' reaches them. -1 with an exception set if a cell
+   can't be made. */
+static inline int
+le_code_cells_make(PyCodeObject *co, PyObject *closure, PyObject **words,
+                   int nwords)
+{
+    int k, n = co->co_nlocalsplus - co->co_nfreevars;
+    if (co->co_ncellvars > 0)
+        for (k = 0; k < n && k < nwords; k++)
+            if (_PyLocals_GetKind(co->co_localspluskinds, k) & CO_FAST_CELL) {
+                PyObject *cell = PyCell_New(words[k]);
+                if (cell == NULL)
+                    return -1;
+                Py_XSETREF(words[k], cell);
+            }
+    for (k = 0; k < co->co_nfreevars && n + k < nwords; k++) {
+        PyObject *o = PyTuple_GET_ITEM(closure, k);
+        Py_INCREF(o);
+        words[n + k] = o;
+    }
+    return 0;
+}
 #else
 static inline int
 le_code_nlocals(PyCodeObject *co)
@@ -186,6 +213,34 @@ le_code_local_is_cell(PyCodeObject *co, int i)
 {
     (void)co;
     (void)i;
+    return 0;
+}
+
+/* A frame's first 'nwords' slots, 'words', owned, at the start of a call:
+   its arguments bound, the rest NULL. Its cells are made in their slots
+   as _PyEval_EvalCodeWithName makes them, an argument's taking its value
+   and leaving its slot NULL, and its free variables' cells copied from
+   'closure', where 'nwords' reaches them. -1 with an exception set if a
+   cell can't be made. */
+static inline int
+le_code_cells_make(PyCodeObject *co, PyObject *closure, PyObject **words,
+                   int nwords)
+{
+    int k, nlocals = le_code_nlocals(co), ncells = le_code_ncells(co);
+    for (k = 0; k < ncells && nlocals + k < nwords; k++) {
+        int arg = le_code_cell_arg(co, k);
+        PyObject *cell = PyCell_New(arg >= 0 ? words[arg] : NULL);
+        if (cell == NULL)
+            return -1;
+        if (arg >= 0)
+            Py_CLEAR(words[arg]);
+        words[nlocals + k] = cell;
+    }
+    for (k = 0; k < le_code_nfrees(co) && nlocals + ncells + k < nwords; k++) {
+        PyObject *o = PyTuple_GET_ITEM(closure, k);
+        Py_INCREF(o);
+        words[nlocals + ncells + k] = o;
+    }
     return 0;
 }
 #endif
