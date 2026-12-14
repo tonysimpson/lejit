@@ -2277,6 +2277,18 @@ psyco_double_in(PsycoObject *po, vinfo_t *vbase, long offset)
 
 DEFINEFN
 condition_code_t
+psyco_int8_nonzero_in(PsycoObject *po, vinfo_t *vbase, long offset)
+{
+    BEGIN_CODE
+    NEED_CC();
+    RTVINFO_IN_REG(vbase);
+    CMP_I8_BO(0, getreg(vbase->source), offset);
+    END_CODE
+    return CC_NE;
+}
+
+DEFINEFN
+condition_code_t
 psyco_int16_nonzero_in(PsycoObject *po, vinfo_t *vbase, long offset)
 {
     BEGIN_CODE

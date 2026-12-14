@@ -495,7 +495,42 @@ STANDIN_BREAKER = ('a standin run compiled tests the eval breaker where '
                    "CPython's C builtin doesn't")
 
 
+def _until_flag(box):
+    n = 0
+    while not box.flag:
+        n += 1
+        yield n
+
+
+def _until_flag_rarely(box):
+    n = 0
+    while not box.flag:
+        n += 1
+        if n % 1000000 == 0:
+            yield n
+    yield n
+
+
+# a generator compiled into its consumer's loop, which takes each item:
+# another thread's flag is seen, whether the generator yields each pass or
+# loops long between items
+def thread_sets_flag_in_generator():
+    out = []
+    for g in (_until_flag, _until_flag_rarely):
+        box = Box()
+        box.flag = False
+        t = threading.Thread(target=_set_flag, args=(box,))
+        t.start()
+        k = 0
+        for n in g(box):
+            k += 1
+        t.join()
+        out.append('done')
+    return out
+
+
 CASES = [
+    ('thread_sets_flag_in_generator', [()], TIMED),
     ('thread_sets_attribute', [()], TIMED),
     ('thread_sets_global', [()], TIMED),
     ('thread_conditional_back_edge', [()], TIMED),

@@ -12480,6 +12480,14 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             if (psyco_generator_mode(po) == GENEXPR_INLINED)
                 level_blocks(po, po->pr.next_instr);
 #endif
+            /* a generator compiled into its consumer's loop, resumed after
+               a yield: the consumer tests eval_breaker once an item, as
+               where the generator's own code resumes */
+            if (psyco_generator_mode(po) == GENEXPR_INLINED) {
+                int at = po->pr.next_instr;
+                po->pr.from_yield =
+                    le_prev(le_code(po->pr.co), &at).op == YIELD_VALUE;
+            }
             /* the parent's flag waits while the frame runs */
             Psyco_ForgetClasses(po); /* the arguments' types */
             /* go on with compilation */
