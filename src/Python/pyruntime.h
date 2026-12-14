@@ -39,6 +39,11 @@ extern int
 le_code_monitored(PyCodeObject *co);
 extern int
 le_tracing_recheck(PyCodeObject *co);
+/* the callables sys.monitoring.register_callback keeps in the running
+   interpreter, a row of *nevents for each of the *ntools tools a user can
+   have */
+extern PyObject **
+le_monitoring_callables(int *ntools, int *nevents);
 #if ALL_CHECKS
 extern long le_stat_tracing_rechecks;
 #endif

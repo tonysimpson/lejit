@@ -9,7 +9,9 @@
  * the C functions behind sys's and sys.monitoring's setters, found through
  * the functions' method definitions, so that callers holding them from
  * before LeJIT was imported are caught too. LeJIT's own (lejit.stop, a
- * frame's locals written) call le_settings_changed themselves. Where an
+ * frame's locals written) call le_settings_changed themselves.
+ * sys.monitoring.register_callback is replaced too, to keep the callables
+ * it registers behind a filter (standin_events_dropped). Where an
  * eval hook is installed by storing it into the interpreter, with no
  * setter to replace, compiled calls compare it themselves
  * (psyfunc.c:call_checked).
@@ -25,6 +27,7 @@
 #include "../mechanisms/tracing.h"
 #include "../mechanisms/recursion.h"
 #include "../x64/ipatch.h"
+#include "../Objects/ptypeobject.h"
 #include "../initialize.h"
 #include <dlfcn.h>
 
@@ -213,19 +216,99 @@ le_call_guard(void)
    number. */
 typedef long (*setter_fn)(long, long, long, long);
 #define SETTERS_MAX 24
-#define REPLACED_SETS 1   /* turns a setting on */
-#define REPLACED_LOCAL 2  /* sys.monitoring.set_local_events */
-#define REPLACED_METHOD 4 /* a method, which returns an object */
+#define REPLACED_SETS 1     /* turns a setting on */
+#define REPLACED_LOCAL 2    /* sys.monitoring.set_local_events */
+#define REPLACED_METHOD 4   /* a method, which returns an object */
+#define REPLACED_CALLBACK 8 /* sys.monitoring.register_callback */
 static setter_fn originals[SETTERS_MAX];
 static void *replaced[SETTERS_MAX];
 static int replaced_how[SETTERS_MAX];
 static int nreplaced;
 
+#if LE_HAS_MONITORING
+/* A standin's code (Objects/ptypeobject.h:le_standin_code) stands for C
+   code, which gives no sys.monitoring events, but ceval gives them where
+   it runs one, as a hand-off can make it. So each callable a tool
+   registers is kept behind a filter, which drops an event in a standin's
+   code: every event's first argument is the code it is in. Around
+   register_callback's own call the filters are taken away, so that it,
+   its audit hooks and the callable it returns see only the user's. */
+static PyObject *
+standin_events_dropped(PyObject *callable, PyObject *const *args,
+                       Py_ssize_t nargs)
+{
+    if (nargs > 0 && PyCode_Check(args[0]) &&
+        le_standin_code((PyCodeObject *)args[0]))
+        Py_RETURN_NONE;
+    return PyObject_Vectorcall(callable, args, nargs, NULL);
+}
+
+static PyMethodDef standin_events_def = {
+    "callback", (PyCFunction)(void (*)(void))standin_events_dropped,
+    METH_FASTCALL, NULL};
+
+static bool
+is_filter(PyObject *o)
+{
+    return o != NULL && PyCFunction_Check(o) &&
+           ((PyCFunctionObject *)o)->m_ml == &standin_events_def;
+}
+
+/* 'o', a filter's callable for one, taken in its place */
+static PyObject *
+unfiltered(PyObject *o)
+{
+    PyObject *callable;
+    if (!is_filter(o))
+        return o;
+    callable = Py_NewRef(((PyCFunctionObject *)o)->m_self);
+    Py_DECREF(o);
+    return callable;
+}
+
+static void
+callables_unfiltered(void)
+{
+    int ntools, nevents, i;
+    PyObject **c = le_monitoring_callables(&ntools, &nevents);
+    for (i = 0; i < ntools * nevents; i++) c[i] = unfiltered(c[i]);
+}
+
+/* -1 with MemoryError if a filter couldn't be made: its callable is
+   left as it is */
+static int
+callables_filtered(void)
+{
+    int ntools, nevents, i;
+    PyObject **c = le_monitoring_callables(&ntools, &nevents);
+    PyObject *filter;
+    for (i = 0; i < ntools * nevents; i++) {
+        if (c[i] == NULL || is_filter(c[i]))
+            continue;
+        filter = PyCFunction_New(&standin_events_def, c[i]);
+        if (filter == NULL)
+            return -1;
+        Py_DECREF(c[i]);
+        c[i] = filter;
+    }
+    return 0;
+}
+#endif
+
 static long
 setter_ran(int i, long a, long b, long c, long d)
 {
-    long r = originals[i](a, b, c, d);
+    long r;
     bool failed = false;
+#if LE_HAS_MONITORING
+    if (replaced_how[i] & REPLACED_CALLBACK) {
+        callables_unfiltered();
+        r = (long)unfiltered((PyObject *)originals[i](a, b, c, d));
+        failed = callables_filtered() < 0;
+    }
+    else
+#endif
+        r = originals[i](a, b, c, d);
 #if LE_HAS_MONITORING
     /* (module, args, nargs): the code object is the second argument */
     if ((replaced_how[i] & REPLACED_LOCAL) && r != 0 && c == 3) {
@@ -289,19 +372,20 @@ static setter_fn const setters[SETTERS_MAX] = {
     setter_18, setter_19, setter_20, setter_21, setter_22, setter_23};
 
 /* the C function 'name' at 'fn' replaced, unless it is already, as 'how'
-   says. Only setters that can turn a setting on are: one turned off is
-   seen by the next call's le_call_guard, as every call asks while one is
-   on. */
-static void
+   says. Only setters that can turn a setting on are, and
+   register_callback: one turned off is seen by the next call's
+   le_call_guard, as every call asks while one is on. Whether it is
+   now. */
+static bool
 replace(void *fn, const char *name, int how)
 {
     void *original;
     int i;
     if (fn == NULL)
-        return;
+        return false;
     for (i = 0; i < nreplaced; i++)
         if (replaced[i] == fn)
-            return;
+            return true;
     if (nreplaced == SETTERS_MAX)
         Py_FatalError("LeJIT: more setters than SETTERS_MAX");
     original = le_patch_entry(fn, (void *)setters[nreplaced]);
@@ -317,27 +401,31 @@ replace(void *fn, const char *name, int how)
 #endif
             setter_unseen = true;
         }
-        return;
+        return false;
     }
     originals[nreplaced] = (setter_fn)original;
     replaced[nreplaced] = fn;
     replaced_how[nreplaced] = how;
     nreplaced++;
+    return true;
 }
 
-/* the C function behind the builtin 'name' of 'module', if it has it */
-static void
+/* the C function behind the builtin 'name' of 'module', if it has it;
+   whether it is replaced now */
+static bool
 replace_method(PyObject *module, const char *name, int how)
 {
     PyObject *f = PyObject_GetAttrString(module, name);
+    bool done = false;
     if (f == NULL) {
         PyErr_Clear();
-        return;
+        return false;
     }
     if (PyCFunction_Check(f))
-        replace((void *)((PyCFunctionObject *)f)->m_ml->ml_meth, name,
-                how | REPLACED_METHOD);
+        done = replace((void *)((PyCFunctionObject *)f)->m_ml->ml_meth, name,
+                       how | REPLACED_METHOD);
     Py_DECREF(f);
+    return done;
 }
 
 DEFINEFN void
@@ -382,6 +470,13 @@ le_settings_init(void)
         replace_method(monitoring, "set_events", REPLACED_SETS);
         replace_method(monitoring, "set_local_events",
                        REPLACED_SETS | REPLACED_LOCAL);
+#if LE_HAS_MONITORING
+        /* the callables registered before LeJIT was imported too */
+        if (replace_method(monitoring, "register_callback",
+                           REPLACED_CALLBACK) &&
+            callables_filtered() < 0)
+            PyErr_Clear();
+#endif
         Py_DECREF(monitoring);
     }
     Py_DECREF(sys);

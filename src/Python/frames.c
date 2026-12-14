@@ -7898,8 +7898,9 @@ resume_fill(struct resume_s *st, long lasti, long nstack)
    its frame's; their objects stay, which sys.gettrace() gives. From 3.12
    those functions are called from sys.monitoring's events, and its code
    is instrumented as any frame's that ceval runs past RESUME, since
-   ceval reads the tools of a running frame's code: a sys.monitoring tool
-   of its own sees its events. */
+   ceval reads the tools of a running frame's code; a sys.monitoring
+   tool's own callables drop its events (settings.c:
+   standin_events_dropped). */
 static int
 standin_trace(PyObject *obj, PyFrameObject *frame, int what, PyObject *arg)
 {
