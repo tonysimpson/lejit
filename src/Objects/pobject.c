@@ -942,22 +942,27 @@ typedef struct {
 } members_entry_t;
 static members_entry_t members_table[MEMBERS_ENTRIES];
 
+/* class_members_scan's answer for tp, its members in *defs, which stand
+   until the next call: where tp's tag can't stand for its state, they
+   are found again each time */
 static int
-class_members(PyTypeObject *tp, PyMemberDef **defs)
+class_members(PyTypeObject *tp, PyMemberDef *const **defs)
 {
-    members_entry_t *e;
+    static members_entry_t untagged;
+    members_entry_t *e = &untagged;
     if (!version_tag_valid(tp) || !mega_witness_tagged())
-        return class_members_scan(tp, defs);
-    e = &members_table[((size_t)tp >> 4 ^ tp->tp_version_tag) &
-                       (MEMBERS_ENTRIES - 1)];
-    if (e->tp != tp || e->tag != tp->tp_version_tag) {
-        e->tp = NULL;
         e->n = class_members_scan(tp, e->defs);
-        e->tp = tp;
-        e->tag = tp->tp_version_tag;
+    else {
+        e = &members_table[((size_t)tp >> 4 ^ tp->tp_version_tag) &
+                           (MEMBERS_ENTRIES - 1)];
+        if (e->tp != tp || e->tag != tp->tp_version_tag) {
+            e->tp = NULL;
+            e->n = class_members_scan(tp, e->defs);
+            e->tp = tp;
+            e->tag = tp->tp_version_tag;
+        }
     }
-    if (e->n > 0)
-        memcpy(defs, e->defs, e->n * sizeof(PyMemberDef *));
+    *defs = e->defs;
     return e->n;
 }
 
@@ -975,11 +980,12 @@ no_members(PyTypeObject *tp)
 }
 
 /* the number of members that are the first slots of heap class tp's
-   layout (class_members), into 'defs' */
+   layout, in *defs as class_members gives them */
 static int
-layout_members(PyTypeObject *tp, PyMemberDef **defs)
+layout_members(PyTypeObject *tp, PyMemberDef *const **defs)
 {
     int n;
+    *defs = NULL;
     if (no_members(tp))
         return 0;
     n = class_members(tp, defs);
@@ -991,8 +997,8 @@ layout_members(PyTypeObject *tp, PyMemberDef **defs)
 static bool
 members_alone(PyTypeObject *tp)
 {
-    PyMemberDef *defs[INST_SLOTS_MAX];
-    return !instance_has_dict(tp) && class_members(tp, defs) >= 0;
+    PyMemberDef *const *defs;
+    return !instance_has_dict(tp) && class_members(tp, &defs) >= 0;
 }
 
 /* the slot of class tp's attribute whose descriptor the class's lookup
@@ -1001,11 +1007,11 @@ members_alone(PyTypeObject *tp)
 static int
 member_slot(PyTypeObject *tp, PyObject *descr)
 {
-    PyMemberDef *defs[INST_SLOTS_MAX];
+    PyMemberDef *const *defs;
     int s, n;
     if (descr == NULL || Py_TYPE(descr) != &PyMemberDescr_Type)
         return -1;
-    n = class_members(tp, defs);
+    n = class_members(tp, &defs);
     for (s = 0; s < n; s++)
         if (defs[s] == ((PyMemberDescrObject *)descr)->d_member)
             return s;
@@ -3955,12 +3961,12 @@ static PyObject *
 own_layout(PyTypeObject *tp)
 {
     PyObject **rec = psyco_record(&own_layouts, tp);
-    PyMemberDef *defs[INST_SLOTS_MAX];
+    PyMemberDef *const *defs;
     int i, n;
     if (*rec == NULL) {
         if ((*rec = PyList_New(0)) == NULL)
             OUT_OF_MEMORY();
-        n = layout_members(tp, defs);
+        n = layout_members(tp, &defs);
     }
     else
         n = 0;
@@ -3979,10 +3985,10 @@ static int
 layout_find(PyTypeObject *tp, PyObject *name)
 {
     PyObject *names;
-    PyMemberDef *defs[INST_SLOTS_MAX];
+    PyMemberDef *const *defs;
     const char *utf8;
     Py_ssize_t i;
-    int n = layout_members(tp, defs);
+    int n = layout_members(tp, &defs);
     if (!instance_has_dict(tp)) {
         utf8 = PyUnicode_AsUTF8(name);
         if (utf8 == NULL) {
@@ -4011,8 +4017,8 @@ layout_find(PyTypeObject *tp, PyObject *name)
 static PyObject *
 layout_name(PyTypeObject *tp, int s)
 {
-    PyMemberDef *defs[INST_SLOTS_MAX];
-    int n = layout_members(tp, defs);
+    PyMemberDef *const *defs;
+    int n = layout_members(tp, &defs);
     if (s >= n && has_managed_values(tp))
         return *le_dict_key_slot(class_keys(tp), s - n);
     return PyList_GET_ITEM(own_layout(tp), s);
@@ -4044,8 +4050,8 @@ static int
 layout_count(PyTypeObject *tp)
 {
     PyObject *names;
-    PyMemberDef *defs[INST_SLOTS_MAX];
-    Py_ssize_t n = layout_members(tp, defs);
+    PyMemberDef *const *defs;
+    Py_ssize_t n = layout_members(tp, &defs);
     if (!instance_has_dict(tp))
         ;
     else if (has_managed_values(tp))
@@ -4373,8 +4379,8 @@ PsycoInstance_AttrNames(PsycoObject *po, vinfo_t *v, PyObject **names)
         return 0;
     /* those in its dict: not members */
     if (instance_has_dict(tp)) {
-        PyMemberDef *defs[INST_SLOTS_MAX];
-        int k = 0, m = layout_members(tp, defs);
+        PyMemberDef *const *defs;
+        int k = 0, m = layout_members(tp, &defs);
         for (s = 0; s < n; s++)
             if (slots[s] >= m)
                 slots[k++] = slots[s];
@@ -4752,14 +4758,14 @@ PsycoInstance_TemplateOk(PyTypeObject *tp)
 #endif
         ;
     PyTypeObject *p = plain_class;
-    PyMemberDef *defs[INST_SLOTS_MAX];
+    PyMemberDef *const *defs;
     Py_ssize_t i;
     bool plain, members;
     if (p == NULL || !(tp->tp_flags & Py_TPFLAGS_HEAPTYPE) ||
         tp->tp_dealloc != p->tp_dealloc)
         return false;
     plain = instance_has_dict(tp) && no_members(tp);
-    members = !plain && class_members(tp, defs) >= 0;
+    members = !plain && class_members(tp, &defs) >= 0;
     if ((tp->tp_flags & Py_TPFLAGS_IS_ABSTRACT) || tp->tp_itemsize != 0 ||
         (plain && (tp->tp_basicsize != p->tp_basicsize ||
                    tp->tp_dictoffset != p->tp_dictoffset ||
@@ -4827,9 +4833,9 @@ static bool
 instance_store_made(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, int s,
                     vinfo_t *v)
 {
-    PyMemberDef *defs[INST_SLOTS_MAX];
+    PyMemberDef *const *defs;
     PyObject *name;
-    if (s < layout_members(tp, defs)) {
+    if (s < layout_members(tp, &defs)) {
         /* its member, which holds nothing yet */
         if (!psyco_put_field_offset(po, obj, SLOT_object, defs[s]->offset, v))
             return false;
@@ -8604,9 +8610,9 @@ static int
 taken_attributes(PyObject *o, PyTypeObject *tp, int *slots, PyObject **values)
 {
     PyObject **dictptr = NULL, *name, *value;
-    PyMemberDef *defs[INST_SLOTS_MAX];
+    PyMemberDef *const *defs;
     Py_ssize_t pos = 0;
-    int n = 0, m, nmembers = layout_members(tp, defs);
+    int n = 0, m, nmembers = layout_members(tp, &defs);
     for (m = 0; m < nmembers; m++) {
         value = *(PyObject **)((char *)o + defs[m]->offset);
         if (value != NULL) {
@@ -8857,8 +8863,8 @@ le_instance_in_members(PyTypeObject *tp)
 DEFINEFN int
 le_instance_members(PyTypeObject *tp)
 {
-    PyMemberDef *defs[INST_SLOTS_MAX];
-    return layout_members(tp, defs);
+    PyMemberDef *const *defs;
+    return layout_members(tp, &defs);
 }
 
 DEFINEFN bool
@@ -8898,8 +8904,10 @@ instance_fill_rest(PyObject *obj, Py_ssize_t s, Py_ssize_t m, PyObject *value)
 static int __attribute__((noinline, cold))
 member_fill(PyObject *obj, Py_ssize_t s, PyObject *value)
 {
-    PyMemberDef *defs[INST_SLOTS_MAX];
-    int m = layout_members(Py_TYPE(obj), defs);
+    PyMemberDef *const *defs;
+    int m = class_members(Py_TYPE(obj), &defs);
+    if (m < 0)
+        m = 0;
     if (s >= m)
         return instance_fill_rest(obj, s, m, value);
     *(PyObject **)((char *)obj + defs[s]->offset) = value;
