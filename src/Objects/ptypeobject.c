@@ -143,8 +143,6 @@ special_method(PsycoObject *po, PyTypeObject *tp, void *key, PyObject *name,
     int r = class_attribute(po, tp, key, name, &descr);
     if (r != 1)
         return r;
-    if (descr != NULL && !PyFunction_Check(descr))
-        return 0;
     *f = descr;
     return descr == NULL || PyFunction_Check(descr) ? 1 : 0;
 }
@@ -685,6 +683,27 @@ generic:
                               "v", self);
 }
 
+/* the wrappers CPython makes of an mp_ass_subscript for __setitem__ and
+   __delitem__ (typeobject.c's wrap_objobjargproc and wrap_delitem) */
+static wrapperfunc wrap_setitem, wrap_delitem;
+
+/* 'm', a class's __setitem__ or __delitem__ (as 'value' is NULL), where it
+   is a C class's wrapper of its mp_ass_subscript for an instance of 'ts',
+   such as dict's past collections.Counter's own __delitem__: that C
+   function, which the wrapper would call with these arguments */
+static objobjargproc
+inherited_ass_subscript(PyObject *m, PyTypeObject *ts, vinfo_t *value)
+{
+    PyWrapperDescrObject *d = (PyWrapperDescrObject *)m;
+    wrapperfunc want = value != NULL ? wrap_setitem : wrap_delitem;
+    if (m == NULL || Py_TYPE(m) != &PyWrapperDescr_Type || want == NULL ||
+        d->d_base->wrapper != want ||
+        (d->d_base->flags & PyWrapperFlag_KEYWORDS) ||
+        !PyType_IsSubtype(ts, PyDescr_TYPE(d)))
+        return NULL;
+    return (objobjargproc)d->d_wrapped;
+}
+
 static vinfo_t *
 pslot_mp_ass_subscript(PsycoObject *po, vinfo_t *self, vinfo_t *key,
                        vinfo_t *value)
@@ -692,6 +711,7 @@ pslot_mp_ass_subscript(PsycoObject *po, vinfo_t *self, vinfo_t *key,
     PyTypeObject *ts = Psyco_KnownType(self);
     PyObject *m = NULL;
     vinfo_t *args[2], *r;
+    objobjargproc f;
     if (ts == NULL || ts->tp_as_mapping == NULL || po->pr.class_unchecked)
         goto generic;
     switch (special_method(
@@ -701,6 +721,14 @@ pslot_mp_ass_subscript(PsycoObject *po, vinfo_t *self, vinfo_t *key,
             break;
         case -1:
             return NULL;
+        case 0:
+            if ((f = inherited_ass_subscript(m, ts, value)) == NULL)
+                goto generic;
+            if (value == NULL)
+                return Psyco_META3(po, f, CfCommonIntZeroOk, "vvl", self, key,
+                                   (long)NULL);
+            return Psyco_META3(po, f, CfCommonIntZeroOk, "vvv", self, key,
+                               value);
         default:
             goto generic;
     }
@@ -2068,6 +2096,15 @@ psy_typeobject_init(void)
         Psyco_DefineMeta(slot_mp_subscript, pslot_mp_subscript);
     if (slot_mp_ass_subscript != NULL)
         Psyco_DefineMeta(slot_mp_ass_subscript, pslot_mp_ass_subscript);
+    {
+        PyObject *dd = le_type_dict(&PyDict_Type), *w;
+        w = PyDict_GetItemString(dd, "__setitem__");
+        if (w != NULL && Py_TYPE(w) == &PyWrapperDescr_Type)
+            wrap_setitem = ((PyWrapperDescrObject *)w)->d_base->wrapper;
+        w = PyDict_GetItemString(dd, "__delitem__");
+        if (w != NULL && Py_TYPE(w) == &PyWrapperDescr_Type)
+            wrap_delitem = ((PyWrapperDescrObject *)w)->d_base->wrapper;
+    }
     call_name = slot_name("__call__");
     slot_tp_call = t->tp_call;
     if (slot_tp_call != NULL)

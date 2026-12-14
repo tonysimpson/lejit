@@ -304,6 +304,55 @@ def unready_static_type():
     return [truth(make() if make else iter(())) for _ in range(3)]
 
 
+
+class OwnDel(dict):
+    # its __delitem__ makes the mapping slot CPython's slot function, which
+    # calls dict's __setitem__ wrapper, as collections.Counter does
+    def __delitem__(self, key):
+        if key in self:
+            dict.__delitem__(self, key)
+
+
+class OwnSet(list):
+    def __setitem__(self, i, v):
+        list.__setitem__(self, i, v * 2)
+
+
+def store(d, k, v):
+    d[k] = v
+
+
+def remove(d, k):
+    del d[k]
+
+
+def inherited_item_wrappers():
+    import collections
+    r = []
+    for i in range(6):
+        d = OwnDel()
+        store(d, i, i)
+        store(d, 'k', [i])
+        remove(d, i)
+        remove(d, 'missing')
+        c = collections.Counter()
+        for x in (1, 2, 1, i):
+            c[x] += 1
+        del c[2]
+        o = OwnSet([0, 1, 2])
+        remove(o, 0)
+        store(o, 0, i)
+        r.append((sorted(d.items(), key=repr), sorted(c.items()), o,
+                  attempt(store, d, [], 1), attempt(remove, o, 9)))
+    OwnDel.__setitem__ = lambda self, k, v: dict.__setitem__(self, k, -v)
+    d = OwnDel()
+    store(d, 1, 2)
+    del OwnDel.__setitem__
+    store(d, 3, 4)
+    r.append(sorted(d.items()))
+    return r
+
+
 CASES = [
     ('unready_static_type', [()], {}),
     ('added_bool', [()], {}),
@@ -318,4 +367,5 @@ CASES = [
     ('changed_bases', [()], {}),
     ('changed_bases_add', [()], {}),
     ('added_index', [()], {}),
+    ('inherited_item_wrappers', [()], {}),
 ]
