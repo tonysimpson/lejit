@@ -502,6 +502,59 @@ psyco_assert_coherent1(PsycoObject *po, bool full)
 }
 #endif /* ALL_CHECKS */
 
+/* while psyco_duplicate copies dup_from into dup_to: the facts and the
+   last comparison of dup_to name the copies of the values they name */
+static PsycoObject *dup_from = NULL, *dup_to;
+
+static void
+dup_fact_seen(vinfo_t *sourcevi, vinfo_t *targetvi)
+{
+    int j;
+    for (j = 0; j < LE_FACTS; j++) {
+        struct le_fact_s *f = &dup_from->facts[j];
+        if (f->kind == 0)
+            continue;
+        if (f->lo == sourcevi && f->lo_serial == sourcevi->serial) {
+            dup_to->facts[j].lo = targetvi;
+            dup_to->facts[j].lo_serial = targetvi->serial;
+        }
+        if (f->hi == sourcevi && f->hi_serial == sourcevi->serial) {
+            dup_to->facts[j].hi = targetvi;
+            dup_to->facts[j].hi_serial = targetvi->serial;
+        }
+    }
+    if (dup_from->compared.at != NULL) {
+        struct le_compared_s *c = &dup_from->compared;
+        if (c->a == sourcevi && c->a_serial == sourcevi->serial) {
+            dup_to->compared.a = targetvi;
+            dup_to->compared.a_serial = targetvi->serial;
+        }
+        if (c->b == sourcevi && c->b_serial == sourcevi->serial) {
+            dup_to->compared.b = targetvi;
+            dup_to->compared.b_serial = targetvi->serial;
+        }
+    }
+}
+
+/* the facts dup_to has about values it doesn't hold dropped */
+static void
+dup_facts_end(void)
+{
+    int j;
+    for (j = 0; j < LE_FACTS; j++) {
+        struct le_fact_s *f = &dup_to->facts[j], *g = &dup_from->facts[j];
+        if (f->kind != 0 &&
+            (f->lo == g->lo || (f->kind == LE_FACT_LT && f->hi == g->hi)))
+            memset(f, 0, sizeof(*f));
+    }
+    if (dup_to->compared.at != NULL &&
+        (dup_to->compared.a == dup_from->compared.a ||
+         (dup_from->compared.b != NULL &&
+          dup_to->compared.b == dup_from->compared.b)))
+        dup_to->compared.at = NULL;
+    dup_from = NULL;
+}
+
 DEFINEFN
 void
 duplicate_array(vinfo_array_t *target, vinfo_array_t *source)
@@ -522,6 +575,8 @@ duplicate_array(vinfo_array_t *target, vinfo_array_t *source)
             vinfo_t *targetvi = vinfo_copy(sourcevi);
             targetvi->tmp = NULL;
             target->items[i] = sourcevi->tmp = targetvi;
+            if (dup_from != NULL)
+                dup_fact_seen(sourcevi, targetvi);
         }
     }
     target->count = source->count;
@@ -537,7 +592,16 @@ psyco_duplicate(PsycoObject *po)
     PsycoObject *result = PsycoObject_New(po->vlocals.count);
     psyco_assert_coherent(po);
     assert_cleared_tmp_marks(&po->vlocals);
+    if (psyco_facts_any(po) || po->compared.at != NULL) {
+        memcpy(result->facts, po->facts, sizeof(po->facts));
+        result->facts_next = po->facts_next;
+        result->compared = po->compared;
+        dup_from = po;
+        dup_to = result;
+    }
     duplicate_array(&result->vlocals, &po->vlocals);
+    if (dup_from != NULL)
+        dup_facts_end();
 
     /* set the register pointers of 'result' to the new vinfo_t's */
     DUPLICATE_PROCESSOR(result, po);
@@ -548,7 +612,6 @@ psyco_duplicate(PsycoObject *po)
     result->respawn_proxy = po->respawn_proxy;
     result->mp_serial = po->mp_serial;
     result->loop_from = po->loop_from;
-    result->signs_from = po->signs_from;
     result->loop_passes = po->loop_passes;
     result->block_mp = po->block_mp;
     result->code = po->code;
@@ -1269,6 +1332,29 @@ mp_note_full(const le_tier_t *t, mergepoint_t *mp)
         mp->real_from = psyco_next_serial + 1;
 }
 
+/* At the cap, a state that matches no block there is made more general
+   before a block is compiled for it: its facts are dropped, then its
+   values are widened (dispatcher.c:psyco_forget_values). Dropping facts
+   never makes a state match a block it didn't; it makes the block compiled
+   for it accept the states that differ from it only in them. Signs are
+   left to the widening, which drops counters' signs: dropping every
+   value's sign here too keeps a loop head compiling blocks past its cap,
+   as values the loop makes non-negative take their signs back on each
+   pass. Replay-safe for the same reasons as the cap. Returns whether
+   anything changed. */
+static bool
+mp_generalise(PsycoObject *po, mergepoint_t *mp)
+{
+    bool changed = false;
+    if (psyco_facts_any(po)) {
+        psyco_facts_forget(po);
+        changed = true;
+    }
+    if (psyco_forget_values(po, &mp->entries))
+        changed = true;
+    return changed;
+}
+
 DEFINEFN void
 psyco_block_code_count(PsycoObject *po)
 {
@@ -1347,7 +1433,6 @@ mp_new_block(PsycoObject *po, mergepoint_t *mp, bool unrolled)
     po->block_mp = unrolled ? NULL : mp;
     po->loop_passes = unrolled ? po->loop_passes + 1 : 0;
     po->loop_from = mp->loop_head ? mp : NULL;
-    po->signs_from = mp->loop_head ? mp : NULL;
     for (i = 0; i < le_code_nlocals(po->pr.co) && i < 64; i++)
         if (LOC_LOCALS_PLUS[i] != NULL &&
             PsycoInstance_IsCompact(LOC_LOCALS_PLUS[i]))
@@ -1451,20 +1536,16 @@ psyco_compile(PsycoObject *po, mergepoint_t *mp, bool continue_compilation)
         /* a later block at this merge point: at a loop head counters'
            values are forgotten, as a pass changes them, unless the loop is
            reached from before it and isn't long, for its passes compiled
-           straight (loop_unrolls). The signs known are kept, so a counter
-           that only grows stays non-negative and the code indexing with it
-           needs no test for a negative index, except where a pass of a
-           block begun here with them didn't match it: then they are all
-           forgotten, so a loop head has at most one block more for them.
-           Replay-safe for the same reasons as the cap. */
+           straight (loop_unrolls). Their signs are kept, as every value's
+           are: a counter that only grows stays non-negative and the code
+           indexing with it needs no test for a negative index. Replay-safe
+           for the same reasons as the cap. */
         else if (mp != NULL && mp->blocks > 0 && mp->loop_head &&
-                 (((!po->loop_entry || mp->loop_long) &&
-                   psyco_forget_counters(po, po->signs_from != mp)) ||
-                  (po->signs_from == mp && psyco_forget_signs(po))))
+                 (!po->loop_entry || mp->loop_long) &&
+                 psyco_forget_counters(po, true))
             return psyco_compile(po, mp, continue_compilation);
 
-        else if (mp_capped(LE_TIER(po), mp) &&
-                 psyco_forget_values(po, &mp->entries))
+        else if (mp_capped(LE_TIER(po), mp) && mp_generalise(po, mp))
             return psyco_compile(po, mp, continue_compilation);
 
         /* a promotion's compare at its own instruction ends here: what is
@@ -1572,10 +1653,10 @@ psyco_compile_code(PsycoObject *po, mergepoint_t *mp)
     po->code = insn_code_label(codebuf->codestart);
 
     if (compile_now && mp != NULL && mp->blocks > 0 && mp->loop_head &&
-        psyco_forget_counters(po, po->signs_from != mp))
+        psyco_forget_counters(po, true))
         code1 = psyco_compile(po, mp, false);
     else if (compile_now && mp_capped(LE_TIER(po), mp) &&
-             psyco_forget_values(po, &mp->entries))
+             mp_generalise(po, mp))
         code1 = psyco_compile(po, mp, false);
     else if (compile_now) {
         /* call the entry point function which performs the actual compilation

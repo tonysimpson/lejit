@@ -623,7 +623,7 @@ void
 pyc_merge_state(PsycoObject *po)
 {
     int k;
-    psyco_facts_forget(po);
+    po->compared.at = NULL;
     if (po->pr.handing_off > po->pr.inline_depth + 1)
         po->pr.handing_off = po->pr.inline_depth + 1;
     /* each level's frame object is one value that may be NULL, which a

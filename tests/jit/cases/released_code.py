@@ -311,7 +311,7 @@ def unused_return_context_freed():
 
 PAUSE_SRC = """
 def step(xs):
-    t = 0
+    t = -len(xs)
     for x in xs:
         if x >= 0:
             t += x
@@ -324,7 +324,9 @@ def step(xs):
 def unused_paused_branch_freed():
     # the branch a jump reaches through a coding pause, compiled when first
     # taken, is freed as a respawn's is once unused; taken again, the
-    # pause compiles it afresh
+    # pause compiles it afresh. 't' starts with no known sign, so that the
+    # branch doesn't give the loop head a block of its own, which the
+    # other branch would then use.
     ns = {}
     exec(PAUSE_SRC, ns)
     xs = list(range(30))

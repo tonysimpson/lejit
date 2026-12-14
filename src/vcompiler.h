@@ -491,11 +491,13 @@ array_new(int ncount)
    For pointers to structures, 'array' is used to decompose the structure
    fields into 'vinfo_t'-described variables which can in turn
    be at various stages. */
-/* the facts a block's comparisons showed (PsycoObject.facts) */
+/* the facts comparisons showed (PsycoObject.facts) */
 #define LE_FACTS 4
-#define LE_FACT_LT 1     /* lo < hi, signed */
-#define LE_FACT_BELOW 2  /* lo < a constant: lo + 1 doesn't overflow */
-#define LE_FACT_NONNEG 3 /* lo >= 0 */
+#define LE_FACT_LT 1    /* lo < hi, signed */
+#define LE_FACT_BELOW 2 /* lo < bound, a constant */
+#define LE_FACT_NONNEG                               \
+    3 /* lo >= 0: the sign, put in lo's source where \
+         a state is compared or kept */
 
 struct vinfo_s {
     int refcount; /* reference counter */
@@ -1023,17 +1025,17 @@ struct PsycoObject_s {
        that block (vcompiler.c:loop_unrolls) */
     mergepoint_t *loop_from;
     int loop_passes;
-    /* the loop head whose merge point began the block being compiled, or
-       NULL; unlike loop_from, kept through run-time branches: a pass back
-       to it that matches none of its blocks forgets signs there */
-    mergepoint_t *signs_from;
-    /* what the run-time comparisons since the last merge point have shown
-       on this path (codegen.c, "facts"). A value is named by its address
-       and serial, never read through them: it may have died since */
+    /* what run-time comparisons have shown on this path (codegen.c,
+       "facts"), oldest first from facts_next, which is overwritten next.
+       Part of the state: a snapshot keeps those about the values it holds
+       and a merge point compares them (dispatcher.c, "facts"). A value is
+       named by its address and serial, never read through them: it may
+       have died since */
     struct le_fact_s {
         vinfo_t *lo, *hi;
         unsigned int lo_serial, hi_serial;
-        char kind; /* LE_FACT_* */
+        char kind;  /* LE_FACT_*, 0 if the slot is empty */
+        long bound; /* LE_FACT_BELOW's */
     } facts[LE_FACTS];
     int facts_next;
     /* the last comparison emitted, a op b or a op immed (b NULL), until the
@@ -1218,13 +1220,28 @@ PsycoObject_Resize(PsycoObject *po, int nvlocalscnt)
         OUT_OF_MEMORY();
     return po;
 }
-/* at a merge point, where paths that may not know them join */
+/* all facts dropped */
 PSY_INLINE void
 psyco_facts_forget(PsycoObject *po)
 {
     memset(po->facts, 0, sizeof(po->facts));
+    po->facts_next = 0;
     po->compared.at = NULL;
 }
+PSY_INLINE bool
+psyco_facts_any(PsycoObject *po)
+{
+    int i;
+    for (i = 0; i < LE_FACTS; i++)
+        if (po->facts[i].kind != 0)
+            return true;
+    return false;
+}
+/* whether a fact of 'kind' about the live 'lo' (and 'hi', or 'bound')
+   holds in 'po' (codegen.c) */
+EXTERNFN bool
+psyco_fact_known(PsycoObject *po, int kind, vinfo_t *lo, vinfo_t *hi,
+                 long bound);
 /* end of PsycoObject construction */
 
 EXTERNFN mergepoint_t *

@@ -57,6 +57,10 @@ EXTERNFN void
 fpo_build(FrozenPsycoObject *fpo, PsycoObject *po);
 EXTERNFN void
 fpo_release(FrozenPsycoObject *fpo);
+/* the facts of 'po' made those its snapshot 'fpo' keeps, about the same
+   values (dispatcher.c, "Facts") */
+EXTERNFN void
+psyco_facts_settle(PsycoObject *po, FrozenPsycoObject *fpo);
 
 /* 'aa' frozen as a snapshot's vlocals are: psyco_freeze_begin makes it,
    and psyco_freeze_end puts it in the memory of the piece that gets the
@@ -224,10 +228,6 @@ psyco_forget_counters(PsycoObject *po, bool keep_signs);
 EXTERNFN void
 psyco_ge_changed(global_entries_t *ge);
 
-/* no run-time value in the state is known to be non-negative any more;
-   whether anything changed */
-EXTERNFN bool
-psyco_forget_signs(PsycoObject *po);
 /* at a loop head's later block, a compact local's constant layout that a
    block compiled there doesn't share becomes run-time; whether anything
    changed */
