@@ -618,6 +618,29 @@ object_method(PyObject *d, PyObject *name)
     return d;
 }
 
+/* type_getattro's result for a static type 'cls', where it is the same
+   object at every load, else NULL: an attribute in cls's MRO that isn't a
+   descriptor, or a slot wrapper or method descriptor, which give
+   themselves with no instance, unless type has a data descriptor of that
+   name. Nothing changes a static type's dict or MRO. */
+static PyObject *
+static_type_attr(PyTypeObject *cls, PyObject *name)
+{
+    PyObject *meta = _PyType_Lookup(&PyType_Type, name);
+    PyObject *d;
+    PyTypeObject *dtp;
+    if (meta != NULL && Py_TYPE(meta)->tp_descr_set != NULL)
+        return NULL;
+    d = _PyType_Lookup(cls, name);
+    if (d == NULL)
+        return NULL;
+    dtp = Py_TYPE(d);
+    if (dtp->tp_descr_get == NULL || dtp == &PyWrapperDescr_Type ||
+        dtp == &PyMethodDescr_Type)
+        return d;
+    return NULL;
+}
+
 DEFINEFN
 vinfo_t *
 PsycoObject_GetAttr(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name)
@@ -666,6 +689,23 @@ PsycoObject_GetAttr(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name)
         PyObject *d = object_method(
             NULL, (PyObject *)CompileTime_Get(attr_name->source)->value);
         if (d != NULL) {
+            Py_INCREF(d);
+            return vinfo_new(CompileTime_NewSk(sk_new((long)d, SkFlagPyObj)));
+        }
+    }
+    /* a static type's, promoted where it is one (type(x).attr) */
+    if (r > 0 && tp == &PyType_Type && !is_virtualtime(o->source) &&
+        !PsycoInstance_IsCompact(o)) {
+        PyObject *cls, *d;
+        int m = psyco_atcompiletime_static_type(po, o, &cls);
+        if (m < 0)
+            return NULL;
+        if (m > 0 &&
+            !(((PyTypeObject *)cls)->tp_flags & Py_TPFLAGS_HEAPTYPE) &&
+            (d = static_type_attr(
+                 (PyTypeObject *)cls,
+                 (PyObject *)CompileTime_Get(attr_name->source)->value)) !=
+                NULL) {
             Py_INCREF(d);
             return vinfo_new(CompileTime_NewSk(sk_new((long)d, SkFlagPyObj)));
         }

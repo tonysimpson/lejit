@@ -453,6 +453,24 @@ builtin_issubclass(PsycoObject *po, vinfo_t *module, vinfo_t *vargs)
         return PsycoCFunction_CallFast(po, cfunc_builtin_issubclass,
                                        METH_FASTCALL, module, vargs);
     }
+    /* PyObject_IsSubclass of a class whose metaclass is type: the derived
+       class's MRO, which a static type's is for good */
+    if (is_compiletime(ARG(1)->source) &&
+        Py_TYPE((PyObject *)CompileTime_Get(ARG(1)->source)->value) ==
+            &PyType_Type &&
+        !is_virtualtime(ARG(0)->source) && !PsycoInstance_IsCompact(ARG(0))) {
+        PyObject *derived;
+        int m = psyco_atcompiletime_static_type(po, ARG(0), &derived);
+        if (m < 0)
+            return NULL;
+        if (m > 0 && PyType_Check(derived) &&
+            !(((PyTypeObject *)derived)->tp_flags & Py_TPFLAGS_HEAPTYPE))
+            return PyType_IsSubtype(
+                       (PyTypeObject *)derived,
+                       (PyTypeObject *)CompileTime_Get(ARG(1)->source)->value)
+                       ? psyco_vi_Py_True()
+                       : psyco_vi_Py_False();
+    }
     retval = psyco_generic_call(po, PyObject_IsSubclass,
                                 CfCommonIntBoolOrError, "vv", ARG(0), ARG(1));
     if (retval == NULL) {
