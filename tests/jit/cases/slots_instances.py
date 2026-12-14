@@ -405,5 +405,7 @@ CASES = [
     ('fractions', [(30,)], {}),
     ('maybe_unset', [(12,)], {}),
     ('dataclass_slots', [(3,)], {}),
-    ('fresh_slot_classes', [(12,)], {}),
+    ('fresh_slot_classes', [(12,)],
+     {'compiles_each_call': 'it makes new classes on every call, and code '
+                            'compiled for them goes with them'}),
 ]
