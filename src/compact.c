@@ -844,6 +844,7 @@ static void
 cycles_find(bool whole)
 {
     le_compact_t **looked;
+    uintptr_t *counts;
     found_t found = {NULL, 0, 0, false};
     held_t held;
     size_t n, i, ngarbage = 0;
@@ -855,14 +856,18 @@ cycles_find(bool whole)
     n = found.n;
     /* out of memory: nothing found this time */
     looked = n > 0 && !found.failed
-                 ? realloc(found.at, 2 * n * sizeof(*looked))
+                 ? realloc(found.at, 3 * n * sizeof(*looked))
                  : NULL;
     if (looked == NULL)
         free(found.at);
     else {
         held.stack = looked + n;
         held.n = 0;
-        for (i = 0; i < n; i++) looked[i]->head |= LOOKED;
+        counts = (uintptr_t *)(looked + 2 * n);
+        for (i = 0; i < n; i++) {
+            looked[i]->head |= LOOKED;
+            counts[i] = looked[i]->meta;
+        }
         for (i = 0; i < n; i++) block_links(looked[i], count_by, (void *)-1L);
         for (i = 0; i < n; i++)
             if (looked[i]->meta != 0)
@@ -874,7 +879,7 @@ cycles_find(bool whole)
             hold_reached(&held);
         }
         /* the counts as they were */
-        for (i = 0; i < n; i++) block_links(looked[i], count_by, (void *)1L);
+        for (i = 0; i < n; i++) looked[i]->meta = counts[i];
         for (i = 0; i < n; i++) {
             le_compact_t *c = looked[i];
             if (!(c->head & HELD))
