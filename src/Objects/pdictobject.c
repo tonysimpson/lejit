@@ -1782,19 +1782,36 @@ PsycoDict_TableStore(PsycoObject *po, vinfo_t *d, vinfo_t *key, vinfo_t *value)
     return r != NULL;
 }
 
-/*** Iterating a table dict ***/
+/*** Iterating a dict ***/
 
-/* A virtual iterator of a table dict, of type PyDictIterKey_Type,
-   PyDictIterValue_Type or PyDictIterItem_Type: dictiterobject's fields
-   (the dict, or 0 once exhausted; its size when the iterator was made;
-   the next entry; the items left). Made real, it is the real dict's
-   iterator in that state: the real dict keeps the table's entries in
-   their places (compact.c:dict_table_fill), so the state is the same.
-   Compiled code makes it real, and lets CPython's step raise, where the
-   dict changed size or its entries ran out early (keys changed during
-   iteration), or C code made the dict real. A view of a table dict
-   (keys(), values(), items()) is virtual too, until something but its
-   iteration needs it. */
+/* A virtual iterator of a compact dict (either form) or of a real exact
+   dict, of type PyDictIterKey_Type, PyDictIterValue_Type or
+   PyDictIterItem_Type: dictiterobject's fields (the dict, or 0 once
+   exhausted; its size when the iterator was made; the next entry; the
+   items left), then what its last step read, for a d[k] that follows it
+   (stepped_get). Made real, it is the real dict's iterator in that
+   state: a compact dict made real keeps its entries in their places
+   (compact.c:dict_table_fill, and a shaped one's entries are its keys in
+   order), so the state is the same. Each step looks at the form the dict
+   has then, which only goes shaped, table, real. Compiled code makes it
+   real, and lets CPython's step raise, where the dict changed size or its
+   entries ran out early (keys changed during iteration). A view (keys(),
+   values(), items()) of such a dict is virtual too, until something but
+   its iteration needs it.
+
+   A real dict's step reads the entry at its cursor ([iDICTITER_CURSOR]
+   on, dict_cursor), good while the dict has the keys it was made for, of
+   the same shape (a new keys object may have the old one's address), and
+   the entry is one of theirs and live: its entries are found inline, with
+   a C call only where they have holes, the table is split or the keys
+   changed (cimpl_dict_step).
+
+   What the last step read, each form's checked against the dict at the
+   d[k] in its own way, as a step of one form never reads another's:
+   [iDICTITER_REC] the entry's index in a compact dict (a real dict's is
+   the entry before its cursor); [iDICTITER_KEYS] a table's version, or a
+   real dict's keys. Only the words of the dict's form are run-time, so
+   that the loop isn't specialised on them. */
 typedef struct {
     PyObject_HEAD PyDictObject *di_dict;
     Py_ssize_t di_used;
@@ -1807,10 +1824,29 @@ typedef struct {
 #define iDICTITER_USED (iOB_TYPE + 2)
 #define iDICTITER_POS (iOB_TYPE + 3)
 #define iDICTITER_LEN (iOB_TYPE + 4)
-#define DICTITER_TOTAL (iOB_TYPE + 5)
+#define iDICTITER_REC (iOB_TYPE + 5)
+#define iDICTITER_CURSOR (iOB_TYPE + 6)
+#define iDICTITER_STRIDE (iOB_TYPE + 7)
+#define iDICTITER_SHAPE (iOB_TYPE + 8)
+#define iDICTITER_KEYS (iOB_TYPE + 9)
+#define DICTITER_TOTAL (iOB_TYPE + 10)
+#define DICT_CURSOR_WORDS (DICTITER_TOTAL - iDICTITER_CURSOR)
 #define iDICTVIEW_DICT (iOB_TYPE + 1)
 #define DICTVIEW_TOTAL (iOB_TYPE + 2)
 
+#define DICT_word FMUT(DEF_ARRAY(long, 0))
+#if LE_HAS_DICT_KEYS_KIND
+#define DKEYS_SHAPE \
+    FMUT(DEF_ARRAY(uint16_t, offsetof(le_dictkeys_t, dk_log2_index_bytes)))
+#else
+#define DKEYS_SHAPE \
+    FMUT(DEF_ARRAY(Py_ssize_t, offsetof(le_dictkeys_t, dk_size)))
+#endif
+
+#if !LE_HAS_DICT_KEYS_KIND
+/* the lookups of keys all exact str (define_str_probes), or NULL */
+static dict_lookup_func lookdict_unicode_fn, lookdict_unicode_nodummy_fn;
+#endif
 static source_virtual_t psyco_computed_dictiter;
 static source_virtual_t psyco_computed_dictview;
 /* whether dictiterobject's layout is le_dictiter_t's, checked at start-up */
@@ -1844,6 +1880,14 @@ view_kind(PyTypeObject *tp)
     if (tp == &PyDictIterValue_Type || tp == &PyDictValues_Type)
         return 1;
     return 2;
+}
+
+static int
+virtual_kind(vinfo_t *v)
+{
+    return view_kind(
+        (PyTypeObject *)CompileTime_Get(v->array->items[iOB_TYPE]->source)
+            ->value);
 }
 
 static PyTypeObject *const iter_types[3] = {
@@ -1891,9 +1935,7 @@ static bool
 compute_dictiter(PsycoObject *po, vinfo_t *v)
 {
     vinfo_t *d = v->array->items[iDICTITER_DICT], *newobj;
-    long kind = view_kind(
-        (PyTypeObject *)CompileTime_Get(v->array->items[iOB_TYPE]->source)
-            ->value);
+    long kind = virtual_kind(v);
     if (psyco_knowntobe(d, 0))
         newobj = psyco_generic_call(po, cimpl_dictiter_exhausted,
                                     CfCommonNewRefPyObject, "l", kind);
@@ -1912,12 +1954,9 @@ compute_dictiter(PsycoObject *po, vinfo_t *v)
 static bool
 compute_dictview(PsycoObject *po, vinfo_t *v)
 {
-    long kind = view_kind(
-        (PyTypeObject *)CompileTime_Get(v->array->items[iOB_TYPE]->source)
-            ->value);
-    vinfo_t *newobj =
-        psyco_generic_call(po, cimpl_dict_view, CfCommonNewRefPyObject, "vl",
-                           v->array->items[iDICTVIEW_DICT], kind);
+    vinfo_t *newobj = psyco_generic_call(
+        po, cimpl_dict_view, CfCommonNewRefPyObject, "vl",
+        v->array->items[iDICTVIEW_DICT], (long)virtual_kind(v));
     if (newobj == NULL)
         return false;
     vinfo_array_shrink(po, v, iOB_TYPE + 1);
@@ -1925,12 +1964,128 @@ compute_dictview(PsycoObject *po, vinfo_t *v)
     return true;
 }
 
-/* a virtual iterator of kind 'kind' of checked table dict d */
-static vinfo_t *
-dictiter_new(PsycoObject *po, vinfo_t *d, int kind)
+/* whether v is a real exact dict, not compact */
+static bool
+real_exact(vinfo_t *v)
 {
-    vinfo_t *it, *used, *zero;
-    used = table_len(po, d);
+    return !is_virtualtime(v->source) && Psyco_KnownType(v) == &PyDict_Type;
+}
+
+/* Dict v as an iterator steps through it: 1 where it is a compact dict,
+   checked, *pl its layout; 2 where it is a real exact dict (C code may
+   have made a compact one real); 0 where it is neither; -1 on an error. A
+   virtual shaped dict is made compact first. */
+static int
+iter_form(PsycoObject *po, vinfo_t *v, le_layout_t **pl)
+{
+    int r;
+    if (is_shaped(v) && !PsycoCompact_Ready(po, v))
+        return -1;
+    if (PsycoInstance_IsCompact(v) && Psyco_KnownType(v) == &PyDict_Type) {
+        r = PsycoCompact_Check(po, v, pl);
+        if (r != 0)
+            return r < 0 || is_table_layout(*pl) || (*pl)->keys != NULL ? r
+                                                                        : 0;
+    }
+    return real_exact(v) ? 2 : 0;
+}
+
+/* what a real dict's cursor reads where there is no entry to read */
+static PyObject *const no_entry[2] = {NULL, NULL};
+
+/* Real dict d's cursor at entry i, as out[0] to out[3] (the iterator's
+   items from iDICTITER_CURSOR on): the address of entry i's key, its value
+   in the next word, the size of an entry, then the shape of d's keys
+   (le_dict_shape) and the keys, which make it good. A split table's has
+   no entries to read, and keys no dict has: its steps are
+   cimpl_dict_step's. */
+static void
+dict_cursor(PyDictObject *d, Py_ssize_t i, PyObject **out)
+{
+    le_dictkeys_t *k = (le_dictkeys_t *)d->ma_keys;
+    size_t size = sizeof(le_dictentry_t);
+    out[1] = (PyObject *)size;
+    if (le_dict_values(d) != NULL) {
+        out[0] = (PyObject *)no_entry;
+        out[2] = NULL;
+        out[3] = NULL;
+        return;
+    }
+#if LE_HAS_DICT_KEYS_KIND
+    if (!le_dict_hashed(k))
+        out[1] = (PyObject *)(size = sizeof(le_dictunicodeentry_t));
+#endif
+    out[0] = (PyObject *)((char *)le_dict_key_slot(k, 0) + i * size);
+    out[2] = (PyObject *)le_dict_shape(k);
+    out[3] = (PyObject *)k;
+}
+
+/* The step of an iterator of real dict d at entry i, as dictiterobject's
+   finds it, where the cursor can't make it: the entry's index, or -1
+   where none is left. out[0] and out[1] its key and value, borrowed, and
+   out[2] on the cursor past it (dict_cursor). A split table's order is
+   CPython's (PyDict_Next's, whose place is the iterator's). */
+static long
+cimpl_dict_step(PyDictObject *d, Py_ssize_t i, PyObject **out)
+{
+    le_dictkeys_t *k = (le_dictkeys_t *)d->ma_keys;
+    Py_ssize_t n;
+    if (le_dict_values(d) != NULL) {
+        if (!PyDict_Next((PyObject *)d, &i, &out[0], &out[1]))
+            return -1;
+        dict_cursor(d, i, out + 2);
+        return (long)i - 1;
+    }
+    for (n = k->dk_nentries; i < n; i++) {
+        PyObject **slot = le_dict_key_slot(k, i);
+        if (slot[1] != NULL) {
+            out[0] = slot[0];
+            out[1] = slot[1];
+            dict_cursor(d, i + 1, out + 2);
+            return (long)i;
+        }
+    }
+    return -1;
+}
+
+static void
+cimpl_dict_cursor(PyDictObject *d, PyObject **out)
+{
+    dict_cursor(d, 0, out);
+}
+
+/* the cursor words dict_cursor gave set in iterator 'it' */
+static void
+cursor_set(PsycoObject *po, vinfo_t *it, vinfo_t **words)
+{
+    int j;
+    for (j = 0; j < DICT_CURSOR_WORDS; j++) {
+        vinfo_incref(words[j]);
+        vinfo_setitem(po, it, iDICTITER_CURSOR + j, words[j]);
+    }
+}
+
+static vinfo_t *
+runtime_constant(PsycoObject *po, long value)
+{
+    vinfo_t *c = vinfo_new(CompileTime_New(value)), *r;
+    r = make_runtime_copy(po, c);
+    vinfo_decref(c, po);
+    return r;
+}
+
+/* a virtual iterator of kind 'kind' of dict d, of the form iter_form gave
+   it (*pl its layout where compact) */
+static vinfo_t *
+dictiter_new(PsycoObject *po, vinfo_t *d, int form, le_layout_t *l, int kind)
+{
+    vinfo_t *it, *used;
+    if (form == 2)
+        used = psyco_get_field(po, d, DICT_ma_used);
+    else if (is_table_layout(l))
+        used = table_len(po, d);
+    else
+        used = vinfo_new(CompileTime_New(PyTuple_GET_SIZE(l->keys)));
     if (used == NULL)
         return NULL;
     it = vinfo_new(VirtualTime_New(&psyco_computed_dictiter));
@@ -1939,48 +2094,80 @@ dictiter_new(PsycoObject *po, vinfo_t *d, int kind)
         vinfo_new(CompileTime_New((long)iter_types[kind]));
     vinfo_incref(d);
     it->array->items[iDICTITER_DICT] = d;
-    vinfo_incref(used);
-    it->array->items[iDICTITER_USED] = used;
-    it->array->items[iDICTITER_LEN] = used;
-    /* run-time at once, so that the loop isn't specialised on it */
-    zero = psyco_vi_Zero();
-    it->array->items[iDICTITER_POS] = make_runtime_copy(po, zero);
-    vinfo_decref(zero, po);
+    /* run-time at once, so that the loop isn't specialised on them */
+    it->array->items[iDICTITER_USED] = make_runtime_copy(po, used);
+    vinfo_decref(used, po);
+    vinfo_incref(it->array->items[iDICTITER_USED]);
+    it->array->items[iDICTITER_LEN] = it->array->items[iDICTITER_USED];
+    it->array->items[iDICTITER_POS] = runtime_constant(po, 0);
+    if (form == 2) {
+        vinfo_array_t *out = array_new(DICT_CURSOR_WORDS);
+        int j;
+        it->array->items[iDICTITER_REC] = vinfo_new(CompileTime_New(-1));
+        if (psyco_generic_call(po, cimpl_dict_cursor,
+                               CfNoReturnValue | CfNoPython | CfNoBlock, "va",
+                               d, out) == NULL) {
+            array_delete(out, po);
+            vinfo_decref(it, po);
+            return NULL;
+        }
+        for (j = 0; j < DICT_CURSOR_WORDS; j++)
+            it->array->items[iDICTITER_CURSOR + j] =
+                vinfo_new(CompileTime_New(0));
+        cursor_set(po, it, out->items);
+        array_delete(out, po);
+        return it;
+    }
+    it->array->items[iDICTITER_REC] = runtime_constant(po, -1);
+    it->array->items[iDICTITER_CURSOR] = vinfo_new(CompileTime_New(0));
+    it->array->items[iDICTITER_STRIDE] = vinfo_new(CompileTime_New(0));
+    it->array->items[iDICTITER_SHAPE] = vinfo_new(CompileTime_New(0));
+    it->array->items[iDICTITER_KEYS] = is_table_layout(l)
+                                           ? runtime_constant(po, -1)
+                                           : vinfo_new(CompileTime_New(0));
     return it;
+}
+
+/* iter() of dict v, or of its view of kind 'kind', with CPython's tp_iter
+   'fn' for any other */
+static vinfo_t *
+dict_iter_of(PsycoObject *po, vinfo_t *v, int kind, vinfo_t *self,
+             getiterfunc fn)
+{
+    le_layout_t *l = NULL;
+    int form = dictiter_known ? iter_form(po, v, &l) : 0;
+    if (form < 0)
+        return NULL;
+    if (form > 0)
+        return dictiter_new(po, v, form, l, kind);
+    return psyco_generic_call(po, fn, CfCommonNewRefPyObject, "v", self);
 }
 
 /* dict_iter */
 static vinfo_t *
 pdict_iter(PsycoObject *po, vinfo_t *v)
 {
-    switch (dictiter_known ? table_check(po, v) : 0) {
-        case 1:
-            return dictiter_new(po, v, 0);
-        case -1:
-            return NULL;
-    }
-    return psyco_generic_call(po, PyDict_Type.tp_iter, CfCommonNewRefPyObject,
-                              "v", v);
+    return dict_iter_of(po, v, 0, v, PyDict_Type.tp_iter);
 }
 
-/* keys(), values(), items() of a table dict: a virtual view */
+/* keys(), values(), items() of a compact or real exact dict: a virtual
+   view */
 static vinfo_t *
 dict_view(PsycoObject *po, vinfo_t *self, int kind, PyCFunction cfunc)
 {
     static PyTypeObject *const view_types[3] = {
         &PyDictKeys_Type, &PyDictValues_Type, &PyDictItems_Type};
     vinfo_t *v;
-    switch (dictiter_known ? table_check(po, self) : 0) {
-        case 1:
-            v = vinfo_new(VirtualTime_New(&psyco_computed_dictview));
-            v->array = array_new(DICTVIEW_TOTAL);
-            v->array->items[iOB_TYPE] =
-                vinfo_new(CompileTime_New((long)view_types[kind]));
-            vinfo_incref(self);
-            v->array->items[iDICTVIEW_DICT] = self;
-            return v;
-        case -1:
-            return NULL;
+    if (dictiter_known && (real_exact(self) || is_shaped(self) ||
+                           (PsycoInstance_IsCompact(self) &&
+                            Psyco_KnownType(self) == &PyDict_Type))) {
+        v = vinfo_new(VirtualTime_New(&psyco_computed_dictview));
+        v->array = array_new(DICTVIEW_TOTAL);
+        v->array->items[iOB_TYPE] =
+            vinfo_new(CompileTime_New((long)view_types[kind]));
+        vinfo_incref(self);
+        v->array->items[iDICTVIEW_DICT] = self;
+        return v;
     }
     return psyco_generic_call(po, cfunc, CfCommonNewRefPyObject, "vl", self,
                               0L);
@@ -2006,23 +2193,13 @@ pdict_items(PsycoObject *po, vinfo_t *self, vinfo_t *noarg)
     return dict_view(po, self, 2, cfunc_dict_items);
 }
 
-/* a view's tp_iter: of a virtual view of a table dict, the virtual
-   iterator */
+/* a view's tp_iter: of a virtual view, the virtual iterator */
 static vinfo_t *
 dictview_iter(PsycoObject *po, vinfo_t *v, getiterfunc fn)
 {
-    if (v->source == VirtualTime_New(&psyco_computed_dictview)) {
-        vinfo_t *d = v->array->items[iDICTVIEW_DICT];
-        PyTypeObject *tp =
-            (PyTypeObject *)CompileTime_Get(v->array->items[iOB_TYPE]->source)
-                ->value;
-        switch (table_check(po, d)) {
-            case 1:
-                return dictiter_new(po, d, view_kind(tp));
-            case -1:
-                return NULL;
-        }
-    }
+    if (v->source == VirtualTime_New(&psyco_computed_dictview))
+        return dict_iter_of(po, v->array->items[iDICTVIEW_DICT],
+                            virtual_kind(v), v, fn);
     return psyco_generic_call(po, fn, CfCommonNewRefPyObject, "v", v);
 }
 
@@ -2051,98 +2228,412 @@ dictiter_stop(PsycoObject *po)
     return NULL;
 }
 
-/* dictiter_iternextkey, value and item, on the virtual iterator */
+/* a borrowed object read at run time, owned */
 static vinfo_t *
-dictiter_next(PsycoObject *po, vinfo_t *it, iternextfunc fn)
+owned(PsycoObject *po, vinfo_t *v)
 {
-    vinfo_t *d, *used, *i, *next, *left, *r = NULL;
-    condition_code_t cc;
-    int kind;
-    if (it->source != VirtualTime_New(&psyco_computed_dictiter))
-        goto real;
-    d = it->array->items[iDICTITER_DICT];
-    if (psyco_knowntobe(d, 0))
-        return dictiter_stop(po);
-    switch (table_check(po, d)) {
-        case 1:
-            break;
-        case 0:
-            goto real;
-        default:
-            return NULL;
-    }
-    used = table_len(po, d);
-    cc = used == NULL
-             ? CC_ERROR
-             : integer_cmp(po, used, it->array->items[iDICTITER_USED], Py_NE);
-    vinfo_xdecref(used, po);
+    vinfo_incref(v);
+    need_reference(po, v);
+    return v;
+}
+
+/* the item of kind 'kind' of key k and value w (borrowed), either NULL
+   on an error */
+static vinfo_t *
+step_result(int kind, vinfo_t *k, vinfo_t *w)
+{
+    vinfo_t *kv[2];
+    if (kind == 0)
+        return k == NULL ? NULL : (vinfo_incref(k), k);
+    if (kind == 1)
+        return w == NULL ? NULL : (vinfo_incref(w), w);
+    if (k == NULL || w == NULL)
+        return NULL;
+    kv[0] = k;
+    kv[1] = w;
+    return PsycoTuple_New(2, kv);
+}
+
+/* The entry a step of iterator 'it' found, i: the item of key k and
+   value w (borrowed), and the iterator moved past it. NULL on an
+   error or where the dict ran out of entries early (the keys changed):
+   *real set then, for CPython's step. */
+static vinfo_t *
+step_found(PsycoObject *po, vinfo_t *it, vinfo_t *i, vinfo_t *k, vinfo_t *w,
+           bool *real)
+{
+    vinfo_t *r, *next, *left;
+    condition_code_t cc =
+        integer_cmp_i(po, it->array->items[iDICTITER_LEN], 0, Py_EQ);
     if (cc == CC_ERROR)
         return NULL;
-    if (runtime_condition_f(po, cc))
-        goto real;
-    i = psyco_generic_call(
-        po, le_dict_next, CfReturnTypeLong | CfNoPython | CfNoBlock, "vv",
-        d->array->items[iCOMPACT_BLOCK], it->array->items[iDICTITER_POS]);
-    if (i == NULL)
-        return NULL;
-    cc = integer_cmp_i(po, i, 0, Py_LT);
-    if (cc == CC_ERROR) {
-        vinfo_decref(i, po);
-        return NULL;
-    }
     if (runtime_condition_f(po, cc)) {
-        /* as dictiter_iternextkey: the dict dropped */
-        vinfo_decref(i, po);
-        vinfo_setitem(po, it, iDICTITER_DICT, psyco_vi_Zero());
-        return dictiter_stop(po);
-    }
-    /* an entry where none was left: CPython's error, from its own step */
-    cc = integer_cmp_i(po, it->array->items[iDICTITER_LEN], 0, Py_EQ);
-    if (cc == CC_ERROR) {
-        vinfo_decref(i, po);
+        *real = true;
         return NULL;
     }
-    if (runtime_condition_f(po, cc)) {
-        vinfo_decref(i, po);
-        goto real;
-    }
-    assert_nonneg(i);
-    kind = view_kind(
-        (PyTypeObject *)CompileTime_Get(it->array->items[iOB_TYPE]->source)
-            ->value);
-    if (kind == 0) {
-        vinfo_t *w = table_word(po, d, i, 0);
-        r = w == NULL ? NULL
-                      : PsycoCompact_Value(po, w, PsycoCompact_LenderOf(d));
-        vinfo_xdecref(w, po);
-    }
-    else if (kind == 1)
-        r = table_value(po, d, i);
-    else {
-        vinfo_t *w = table_word(po, d, i, 0), *kv[2];
-        kv[0] = w == NULL
-                    ? NULL
-                    : PsycoCompact_Value(po, w, PsycoCompact_LenderOf(d));
-        vinfo_xdecref(w, po);
-        kv[1] = kv[0] == NULL ? NULL : table_value(po, d, i);
-        if (kv[1] != NULL)
-            r = PsycoTuple_New(2, kv);
-        vinfo_xdecref(kv[0], po);
-        vinfo_xdecref(kv[1], po);
-    }
-    next = r == NULL ? NULL : integer_add_i(po, i, 1, false);
+    r = step_result(virtual_kind(it), k, w);
+    if (r == NULL)
+        return NULL;
+    next = integer_add_i(po, i, 1, false);
     left = next == NULL
                ? NULL
                : integer_add_i(po, it->array->items[iDICTITER_LEN], -1, false);
-    vinfo_decref(i, po);
     if (left == NULL) {
         vinfo_xdecref(next, po);
-        vinfo_xdecref(r, po);
+        vinfo_decref(r, po);
         return NULL;
     }
     vinfo_setitem(po, it, iDICTITER_POS, next);
     vinfo_setitem(po, it, iDICTITER_LEN, left);
     return r;
+}
+
+/* the iterator's dict dropped, as dictiter_iternext does at the end */
+static vinfo_t *
+step_ended(PsycoObject *po, vinfo_t *it)
+{
+    vinfo_setitem(po, it, iDICTITER_DICT, psyco_vi_Zero());
+    return dictiter_stop(po);
+}
+
+/* 1 where the dict's size 'used' (consumed) isn't the iterator's: CPython's
+   step raises; 0 where it is; -1 on an error */
+static int
+size_changed(PsycoObject *po, vinfo_t *it, vinfo_t *used)
+{
+    condition_code_t cc =
+        used == NULL
+            ? CC_ERROR
+            : integer_cmp(po, used, it->array->items[iDICTITER_USED], Py_NE);
+    vinfo_xdecref(used, po);
+    if (cc == CC_ERROR)
+        return -1;
+    return runtime_condition_f(po, cc);
+}
+
+/* a step through table dict d */
+static vinfo_t *
+table_step(PsycoObject *po, vinfo_t *it, vinfo_t *d, bool *real)
+{
+    vinfo_t *i, *n, *k = NULL, *w = NULL, *t, *ver, *r = NULL;
+    condition_code_t cc;
+    int kind = virtual_kind(it);
+    switch (size_changed(po, it, table_len(po, d))) {
+        case 1:
+            *real = true;
+            /* fall through */
+        case -1:
+            return NULL;
+    }
+    /* the entry at the position, where it is live; else le_dict_next's */
+    i = it->array->items[iDICTITER_POS];
+    n = table_field(po, d, offsetof(le_dict_table_t, nentries));
+    cc = n == NULL ? CC_ERROR : integer_cmp(po, i, n, Py_LT);
+    vinfo_xdecref(n, po);
+    if (cc == CC_ERROR)
+        return NULL;
+    if (runtime_condition_t(po, cc)) {
+        switch (runtime_NON_NULL_t(po, table_word(po, d, i, 1))) {
+            case -1:
+                return NULL;
+            case 1:
+                vinfo_incref(i);
+                break;
+            default:
+                i = NULL;
+        }
+    }
+    else
+        i = NULL;
+    if (i == NULL) {
+        i = psyco_generic_call(
+            po, le_dict_next, CfReturnTypeLong | CfNoPython | CfNoBlock, "vv",
+            d->array->items[iCOMPACT_BLOCK], it->array->items[iDICTITER_POS]);
+        if (i == NULL)
+            return NULL;
+        cc = integer_cmp_i(po, i, 0, Py_LT);
+        if (cc == CC_ERROR)
+            goto out;
+        if (runtime_condition_f(po, cc)) {
+            vinfo_decref(i, po);
+            return step_ended(po, it);
+        }
+    }
+    assert_nonneg(i);
+    if (kind != 1) {
+        vinfo_t *word = table_word(po, d, i, 0);
+        k = word == NULL
+                ? NULL
+                : PsycoCompact_Value(po, word, PsycoCompact_LenderOf(d));
+        vinfo_xdecref(word, po);
+        if (k == NULL)
+            goto out;
+    }
+    if (kind != 0 && (w = table_value(po, d, i)) == NULL)
+        goto out;
+    t = table_of(po, d);
+    ver = t == NULL
+              ? NULL
+              : psyco_get_field_offset(po, t, CDICT_word, DTABLE_VERSION);
+    vinfo_xdecref(t, po);
+    if (ver == NULL)
+        goto out;
+    r = step_found(po, it, i, k, w, real);
+    if (r != NULL) {
+        vinfo_incref(i);
+        vinfo_setitem(po, it, iDICTITER_REC, i);
+        vinfo_setitem(po, it, iDICTITER_KEYS, ver);
+    }
+    else
+        vinfo_decref(ver, po);
+out:
+    vinfo_xdecref(k, po);
+    vinfo_xdecref(w, po);
+    vinfo_decref(i, po);
+    return r;
+}
+
+/* a step through shaped compact dict d of layout l, its entries its keys
+   in order with no holes */
+static vinfo_t *
+shaped_step(PsycoObject *po, vinfo_t *it, vinfo_t *d, le_layout_t *l,
+            bool *real)
+{
+    Py_ssize_t n = PyTuple_GET_SIZE(l->keys);
+    vinfo_t *i = it->array->items[iDICTITER_POS], *k = NULL, *w = NULL;
+    vinfo_t *r = NULL;
+    condition_code_t cc;
+    int kind = virtual_kind(it);
+    switch (size_changed(po, it, vinfo_new(CompileTime_New(n)))) {
+        case 1:
+            *real = true;
+            /* fall through */
+        case -1:
+            return NULL;
+    }
+    cc = integer_cmp_i(po, i, n, Py_GE);
+    if (cc == CC_ERROR)
+        return NULL;
+    if (runtime_condition_f(po, cc))
+        return step_ended(po, it);
+    assert_nonneg(i);
+    vinfo_incref(i);
+    if (kind != 1) {
+        vinfo_t *keys = vinfo_new(CompileTime_New((long)l->keys));
+        vinfo_t *key = psyco_get_field_array(
+            po, keys, DEF_ARRAY(PyObject *, offsetof(PyTupleObject, ob_item)),
+            i);
+        vinfo_decref(keys, po);
+        if (key == NULL)
+            goto out;
+        k = owned(po, key);
+        vinfo_decref(key, po);
+    }
+    if (kind != 0 && (w = PsycoBlock_GetItem(po, d, l, i)) == NULL)
+        goto out;
+    r = step_found(po, it, i, k, w, real);
+    if (r != NULL) {
+        vinfo_incref(i);
+        vinfo_setitem(po, it, iDICTITER_REC, i);
+    }
+out:
+    vinfo_xdecref(k, po);
+    vinfo_xdecref(w, po);
+    vinfo_decref(i, po);
+    return r;
+}
+
+/* whether a and b (consumed) are other words at run time */
+static bool
+other_word(PsycoObject *po, vinfo_t *a, vinfo_t *b, bool *error)
+{
+    condition_code_t cc =
+        a == NULL || b == NULL ? CC_ERROR : integer_cmp(po, a, b, Py_NE);
+    vinfo_xdecref(a, po);
+    vinfo_xdecref(b, po);
+    if (cc == CC_ERROR) {
+        *error = true;
+        return false;
+    }
+    return runtime_condition_f(po, cc);
+}
+
+static vinfo_t *
+item_of(vinfo_t *it, int i)
+{
+    vinfo_t *v = it->array->items[i];
+    vinfo_incref(v);
+    return v;
+}
+
+/* 1 where the cursor of iterator 'it' of real dict d is good for d's
+   keys, *pn their entries' count; 0 where it isn't; -1 on an error */
+static int
+cursor_good(PsycoObject *po, vinfo_t *it, vinfo_t *d, vinfo_t **pn)
+{
+    bool error = false;
+    vinfo_t *keys = psyco_get_field_offset(po, d, DICT_word,
+                                           offsetof(PyDictObject, ma_keys));
+    vinfo_t *shape, *n;
+    if (keys == NULL)
+        return -1;
+    shape = psyco_get_field_offset(po, keys, DKEYS_SHAPE, 0);
+    n = shape == NULL
+            ? NULL
+            : psyco_get_field_offset(po, keys, DICT_word,
+                                     offsetof(le_dictkeys_t, dk_nentries));
+    if (n == NULL) {
+        vinfo_xdecref(shape, po);
+        vinfo_decref(keys, po);
+        return -1;
+    }
+    if (other_word(po, keys, item_of(it, iDICTITER_KEYS), &error)) {
+        vinfo_decref(shape, po);
+        vinfo_decref(n, po);
+        return 0;
+    }
+    if (error || other_word(po, shape, item_of(it, iDICTITER_SHAPE), &error)) {
+        vinfo_decref(n, po);
+        return error ? -1 : 0;
+    }
+    *pn = n;
+    return 1;
+}
+
+/* a step through real exact dict d */
+static vinfo_t *
+real_step(PsycoObject *po, vinfo_t *it, vinfo_t *d, bool *real)
+{
+    vinfo_t *i, *k = NULL, *w = NULL, *r = NULL, *n, *cursor;
+    vinfo_array_t *out;
+    condition_code_t cc;
+    int kind = virtual_kind(it);
+    switch (size_changed(po, it, psyco_get_field(po, d, DICT_ma_used))) {
+        case 1:
+            *real = true;
+            /* fall through */
+        case -1:
+            return NULL;
+    }
+    switch (cursor_good(po, it, d, &n)) {
+        case -1:
+            return NULL;
+        case 1:
+            /* an entry of the keys */
+            cc = integer_cmp(po, it->array->items[iDICTITER_POS], n, Py_GE);
+            vinfo_decref(n, po);
+            if (cc == CC_ERROR)
+                return NULL;
+            if (runtime_condition_f(po, cc))
+                break;
+            cursor = it->array->items[iDICTITER_CURSOR];
+            w = psyco_get_field_offset(po, cursor, DICT_word,
+                                       sizeof(PyObject *));
+            if (w == NULL)
+                return NULL;
+            cc = integer_cmp_i(po, w, 0, Py_EQ);
+            if (cc == CC_ERROR) {
+                vinfo_decref(w, po);
+                return NULL;
+            }
+            if (runtime_condition_f(po, cc)) {
+                vinfo_decref(w, po);
+                w = NULL;
+                break;
+            }
+            /* the entry at the cursor */
+            if (kind != 1) {
+                vinfo_t *key =
+                    psyco_get_field_offset(po, cursor, DICT_word, 0);
+                if (key == NULL) {
+                    vinfo_decref(w, po);
+                    return NULL;
+                }
+                k = owned(po, key);
+                vinfo_decref(key, po);
+            }
+            if (kind != 0)
+                need_reference(po, w);
+            else {
+                vinfo_decref(w, po);
+                w = NULL;
+            }
+            i = item_of(it, iDICTITER_POS);
+            r = step_found(po, it, i, k, w, real);
+            vinfo_decref(i, po);
+            if (r != NULL) {
+                vinfo_t *next = integer_add(
+                    po, cursor, it->array->items[iDICTITER_STRIDE], false);
+                if (next == NULL) {
+                    vinfo_decref(r, po);
+                    r = NULL;
+                }
+                else
+                    vinfo_setitem(po, it, iDICTITER_CURSOR, next);
+            }
+            vinfo_xdecref(k, po);
+            vinfo_xdecref(w, po);
+            return r;
+    }
+    /* a hole, the end, a split table, or other keys: CPython's step */
+    out = array_new(2 + DICT_CURSOR_WORDS);
+    i = psyco_generic_call(po, cimpl_dict_step,
+                           CfReturnTypeLong | CfNoPython | CfNoBlock, "vva", d,
+                           it->array->items[iDICTITER_POS], out);
+    if (i == NULL) {
+        array_delete(out, po);
+        return NULL;
+    }
+    cc = integer_cmp_i(po, i, 0, Py_LT);
+    if (cc == CC_ERROR)
+        goto out;
+    if (runtime_condition_f(po, cc)) {
+        vinfo_decref(i, po);
+        array_delete(out, po);
+        return step_ended(po, it);
+    }
+    assert_nonneg(i);
+    if (kind != 1)
+        k = owned(po, out->items[0]);
+    if (kind != 0)
+        w = owned(po, out->items[1]);
+    r = step_found(po, it, i, k, w, real);
+    if (r != NULL)
+        cursor_set(po, it, out->items + 2);
+out:
+    vinfo_xdecref(k, po);
+    vinfo_xdecref(w, po);
+    vinfo_decref(i, po);
+    array_delete(out, po);
+    return r;
+}
+
+/* dictiter_iternextkey, value and item, on the virtual iterator */
+static vinfo_t *
+dictiter_next(PsycoObject *po, vinfo_t *it, iternextfunc fn)
+{
+    vinfo_t *d, *r;
+    le_layout_t *l = NULL;
+    bool real = false;
+    if (it->source != VirtualTime_New(&psyco_computed_dictiter))
+        goto real;
+    d = it->array->items[iDICTITER_DICT];
+    if (psyco_knowntobe(d, 0))
+        return dictiter_stop(po);
+    switch (iter_form(po, d, &l)) {
+        case -1:
+            return NULL;
+        case 0:
+            goto real;
+        case 1:
+            r = is_table_layout(l) ? table_step(po, it, d, &real)
+                                   : shaped_step(po, it, d, l, &real);
+            break;
+        default:
+            r = real_step(po, it, d, &real);
+    }
+    if (!real)
+        return r;
 real:
     return psyco_generic_call(po, fn, CfCommonIterNext, "v", it);
 }
@@ -2165,17 +2656,201 @@ pdictiter_nextitem(PsycoObject *po, vinfo_t *it)
     return dictiter_next(po, it, PyDictIterItem_Type.tp_iternext);
 }
 
-static void
-table_init(void)
+/* the virtual iterator on the value stack stepping through dict d, the
+   innermost, or NULL */
+static vinfo_t *
+iter_over(PsycoObject *po, vinfo_t *d)
 {
-    if (!table_form_on())
-        return;
+    vinfo_t **stack = po->vlocals.items + po->pr.stack_base;
+    int i;
+    for (i = po->pr.stack_level; i--;) {
+        vinfo_t *it = stack[i];
+        if (it != NULL &&
+            it->source == VirtualTime_New(&psyco_computed_dictiter) &&
+            it->array->items[iDICTITER_DICT] == d)
+            return it;
+    }
+    return NULL;
+}
+
+/* whether condition cc holds (at run time), false on an error (*error
+   set) */
+static bool
+holds(PsycoObject *po, condition_code_t cc, bool *error)
+{
+    if (cc == CC_ERROR) {
+        *error = true;
+        return false;
+    }
+    return runtime_condition_t(po, cc);
+}
+
+/* whether a and b (consumed) are equal words at run time */
+static bool
+same_word(PsycoObject *po, vinfo_t *a, vinfo_t *b, bool *error)
+{
+    condition_code_t cc =
+        a == NULL || b == NULL ? CC_ERROR : integer_cmp(po, a, b, Py_EQ);
+    vinfo_xdecref(a, po);
+    vinfo_xdecref(b, po);
+    return holds(po, cc, error);
+}
+
+/* d[key] where iterator 'it' over d may have just given key: the value of
+   the entry its last step read, where that entry holds key still, checked
+   at run time; VINFO_OK where it doesn't, for the lookup; NULL on an
+   error. The key is the entry's own object, and the dict's keys are all
+   exact str (or, shaped, exact str and int), so that the lookup would run
+   no Python. */
+static vinfo_t *
+stepped_get_in(PsycoObject *po, vinfo_t *d, vinfo_t *it, vinfo_t *key)
+{
+    le_layout_t *l = NULL;
+    vinfo_t *rec = it->array->items[iDICTITER_REC], *w;
+    bool error = false;
+    switch (iter_form(po, d, &l)) {
+        case -1:
+            return NULL;
+        case 0:
+            return VINFO_OK;
+        case 1:
+            break;
+        default: {
+            vinfo_t *n, *at;
+            /* a step taken, so that the cursor is past an entry */
+            if (holds(po,
+                      integer_cmp_i(po, it->array->items[iDICTITER_POS], 0,
+                                    Py_LE),
+                      &error))
+                return error ? NULL : VINFO_OK;
+            switch (cursor_good(po, it, d, &n)) {
+                case -1:
+                    return NULL;
+                case 0:
+                    return VINFO_OK;
+            }
+            vinfo_decref(n, po);
+            /* keys all exact str: the lookup compares without Python */
+#if LE_HAS_DICT_KEYS_KIND
+            if (!holds(po,
+                       integer_cmp_i(po, it->array->items[iDICTITER_STRIDE],
+                                     sizeof(le_dictunicodeentry_t), Py_EQ),
+                       &error))
+                return error ? NULL : VINFO_OK;
+#else
+            {
+                vinfo_t *keys = psyco_get_field_offset(
+                    po, d, DICT_word, offsetof(PyDictObject, ma_keys));
+                vinfo_t *f = keys == NULL
+                                 ? NULL
+                                 : psyco_get_field_offset(
+                                       po, keys, DICT_word,
+                                       offsetof(le_dictkeys_t, dk_lookup));
+                vinfo_xdecref(keys, po);
+                if (f == NULL)
+                    return NULL;
+                vinfo_incref(f);
+                if (!same_word(po, f,
+                               vinfo_new(CompileTime_New(
+                                   (long)lookdict_unicode_nodummy_fn)),
+                               &error) &&
+                    (error || !same_word(po, (vinfo_incref(f), f),
+                                         vinfo_new(CompileTime_New(
+                                             (long)lookdict_unicode_fn)),
+                                         &error))) {
+                    vinfo_decref(f, po);
+                    return error ? NULL : VINFO_OK;
+                }
+                vinfo_decref(f, po);
+            }
+#endif
+            /* the entry the last step read, before the cursor */
+            at = integer_sub(po, it->array->items[iDICTITER_CURSOR],
+                             it->array->items[iDICTITER_STRIDE], false);
+            if (at == NULL)
+                return NULL;
+            vinfo_incref(key);
+            if (!same_word(po, psyco_get_field_offset(po, at, DICT_word, 0),
+                           key, &error)) {
+                vinfo_decref(at, po);
+                return error ? NULL : VINFO_OK;
+            }
+            w = psyco_get_field_offset(po, at, DICT_word, sizeof(PyObject *));
+            vinfo_decref(at, po);
+            if (w == NULL)
+                return NULL;
+            if (holds(po, integer_cmp_i(po, w, 0, Py_EQ), &error)) {
+                vinfo_decref(w, po);
+                return error ? NULL : VINFO_OK;
+            }
+            need_reference(po, w);
+            return w;
+        }
+    }
+    if (is_table_layout(l)) {
+        vinfo_t *t = table_of(po, d), *uni;
+        if (t == NULL)
+            return NULL;
+        vinfo_incref(t);
+        if (!same_word(
+                po, psyco_get_field_offset(po, t, CDICT_word, DTABLE_VERSION),
+                item_of(it, iDICTITER_KEYS), &error)) {
+            vinfo_decref(t, po);
+            return error ? NULL : VINFO_OK;
+        }
+        /* every key an exact str */
+        uni = psyco_get_field_offset(po, t, CDICT_word,
+                                     offsetof(le_dict_table_t, unicode));
+        vinfo_decref(t, po);
+        if (uni == NULL)
+            return NULL;
+        if (holds(po, integer_cmp_i(po, uni, 0, Py_EQ), &error) ||
+            !same_word(po, table_word(po, d, rec, 0), key_word(po, key),
+                       &error)) {
+            vinfo_decref(uni, po);
+            return error ? NULL : VINFO_OK;
+        }
+        vinfo_decref(uni, po);
+        return table_value(po, d, rec);
+    }
+    {
+        /* shaped: the record's entry, where the layout has it, holds the
+           key */
+        Py_ssize_t n = PyTuple_GET_SIZE(l->keys);
+        vinfo_t *keys;
+        if (holds(po, integer_cmp_i(po, rec, n, Py_GE | COMPARE_UNSIGNED),
+                  &error))
+            return error ? NULL : VINFO_OK;
+        keys = vinfo_new(CompileTime_New((long)l->keys));
+        w = psyco_get_field_array(
+            po, keys, DEF_ARRAY(PyObject *, offsetof(PyTupleObject, ob_item)),
+            rec);
+        vinfo_decref(keys, po);
+        if (!same_word(po, w, (vinfo_incref(key), key), &error))
+            return error ? NULL : VINFO_OK;
+        return PsycoBlock_GetItem(po, d, l, rec);
+    }
+}
+
+static vinfo_t *
+stepped_get(PsycoObject *po, vinfo_t *d, vinfo_t *key)
+{
+    vinfo_t *it;
+    if (!is_runtime(key->source) || !dictiter_known)
+        return VINFO_OK;
+    it = iter_over(po, d);
+    return it == NULL ? VINFO_OK : stepped_get_in(po, d, it, key);
+}
+
+static void
+dictiter_init(void)
+{
     dictiter_known = dictiter_layout_matches();
     if (!dictiter_known) {
 #if ALL_CHECKS
         fprintf(stderr,
                 "lejit: dict iterators differ from CPython's here: "
-                "iterating a dict makes it real\n");
+                "iterating a dict is CPython's\n");
 #endif
         return;
     }
@@ -2531,9 +3206,6 @@ dict_setdefault(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)
    other key. A view, a case map or a character key is probed without
    being built (below); where it must be built, a case map is built with its
    hash (PsycoUnicode_ForceKey), which the probe then reads. */
-#if !LE_HAS_DICT_KEYS_KIND
-static dict_lookup_func lookdict_unicode_fn, lookdict_unicode_nodummy_fn;
-#endif
 static binaryfunc dict_subscript_fn;
 static objobjargproc dict_ass_sub_fn;
 static _PyCFunctionFast dict_get_fn;
@@ -3198,8 +3870,11 @@ static vinfo_t *
 pdict_subscript(PsycoObject *po, vinfo_t *mp, vinfo_t *key)
 {
     le_layout_t *l;
-    int e, r = compact_entry(po, mp, key, &l, &e);
-    vinfo_t *ve, *v;
+    int e, r;
+    vinfo_t *ve, *v = stepped_get(po, mp, key);
+    if (v != VINFO_OK)
+        return v;
+    r = compact_entry(po, mp, key, &l, &e);
     if (r < 0)
         return NULL;
     if (r > 0 && e >= 0)
@@ -3546,7 +4221,7 @@ psy_dictobject_init(void)
     if (dict_new_presized != NULL && !presized_ok(dict_new_presized))
         dict_new_presized = NULL;
     define_str_probes();
-    table_init();
+    dictiter_init();
     unhashable_wrapped = unhashable_wrap_found();
     dict_pop_flags = dict_method_flags("pop");
     if (table_form_on() &&
