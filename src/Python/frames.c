@@ -1352,10 +1352,29 @@ record_values(le_call_record_t *r, char *base, frame_values_t *fv)
         record_collect_all(r, data, fv);
         return;
     }
-    for (i = 0; i < e->n; i++)
-        fv_add(fv, (long)(data + e->slots[i].off),
-               *(void **)(data + e->slots[i].off), e->slots[i].form,
-               e->slots[i].owned);
+    if (fv->n > 0) {
+        for (i = 0; i < e->n; i++)
+            fv_add(fv, (long)(data + e->slots[i].off),
+                   *(void **)(data + e->slots[i].off), e->slots[i].form,
+                   e->slots[i].owned);
+        return;
+    }
+    /* the slots are each word once */
+    if (le_grow(&fv->v, &fv->size, e->n, 32, sizeof *fv->v) < 0) {
+        fv->failed = true;
+        return;
+    }
+    for (i = 0; i < e->n; i++) {
+        char *at = data + e->slots[i].off;
+        frame_value_t *out = &fv->v[fv->n];
+        if (*(void **)at == NULL)
+            continue;
+        out->key = (long)at;
+        out->value = *(void **)at;
+        out->form = e->slots[i].form;
+        out->owned = e->slots[i].owned;
+        fv->n++;
+    }
 }
 
 DEFINEFN int
