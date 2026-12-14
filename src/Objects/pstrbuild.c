@@ -272,6 +272,71 @@ str_parts_write(PyObject *res, Py_ssize_t pos, part_t *p, long n)
 /* cimpl_str_build where every part is a str or an int that fits a word
    (the most often): 1 with the result or NULL on an error, 0 for the
    general way. Two whole strs are PyUnicode_Concat's. */
+/* n bytes from src to dst, by overlapping words up to 16 bytes, where a
+   memcpy call costs more than the copy */
+static inline void
+bytes_copy(char *dst, const char *src, Py_ssize_t n)
+{
+    uint64_t a, b;
+    uint32_t c, d;
+    if (n > 16)
+        memcpy(dst, src, n);
+    else if (n >= 8) {
+        memcpy(&a, src, 8);
+        memcpy(&b, src + n - 8, 8);
+        memcpy(dst, &a, 8);
+        memcpy(dst + n - 8, &b, 8);
+    }
+    else if (n >= 4) {
+        memcpy(&c, src, 4);
+        memcpy(&d, src + n - 4, 4);
+        memcpy(dst, &c, 4);
+        memcpy(dst + n - 4, &d, 4);
+    }
+    else if (n > 0) {
+        char e = src[0], f = src[n >> 1], g = src[n - 1];
+        dst[0] = e;
+        dst[n >> 1] = f;
+        dst[n - 1] = g;
+    }
+}
+
+/* cimpl_str_build of two to four ASCII str parts, none empty (the most
+   often: a str between two separators), which is a new str: 1 with it or
+   NULL on an error, 0 for the other ways */
+static int
+str_build_ascii(long n, const long *w, PyObject **res)
+{
+    Py_ssize_t sz = 0, len;
+    long i;
+    PyObject *o, *r;
+    char *data;
+    if (n < 2 || n > 4)
+        return 0;
+    for (i = 0; i < n; i++) {
+        if ((w[2 * i] & PART_KIND) != PART_STR)
+            return 0;
+        o = (PyObject *)w[2 * i + 1];
+        if (!PyUnicode_IS_COMPACT_ASCII(o) ||
+            (len = PyUnicode_GET_LENGTH(o)) == 0)
+            return 0;
+        sz += len;
+    }
+    if ((r = PyUnicode_New(sz, 127)) == NULL) {
+        *res = NULL;
+        return 1;
+    }
+    data = (char *)PyUnicode_1BYTE_DATA(r);
+    for (i = 0; i < n; i++) {
+        o = (PyObject *)w[2 * i + 1];
+        len = PyUnicode_GET_LENGTH(o);
+        bytes_copy(data, (const char *)PyUnicode_1BYTE_DATA(o), len);
+        data += len;
+    }
+    *res = r;
+    return 1;
+}
+
 static int
 str_build_simple(long n, const long *w, PyObject **res)
 {
@@ -392,7 +457,7 @@ cimpl_str_build(long n, const long *w)
     Py_ssize_t sz;
     Py_UCS4 maxchar;
     PyObject *res = NULL;
-    if (str_build_simple(n, w, &res))
+    if (str_build_ascii(n, w, &res) || str_build_simple(n, w, &res))
         return res;
     parts_parse(n, w, p);
     if (str_parts_load(p, n, &sz, &maxchar, &sole) < 0)
@@ -926,6 +991,13 @@ is_strbuf(vinfo_t *v)
 {
     return v->source == VirtualTime_New(&psyco_computed_strbuf) ||
            v->source == VirtualTime_New(&psyco_shared_strbuf);
+}
+
+DEFINEFN
+bool
+PsycoUnicode_IsGrown(vinfo_t *v)
+{
+    return is_strbuf(v);
 }
 
 static bool
