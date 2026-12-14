@@ -244,61 +244,42 @@ pbytes_richcompare(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op)
     return PsycoBool_FromCondition(po, cc);
 }
 
-/* _Py_bytes_contains of an int in range(256) */
-static int
-cimpl_bytes_has(PyObject *b, long c)
-{
-    return memchr(PyBytes_AS_STRING(b), (int)c, PyBytes_GET_SIZE(b)) != NULL;
-}
-
-/* bytes_contains: an int x of a word in range(256) in an exact bytes is
-   memchr, or for a constant bytes a test of x (PsycoCode_In); anything
-   else, and an int out of range, which raises, the C slot */
-static vinfo_t *
-pbytes_contains(PsycoObject *po, vinfo_t *b, vinfo_t *x)
+DEFINEFN
+int
+PsycoBytes_ConstContains(PsycoObject *po, vinfo_t *b, vinfo_t *x,
+                         vinfo_t **result)
 {
     vinfo_t *w, *r;
     condition_code_t cc;
     PyObject *k = const_bytes(b);
-    PyTypeObject *tp = Psyco_KnownType(x);
-    if ((k != NULL || exact_runtime(b)) && tp == &PyLong_Type)
-        switch (PsycoLong_Word(po, x, &w)) {
-            case -1:
-                return NULL;
-            case 1:
-                cc = integer_cmp_i(po, w, 256, Py_LT | COMPARE_UNSIGNED);
-                if (cc == CC_ERROR || !runtime_condition_t(po, cc)) {
-                    vinfo_decref(w, po);
-                    if (cc == CC_ERROR)
-                        return NULL;
-                    break;
-                }
-                r = NULL;
-                if (k != NULL) {
-                    Py_UCS4 cps[256];
-                    char seen[256] = {0};
-                    Py_ssize_t n = 0, i;
-                    for (i = 0; i < PyBytes_GET_SIZE(k); i++)
-                        seen[(unsigned char)PyBytes_AS_STRING(k)[i]] = 1;
-                    for (i = 0; i < 256; i++)
-                        if (seen[i])
-                            cps[n++] = (Py_UCS4)i;
-                    r = PsycoCode_In(po, w, cps, n);
-                    if (r == NULL) {
-                        vinfo_decref(w, po);
-                        return NULL;
-                    }
-                }
-                if (r == NULL || r == (vinfo_t *)1)
-                    r = psyco_generic_call(
-                        po, cimpl_bytes_has,
-                        CfPure | CfReturnTypeInt | CfNoPython | CfNoBlock,
-                        "vv", b, w);
-                vinfo_decref(w, po);
-                return r;
-        }
-    return psyco_generic_call(po, PyBytes_Type.tp_as_sequence->sq_contains,
-                              CfCommonIntBoolOrError, "vv", b, x);
+    Py_UCS4 cps[256];
+    char seen[256] = {0};
+    Py_ssize_t n = 0, i;
+    *result = NULL;
+    if (k == NULL || Psyco_KnownType(x) != &PyLong_Type)
+        return 0;
+    switch (PsycoLong_Word(po, x, &w)) {
+        case -1:
+            return -1;
+        case 0:
+            return 0;
+    }
+    cc = integer_cmp_i(po, w, 256, Py_LT | COMPARE_UNSIGNED);
+    if (cc == CC_ERROR || !runtime_condition_t(po, cc)) {
+        vinfo_decref(w, po);
+        return cc == CC_ERROR ? -1 : 0;
+    }
+    for (i = 0; i < PyBytes_GET_SIZE(k); i++)
+        seen[(unsigned char)PyBytes_AS_STRING(k)[i]] = 1;
+    for (i = 0; i < 256; i++)
+        if (seen[i])
+            cps[n++] = (Py_UCS4)i;
+    r = PsycoCode_In(po, w, cps, n);
+    vinfo_decref(w, po);
+    if (r == (vinfo_t *)1)
+        return 0;
+    *result = r;
+    return r == NULL ? -1 : 1;
 }
 
 /* bytes_iter: a virtual iterator over an exact bytes */
@@ -347,8 +328,6 @@ psy_bytesobject_init(void)
     Psyco_DefineMeta(PyBytes_Type.tp_as_sequence->sq_length, bytes_length);
     Psyco_DefineMeta(bytes_subscript, pbytes_subscript);
     Psyco_DefineMeta(PyBytes_Type.tp_richcompare, pbytes_richcompare);
-    Psyco_DefineMeta(PyBytes_Type.tp_as_sequence->sq_contains,
-                     pbytes_contains);
     bytes_iter = PyBytes_Type.tp_iter;
     if (PsycoBytesIter_Known())
         Psyco_DefineMeta(bytes_iter, pbytes_iter);
