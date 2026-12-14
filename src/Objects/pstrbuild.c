@@ -928,6 +928,13 @@ is_strbuf(vinfo_t *v)
            v->source == VirtualTime_New(&psyco_shared_strbuf);
 }
 
+DEFINEFN
+bool
+PsycoUnicode_IsGrown(vinfo_t *v)
+{
+    return is_strbuf(v);
+}
+
 static bool
 is_view(vinfo_t *v)
 {

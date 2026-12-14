@@ -26,6 +26,10 @@ EXTERNFN vinfo_t *
 PsycoUnicode_Append(PsycoObject *po, vinfo_t *left, vinfo_t *right,
                     bool steal);
 
+/* whether v is a str grown by s += x, kept as its buffer and length */
+EXTERNFN bool
+PsycoUnicode_IsGrown(vinfo_t *v);
+
 /* sep.join(x) of an exact str 'sep' and a list or tuple whose items are
    known: the str, or VINFO_OK for CPython's way */
 EXTERNFN vinfo_t *
