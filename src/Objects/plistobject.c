@@ -455,14 +455,19 @@ PsycoList_Load(vinfo_t *list)
 
 /* A list CPython would make from up to PIECES_MAX pieces: slices of exact
    lists (a source, its start and stop as PySlice_Unpack gives them, a step
-   of 1 or -1), whole exact lists, or single items (step 0). The pieces read
-   their sources when the list is made, not when it is taken, so it stays
-   virtual only while no code can run that changes a list
-   (PsycoList_ForcePieces, and pycompiler.c:keeps_pieces); its items are
-   then CPython's. A source is one a local variable holds, so a piece keeps
-   it alive no longer than CPython does. Stored into a slice of an exact
-   list (plist_ass_subscript), its items go straight in; anywhere else it is
-   made as one list. */
+   of 1 or -1, or any step of a compact list), whole exact lists, or single
+   items (step 0). A source is a real list or a compact list whose items
+   are an array (not a repeat). The pieces read their sources when the list
+   is made, not when it is taken, so it stays virtual only while no code
+   can run that changes a list (PsycoList_ForcePieces, and
+   pycompiler.c:keeps_pieces); its items are then CPython's. A source is
+   one a local variable holds, so a piece keeps it alive no longer than
+   CPython does. Stored into a slice of an exact list (plist_ass_subscript),
+   its items go straight in; anywhere else it is made as one list: a
+   compact one where compiled code alone sees it (pieces_settle). With a
+   compact source, the items are gathered as words of the compact list kind
+   they all fit (pieces_kind), and a list made real is made compact first
+   (compute_pieces). */
 #define PIECES_MAX 4
 #define PIECE_SRC 0
 #define PIECE_START 1
@@ -493,21 +498,36 @@ piece_step(vinfo_t *v, int k)
     return CompileTime_Get(PIECE(v, k, PIECE_STEP)->source)->value;
 }
 
-/* the items being gathered for a list, borrowed by no one: each holds a
-   new reference until the list or the slice assignment takes it */
-static PyObject **gathered = NULL;
+/* the items being gathered for a list, borrowed by no one: words of the
+   list kind 'gathered_kind', each holding a new reference where it is an
+   object's (a real object's, or a compact block's, tagged) until the list
+   or the slice assignment takes it */
+static uintptr_t *gathered = NULL;
 static Py_ssize_t gathered_count = 0;
 static int gathered_size = 0;
+static int gathered_kind = LE_LIST_OBJECT;
 
 static void
 gathered_clear(void)
 {
-    while (gathered_count > 0) Py_DECREF(gathered[--gathered_count]);
+    if (gathered_kind != LE_LIST_OBJECT) {
+        gathered_count = 0;
+        return;
+    }
+    while (gathered_count > 0) {
+        uintptr_t w = gathered[--gathered_count];
+        if (w & LE_COMPACT_TAG)
+            Le_DECREF(w);
+        else
+            Py_DECREF((PyObject *)w);
+    }
 }
 
+/* room for n more words of list kind 'kind' */
 static int
-gathered_room(Py_ssize_t n)
+gathered_room(Py_ssize_t n, int kind)
 {
+    gathered_kind = kind;
     if (le_grow(&gathered, &gathered_size, gathered_count + n, 64,
                 sizeof *gathered) < 0) {
         gathered_clear();
@@ -524,11 +544,11 @@ cimpl_gather(PyObject *src, Py_ssize_t start, Py_ssize_t stop, long step)
     Py_ssize_t n =
         PySlice_AdjustIndices(PyList_GET_SIZE(src), &start, &stop, step);
     PyObject **items = ((PyListObject *)src)->ob_item;
-    if (gathered_room(n) < 0)
+    if (gathered_room(n, LE_LIST_OBJECT) < 0)
         return -1;
     for (; n > 0; n--, start += step) {
         Py_INCREF(items[start]);
-        gathered[gathered_count++] = items[start];
+        gathered[gathered_count++] = (uintptr_t)items[start];
     }
     return 0;
 }
@@ -536,10 +556,45 @@ cimpl_gather(PyObject *src, Py_ssize_t start, Py_ssize_t stop, long step)
 static int
 cimpl_gather_item(PyObject *o)
 {
-    if (gathered_room(1) < 0)
+    if (gathered_room(1, LE_LIST_OBJECT) < 0)
         return -1;
     Py_INCREF(o);
-    gathered[gathered_count++] = o;
+    gathered[gathered_count++] = (uintptr_t)o;
+    return 0;
+}
+
+/* compact list c's slice, as words of list kind 'to' (c's own, or
+   objects) */
+static int
+cimpl_gather_block(le_compact_list_t *c, Py_ssize_t start, Py_ssize_t stop,
+                   long step, long to)
+{
+    Py_ssize_t n = PySlice_AdjustIndices(le_compact_length((le_compact_t *)c),
+                                         &start, &stop, step);
+    if (gathered_room(n, (int)to) < 0)
+        return -1;
+    if (le_list_words(c, start, n, step, (int)to, gathered + gathered_count) <
+        0) {
+        gathered_clear();
+        return -1;
+    }
+    gathered_count += n;
+    return 0;
+}
+
+/* one item's word w, of list kind 'to' (borrowed where an object's) */
+static int
+cimpl_gather_word(uintptr_t w, long to)
+{
+    if (gathered_room(1, (int)to) < 0)
+        return -1;
+    if (to == LE_LIST_OBJECT) {
+        if (w & LE_COMPACT_TAG)
+            Le_INCREF(w);
+        else
+            Py_INCREF((PyObject *)w);
+    }
+    gathered[gathered_count++] = w;
     return 0;
 }
 
@@ -584,11 +639,21 @@ cimpl_gathered_ass_slice(PyObject *self, Py_ssize_t lo, Py_ssize_t hi)
     items = ((PyListObject *)self)->ob_item + lo;
     for (k = 0; k < gathered_count; k++) {
         PyObject *old = items[k];
-        items[k] = gathered[k];
-        gathered[k] = old;
+        items[k] = (PyObject *)gathered[k];
+        gathered[k] = (uintptr_t)old;
     }
-    while (gathered_count > 0) Py_DECREF(gathered[--gathered_count]);
+    gathered_clear();
     return 0;
+}
+
+/* the same into compact list c, the gathered words of its kind */
+static int
+cimpl_gathered_clist_ass_slice(le_compact_list_t *c, Py_ssize_t lo,
+                               Py_ssize_t hi)
+{
+    Py_ssize_t n = gathered_count;
+    gathered_count = 0;
+    return le_list_ass_words(c, lo, hi, gathered, n);
 }
 
 /* list_subscript's case for a step of -1 */
@@ -639,12 +704,198 @@ pieces_gather(PsycoObject *po, vinfo_t *v)
     return true;
 }
 
+/* whether a local variable holds 'v' */
+static int
+held_by_local(PsycoObject *po, vinfo_t *v)
+{
+    int i;
+    for (i = 0; i < po->pr.stack_base; i++)
+        if (LOC_LOCALS_PLUS[i] == v)
+            return 1;
+    return 0;
+}
+
+/* the list kind of compact list v's items, its layout known, or -1 */
+static int
+clist_known_kind(vinfo_t *v)
+{
+    vinfo_t *vl = v->array->items[iCOMPACT_LAYOUT];
+    if (vl == NULL || !is_compiletime(vl->source))
+        return -1;
+    return LE_LIST_KIND((le_layout_t *)CompileTime_Get(vl->source)->value);
+}
+
+/* whether a piece can read compact list v, checked: a local variable holds
+   it, and its items are an array (not one repeated value) */
+static int
+clist_source(PsycoObject *po, vinfo_t *v)
+{
+    int kind;
+    if (!PsycoInstance_IsCompact(v) || Psyco_KnownType(v) != &PyList_Type ||
+        !held_by_local(po, v))
+        return 0;
+    kind = clist_known_kind(v);
+    return kind >= 0 && LE_LIST_REPEATED(kind) < 0;
+}
+
+/* whether a piece of v is a slice of a compact list */
+static bool
+pieces_compact(vinfo_t *v)
+{
+    int k, n = pieces_count(v);
+    for (k = 0; k < n; k++)
+        if (piece_step(v, k) != 0 &&
+            PsycoInstance_IsCompact(PIECE(v, k, PIECE_SRC)))
+            return true;
+    return false;
+}
+
+/* the list kind holding items of list kinds a and b */
+static int
+kinds_join(int a, int b)
+{
+    return b == LE_LIST_EMPTY || b == a ? a
+           : a == LE_LIST_EMPTY         ? b
+                                        : LE_LIST_OBJECT;
+}
+
+/* The list kind a compact list of v's items holds them in: a compact
+   list's own, a real list's objects, an item's raw kind (its word then in
+   raw[k]) or objects; raw only where all are alike, an empty list's
+   aside; -1 on an error. Each compact list is checked first, as C code may
+   have made it real (its items then gathered as objects). */
+static int
+pieces_kind(PsycoObject *po, vinfo_t *v, vinfo_t **raw)
+{
+    int k, n = pieces_count(v), kind = LE_LIST_EMPTY;
+    for (k = 0; k < n; k++) {
+        vinfo_t *src = PIECE(v, k, PIECE_SRC);
+        raw[k] = NULL;
+        if (piece_step(v, k) != 0 && PsycoInstance_IsCompact(src) &&
+            PsycoCompact_Check(po, src, NULL) < 0)
+            return -1;
+    }
+    for (k = 0; k < n; k++) {
+        vinfo_t *src = PIECE(v, k, PIECE_SRC);
+        int pk;
+        if (piece_step(v, k) == 0) {
+            pk = PsycoCompact_RawKind(po, src, &raw[k]);
+            if (pk < 0) {
+                while (k-- > 0) vinfo_xdecref(raw[k], po);
+                return -1;
+            }
+        }
+        else if (PsycoInstance_IsCompact(src))
+            pk = clist_known_kind(src);
+        else
+            pk = LE_LIST_OBJECT;
+        kind = kinds_join(kind, pk);
+    }
+    return kind;
+}
+
+/* the run-time calls that gather v's items as words of list kind 'to' for
+   a compact list, with the raw words pieces_kind gave (consumed) */
+static bool
+pieces_gather_words(PsycoObject *po, vinfo_t *v, int to, vinfo_t **raw)
+{
+    vinfo_t *words[PIECES_MAX];
+    int k, n = pieces_count(v);
+    bool ok = true;
+    /* an item's word first: making it compact may make a list */
+    for (k = 0; k < n; k++) {
+        words[k] = NULL;
+        if (piece_step(v, k) != 0)
+            continue;
+        if (to == LE_LIST_OBJECT) {
+            vinfo_xdecref(raw[k], po);
+            words[k] =
+                ok ? PsycoCompact_Word(po, PIECE(v, k, PIECE_SRC)) : NULL;
+            ok = ok && words[k] != NULL;
+        }
+        else
+            words[k] = raw[k];
+        raw[k] = NULL;
+    }
+    for (k = 0; ok && k < n; k++) {
+        vinfo_t *src = PIECE(v, k, PIECE_SRC);
+        long step = piece_step(v, k);
+        if (step == 0)
+            ok = psyco_generic_call(po, cimpl_gather_word,
+                                    CfCommonIntZeroOk | CfNoPython | CfNoBlock,
+                                    "vl", words[k], (long)to) != NULL;
+        else if (PsycoInstance_IsCompact(src))
+            ok = psyco_generic_call(po, cimpl_gather_block,
+                                    CfCommonIntZeroOk | CfNoPython | CfNoBlock,
+                                    "vvvll", src->array->items[iCOMPACT_BLOCK],
+                                    PIECE(v, k, PIECE_START),
+                                    PIECE(v, k, PIECE_STOP), step,
+                                    (long)to) != NULL;
+        else
+            ok = psyco_generic_call(po, cimpl_gather,
+                                    CfCommonIntZeroOk | CfNoPython | CfNoBlock,
+                                    "vvvl", src, PIECE(v, k, PIECE_START),
+                                    PIECE(v, k, PIECE_STOP), step) != NULL;
+    }
+    for (k = 0; k < n; k++) vinfo_xdecref(words[k], po);
+    return ok;
+}
+
+static le_compact_list_t *
+cimpl_clist_gathered(le_layout_t *layout)
+{
+    le_compact_list_t *r = le_list_new(layout, 0, gathered_count, NULL);
+    if (r == NULL) {
+        gathered_clear();
+        return NULL;
+    }
+    if (gathered_count > 0)
+        memcpy(r->items, gathered, gathered_count * sizeof(PyObject *));
+    r->size = gathered_count;
+    gathered_count = 0;
+    return r;
+}
+
+/* pieces list v, a piece of which is a slice of a compact list, made a
+   compact list of the kind pieces_kind gives: one slice as
+   le_list_slice_step makes it */
+static bool
+pieces_made_compact(PsycoObject *po, vinfo_t *v)
+{
+    vinfo_t *raw[PIECES_MAX], *block = NULL, *src = PIECE(v, 0, PIECE_SRC);
+    int k, kind, n = pieces_count(v);
+    char pieces = po->pr.pieces;
+    po->pr.pieces = 0;
+    kind = pieces_kind(po, v, raw);
+    if (kind < 0)
+        n = 0;
+    else if (n == 1 && piece_step(v, 0) != 0 && PsycoInstance_IsCompact(src))
+        block = psyco_generic_call(
+            po, le_list_slice_step,
+            CfReturnTypePtr | CfPyErrIfNull | CfNoPython | CfNoBlock, "vvvl",
+            src->array->items[iCOMPACT_BLOCK], PIECE(v, 0, PIECE_START),
+            PIECE(v, 0, PIECE_STOP), piece_step(v, 0));
+    else if (pieces_gather_words(po, v, kind, raw))
+        block = psyco_generic_call(
+            po, cimpl_clist_gathered,
+            CfReturnTypePtr | CfPyErrIfNull | CfNoPython | CfNoBlock, "l",
+            (long)le_list_layouts[kind]);
+    for (k = 0; k < n; k++) vinfo_xdecref(raw[k], po);
+    po->pr.pieces = pieces;
+    if (block == NULL)
+        return false;
+    PsycoCompact_Become(po, v, block, le_list_layouts[kind]);
+    return true;
+}
+
 /* making the items runs no Python code; the other pieces lists are left */
 static bool
 compute_pieces(PsycoObject *po, vinfo_t *v)
 {
     vinfo_t *newobj;
     char pieces = po->pr.pieces;
+    if (pieces_compact(v))
+        return pieces_made_compact(po, v) && compute_vinfo(v, po);
     po->pr.pieces = 0;
     if (pieces_count(v) == 1 && piece_step(v, 0) != 0) {
         /* one slice: what list_subscript does */
@@ -692,21 +943,6 @@ cimpl_clist_slice(le_layout_t *layout, PyObject *src, Py_ssize_t start,
     return r;
 }
 
-static le_compact_list_t *
-cimpl_clist_gathered(le_layout_t *layout)
-{
-    le_compact_list_t *r = le_list_new(layout, 0, gathered_count, NULL);
-    if (r == NULL) {
-        gathered_clear();
-        return NULL;
-    }
-    if (gathered_count > 0)
-        memcpy(r->items, gathered, gathered_count * sizeof(PyObject *));
-    r->size = gathered_count;
-    gathered_count = 0;
-    return r;
-}
-
 /* pieces list v made where it isn't seen outside compiled code: a compact
    list of its items, read now, as compute_pieces would read them */
 static bool
@@ -717,6 +953,8 @@ pieces_settle(PsycoObject *po, vinfo_t *v)
     char pieces = po->pr.pieces;
     if (layout == NULL)
         return compute_vinfo(v, po);
+    if (pieces_compact(v))
+        return pieces_made_compact(po, v);
     po->pr.pieces = 0;
     if (pieces_count(v) == 1 && piece_step(v, 0) != 0)
         block = psyco_generic_call(
@@ -768,20 +1006,9 @@ piece_set(vinfo_t *r, int k, vinfo_t *src, vinfo_t *start, vinfo_t *stop,
     PIECE(r, k, PIECE_STEP) = vinfo_new(CompileTime_New(step));
 }
 
-/* whether a local variable holds 'v' */
-static int
-held_by_local(PsycoObject *po, vinfo_t *v)
-{
-    int i;
-    for (i = 0; i < po->pr.stack_base; i++)
-        if (LOC_LOCALS_PLUS[i] == v)
-            return 1;
-    return 0;
-}
-
 /* the pieces 'v' would give as part of a concatenation, or -1 if it gives
    none: a pieces list's own, a short virtual list's items, an exact list
-   whole */
+   whole, real or compact (checked); -2 on an error */
 static int
 operand_pieces(PsycoObject *po, vinfo_t *v)
 {
@@ -791,6 +1018,15 @@ operand_pieces(PsycoObject *po, vinfo_t *v)
     n = PsycoList_Load(v);
     if (n >= 0)
         return n;
+    if (PsycoInstance_IsCompact(v) && Psyco_KnownType(v) == &PyList_Type &&
+        held_by_local(po, v)) {
+        switch (PsycoCompact_Check(po, v, NULL)) {
+            case -1:
+                return -2;
+            case 1:
+                return clist_source(po, v) ? 1 : -1;
+        }
+    }
     if (Psyco_KnownType(v) == &PyList_Type && !is_virtualtime(v->source) &&
         held_by_local(po, v))
         return 1;
@@ -826,18 +1062,21 @@ operand_copy(PsycoObject *po, vinfo_t *r, int k, vinfo_t *v)
     }
 }
 
-/* a + b as pieces, if one is pieces and together they are few enough */
+/* a + b as pieces, if one is pieces and together they are few enough;
+   VINFO_OK where not, NULL on an error */
 static vinfo_t *
 pieces_concat(PsycoObject *po, vinfo_t *a, vinfo_t *b)
 {
     int na, nb;
     vinfo_t *r;
     if (!is_pieces(a) && !is_pieces(b))
-        return NULL;
+        return VINFO_OK;
     na = operand_pieces(po, a);
-    nb = operand_pieces(po, b);
-    if (na < 0 || nb < 0 || na + nb > PIECES_MAX)
+    nb = na == -2 ? -2 : operand_pieces(po, b);
+    if (na == -2 || nb == -2)
         return NULL;
+    if (na < 0 || nb < 0 || na + nb > PIECES_MAX)
+        return VINFO_OK;
     r = pieces_new(po, na + nb);
     operand_copy(po, r, operand_copy(po, r, 0, a), b);
     return r;
@@ -886,14 +1125,132 @@ slice_makes_piece(PsycoObject *po, vinfo_t *o)
     return !is_virtualtime(o->source) && held_by_local(po, o);
 }
 
+/* compact list o, of list kind ko, its items made those of the wider kind
+   'to' where that differs */
+static bool
+clist_widen(PsycoObject *po, vinfo_t *o, int ko, int to)
+{
+    le_layout_t *wider = le_list_layouts[to];
+    if (to == ko)
+        return true;
+    if (psyco_generic_call(
+            po, le_list_widen,
+            CfCommonIntZeroOk | CfNoPython | CfWalks | CfNoBlock, "vl",
+            o->array->items[iCOMPACT_BLOCK], (long)wider) == NULL)
+        return false;
+    vinfo_setitem(
+        po, o, iCOMPACT_LAYOUT,
+        vinfo_new(CompileTime_NewSk(sk_new((long)wider, SkFlagFixed))));
+    return true;
+}
+
+/* le_list_ass_slice's call: where the items are objects, the old ones may
+   be freed, with what they alone held, and their finalisers run */
+static vinfo_t *
+clist_ass_call(PsycoObject *po, int kind, void *fn, const char *fmt,
+               vinfo_t *a, vinfo_t *b, vinfo_t *c, vinfo_t *d)
+{
+    if (kind == LE_LIST_OBJECT)
+        return PsycoCompact_OwnBorrowed(po, NULL)
+                   ? psyco_generic_call(po, fn, CfCommonIntZeroOk, fmt, a, b,
+                                        c, d)
+                   : NULL;
+    return psyco_generic_call(
+        po, fn, CfCommonIntZeroOk | CfNoPython | CfWalks | CfNoBlock, fmt, a,
+        b, c, d);
+}
+
+/* o[i:j] = value, a pieces list, o a compact list of layout lo: value's
+   items gathered as words of o's kind, o widened first where they are of
+   another, and stored: 1; 0 where o turns out to have been made real
+   (its slice assignment then left to the caller), -1 on an error */
+static int
+pieces_clist_ass_slice(PsycoObject *po, vinfo_t *o, le_layout_t *lo,
+                       vinfo_t *i, vinfo_t *j, vinfo_t *value)
+{
+    vinfo_t *raw[PIECES_MAX];
+    int k, kv, to, r = -1, ko = LE_LIST_KIND(lo), n = pieces_count(value);
+    char pieces = po->pr.pieces;
+    po->pr.pieces = 0;
+    kv = pieces_kind(po, value, raw);
+    if (kv < 0)
+        n = 0;
+    else if (!PsycoInstance_IsCompact(o))
+        r = 0; /* a check of value's lists found o made real */
+    else {
+        to = kinds_join(ko, kv);
+        if (clist_widen(po, o, ko, to) &&
+            pieces_gather_words(po, value, to, raw) &&
+            clist_ass_call(po, to, cimpl_gathered_clist_ass_slice, "vvv",
+                           o->array->items[iCOMPACT_BLOCK], i, j,
+                           NULL) != NULL)
+            r = 1;
+    }
+    for (k = 0; k < n; k++) vinfo_xdecref(raw[k], po);
+    po->pr.pieces = pieces;
+    return r;
+}
+
+static int
+cimpl_list_ass_slice(PyObject *self, Py_ssize_t start, Py_ssize_t stop,
+                     PyObject *value);
+static int
+clist_ass_slice(PsycoObject *po, vinfo_t *o, vinfo_t *i, vinfo_t *j,
+                vinfo_t *value);
+
+/* whether the value stack holds v in more than one place */
+static bool
+stacked_twice(PsycoObject *po, vinfo_t *v)
+{
+    vinfo_t **stack = po->vlocals.items + po->pr.stack_base;
+    int i, n = 0;
+    for (i = 0; i < po->pr.stack_level; i++) n += stack[i] == v;
+    return n > 1;
+}
+
 /* o[i:j] = value, a pieces list: its items gathered, then stored */
 static vinfo_t *
 pieces_ass_slice(PsycoObject *po, vinfo_t *o, vinfo_t *i, vinfo_t *j,
                  vinfo_t *value)
 {
     vinfo_t *r;
+    le_layout_t *lo;
     if (!PsycoList_ForcePieces(po, value))
         return NULL;
+    if (stacked_twice(po, value)) {
+        /* a later store of it (a = b[:] = c[1:]) sees the items as they
+           are now, before this one changes o */
+        if (!pieces_settle(po, value))
+            return NULL;
+        switch (clist_ass_slice(po, o, i, j, value)) {
+            case -1:
+                return NULL;
+            case 1:
+                return VINFO_OK;
+        }
+        return psyco_generic_call(po, cimpl_list_ass_slice, CfCommonIntZeroOk,
+                                  "vvvv", o, i, j, value);
+    }
+    switch (PsycoList_Block(po, o, &lo)) {
+        case -1:
+            return NULL;
+        case 1:
+            if (LE_LIST_REPEATED(LE_LIST_KIND(lo)) >= 0)
+                break;
+            switch (pieces_clist_ass_slice(po, o, lo, i, j, value)) {
+                case -1:
+                    return NULL;
+                case 1:
+                    return VINFO_OK;
+            }
+    }
+    if (pieces_compact(value) || PsycoInstance_IsCompact(o)) {
+        /* value made a compact list, stored by list_ass_slice */
+        if (!pieces_settle(po, value))
+            return NULL;
+        return psyco_generic_call(po, cimpl_list_ass_slice, CfCommonIntZeroOk,
+                                  "vvvv", o, i, j, value);
+    }
     /* making the items runs no Python code */
     po->pr.pieces = 0;
     /* in two calls, as a collection inside one can walk the frame, so
@@ -1088,7 +1445,7 @@ psyco_plist_concat(PsycoObject *po, vinfo_t *a, vinfo_t *b)
 
     if (btp == &PyList_Type && Psyco_KnownType(a) == &PyList_Type) {
         vinfo_t *r = pieces_concat(po, a, b);
-        if (r != NULL)
+        if (r != VINFO_OK)
             return r;
         r = clist_concat(po, a, b);
         if (r != VINFO_OK)
@@ -1231,7 +1588,13 @@ plist_subscript(PsycoObject *po, vinfo_t *o, vinfo_t *key)
             case 1:
                 switch (PsycoCompact_Check(po, o, &l)) {
                     case 1:
-                        r = clist_slice(po, o, l, i, j, step);
+                        if (clist_source(po, o)) {
+                            /* a slice of it, to be made where used */
+                            r = pieces_new(po, 1);
+                            piece_set(r, 0, o, i, j, step);
+                        }
+                        else
+                            r = clist_slice(po, o, l, i, j, step);
                         break;
                     case 0:
                         r = psyco_generic_call(po, cimpl_list_slice_step,
@@ -1296,10 +1659,14 @@ clist_ass_slice(PsycoObject *po, vinfo_t *o, vinfo_t *i, vinfo_t *j,
     vinfo_t *r;
     if (!PsycoInstance_IsCompact(o) && !PsycoList_IsVirtual(o))
         return 0;
+    if (value != NULL &&
+        ((!PsycoInstance_IsCompact(value) && !PsycoList_IsVirtual(value)) ||
+         Psyco_KnownType(value) != &PyList_Type))
+        return 0;
+    /* o may be a piece's source */
+    if (!PsycoList_ForcePieces(po, NULL))
+        return -1;
     if (value != NULL) {
-        if ((!PsycoInstance_IsCompact(value) && !PsycoList_IsVirtual(value)) ||
-            Psyco_KnownType(value) != &PyList_Type)
-            return 0;
         switch (PsycoList_Block(po, value, &lv)) {
             case 0:
                 return 0;
@@ -1320,38 +1687,13 @@ clist_ass_slice(PsycoObject *po, vinfo_t *o, vinfo_t *i, vinfo_t *j,
     kv = value != NULL ? LE_LIST_KIND(lv) : LE_LIST_EMPTY;
     if (LE_LIST_REPEATED(ko) >= 0 || LE_LIST_REPEATED(kv) >= 0)
         return 0;
-    to = kv == LE_LIST_EMPTY || kv == ko ? ko
-         : ko == LE_LIST_EMPTY           ? kv
-                                         : LE_LIST_OBJECT;
-    if (to != ko) {
-        le_layout_t *wider = le_list_layouts[to];
-        if (psyco_generic_call(
-                po, le_list_widen,
-                CfCommonIntZeroOk | CfNoPython | CfWalks | CfNoBlock, "vl",
-                o->array->items[iCOMPACT_BLOCK], (long)wider) == NULL)
-            return -1;
-        vinfo_setitem(
-            po, o, iCOMPACT_LAYOUT,
-            vinfo_new(CompileTime_NewSk(sk_new((long)wider, SkFlagFixed))));
-    }
-    if (to == LE_LIST_OBJECT) {
-        /* the old items may be freed, with what they alone held, and
-           their finalisers run */
-        if (!PsycoCompact_OwnBorrowed(po, NULL))
-            return -1;
-        r = psyco_generic_call(po, le_list_ass_slice, CfCommonIntZeroOk,
-                               "vvvv", o->array->items[iCOMPACT_BLOCK], i, j,
-                               value != NULL
-                                   ? value->array->items[iCOMPACT_BLOCK]
-                                   : psyco_vi_Zero());
-    }
-    else
-        r = psyco_generic_call(
-            po, le_list_ass_slice,
-            CfCommonIntZeroOk | CfNoPython | CfWalks | CfNoBlock, "vvvv",
-            o->array->items[iCOMPACT_BLOCK], i, j,
-            value != NULL ? value->array->items[iCOMPACT_BLOCK]
-                          : psyco_vi_Zero());
+    to = kinds_join(ko, kv);
+    if (!clist_widen(po, o, ko, to))
+        return -1;
+    r = clist_ass_call(
+        po, to, le_list_ass_slice, "vvvv", o->array->items[iCOMPACT_BLOCK], i,
+        j,
+        value != NULL ? value->array->items[iCOMPACT_BLOCK] : psyco_vi_Zero());
     return r != NULL ? 1 : -1;
 }
 
@@ -1377,7 +1719,8 @@ plist_ass_subscript(PsycoObject *po, vinfo_t *o, vinfo_t *key, vinfo_t *value)
                 }
                 if (value != NULL && is_pieces(value) &&
                     Psyco_KnownType(o) == &PyList_Type &&
-                    !is_virtualtime(o->source))
+                    (!is_virtualtime(o->source) ||
+                     PsycoInstance_IsCompact(o) || PsycoList_IsVirtual(o)))
                     r = pieces_ass_slice(po, o, i, j, value);
                 else if (value != NULL)
                     r = psyco_generic_call(po, cimpl_list_ass_slice,

@@ -414,9 +414,9 @@ le_block_move(le_compact_t *c, le_layout_t *to);
 EXTERNFN int
 le_block_current(le_compact_t *c);
 #if ALL_CHECKS
-/* blocks moved to a wider layout (le_block_move), and blocks made real
-   (le_compact_real), for tests */
-EXTERNVAR long le_stat_block_moves, le_stat_blocks_real;
+/* blocks moved to a wider layout (le_block_move), blocks made real
+   (le_compact_real), and blocks C code made (LeBlock_New), for tests */
+EXTERNVAR long le_stat_block_moves, le_stat_blocks_real, le_stat_blocks_made;
 #endif
 /* le_layout_dict: the layout of compact dicts of 'keys' (borrowed, kept
    for good by the caller), 'made' of them made at once, in blocks of
@@ -604,6 +604,18 @@ le_list_range(le_layout_t *layout, long start, long stop, long step);
 EXTERNFN int
 le_list_ass_slice(le_compact_list_t *c, Py_ssize_t lo, Py_ssize_t hi,
                   le_compact_list_t *v);
+/* le_list_ass_words: c[lo:hi] = the n words 'in', of c's kind, counted
+   where they are objects', whose counts c takes (let go of on an error);
+   as le_list_ass_slice. le_list_words: n items of c from 'start' by
+   'step' into 'out', as words of list kind 'to', c's own or objects
+   (raw ones boxed), counted where they are objects'; 0, or -1 with a
+   MemoryError, none left in 'out'. */
+EXTERNFN int
+le_list_ass_words(le_compact_list_t *c, Py_ssize_t lo, Py_ssize_t hi,
+                  const uintptr_t *in, Py_ssize_t n);
+EXTERNFN int
+le_list_words(le_compact_list_t *c, Py_ssize_t start, Py_ssize_t n,
+              Py_ssize_t step, int to, uintptr_t *out);
 EXTERNFN int
 le_list_resize(le_compact_list_t *c, Py_ssize_t newsize);
 EXTERNFN Py_ssize_t
