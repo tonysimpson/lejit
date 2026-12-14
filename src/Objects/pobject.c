@@ -5687,6 +5687,16 @@ word_real(PsycoObject *po, vinfo_t *v)
 static vinfo_t *
 block_value(PsycoObject *po, vinfo_t *block, vinfo_t *lender, bool taken);
 
+/* compact instance v marked taken back after a call in this instruction
+   (iCOMPACT_TAKEN) */
+static void
+taken_mark(PsycoObject *po, vinfo_t *v)
+{
+    vinfo_array_grow(v, iCOMPACT_TAKEN + 1);
+    v->array->items[iCOMPACT_TAKEN] = vinfo_new(CompileTime_New(1));
+    po->pr.compact_taken = 1;
+}
+
 /* Shared virtual instance v, after the call, the block a frame of the
    call made through its word: compact, its layout and class read from
    the block's head, so that a slot access in a later instruction promotes
@@ -5724,15 +5734,14 @@ word_compact(PsycoObject *po, vinfo_t *v, int word)
         vinfo_move(po, v, taken);
     else {
         /* v, in place, for every holder of it */
-        vinfo_array_grow(v, iCOMPACT_TAKEN + 1);
+        vinfo_array_grow(v, taken->array->count);
         for (i = 0; i < taken->array->count; i++) {
             v->array->items[i] = taken->array->items[i];
             taken->array->items[i] = NULL;
         }
-        v->array->items[iCOMPACT_TAKEN] = vinfo_new(CompileTime_New(1));
         v->source = taken->source;
         vinfo_decref(taken, po);
-        po->pr.compact_taken = 1;
+        taken_mark(po, v);
     }
     class_kept(po, v, tp, dict);
     return true;
@@ -7350,11 +7359,8 @@ vinfo_t *
 PsycoCompact_Returned(PsycoObject *po, vinfo_t *block)
 {
     vinfo_t *v = block_value(po, block, NULL, true);
-    if (v == NULL || !is_virtualtime(v->source))
-        return v;
-    vinfo_array_grow(v, iCOMPACT_TAKEN + 1);
-    v->array->items[iCOMPACT_TAKEN] = vinfo_new(CompileTime_New(1));
-    po->pr.compact_taken = 1;
+    if (v != NULL && is_virtualtime(v->source))
+        taken_mark(po, v);
     return v;
 }
 

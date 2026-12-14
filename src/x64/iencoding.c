@@ -3135,9 +3135,7 @@ again:
         vinfo_t *block;
         if (!PsycoCompact_Ready(po, retval))
             return -1;
-        block = PsycoInstance_IsCompact(retval) &&
-                        (retval->array->count <= iCOMPACT_LENDER ||
-                         retval->array->items[iCOMPACT_LENDER] == NULL)
+        block = PsycoCompact_Given(retval)
                     ? retval->array->items[iCOMPACT_BLOCK]
                     : NULL;
         if (block != NULL && is_runtime(block->source)) {
@@ -3355,15 +3353,9 @@ return_received(PsycoObject *po, le_returns_t *t, int k,
         v->source = add_rtref(v->source);
         return v;
     }
-    if (sh->fast == VRF_BLOCK) {
-        reg_t rg;
-        BEGIN_CODE
-        NEED_FREE_REG(rg);
-        MOV_R_R(rg, le_return_regs[sh->slot[0]]);
-        END_CODE
-        return PsycoCompact_Returned(po, new_rtvinfo(po, rg, false, true));
-    }
     v = vr_received_value(po, sh, &i, parts, shared, nshared);
+    if (sh->fast == VRF_BLOCK)
+        return PsycoCompact_Returned(po, v);
     if (i < sh->nitems) {
         /* generator steps are never given any */
         psyco_assert(writes != NULL);
