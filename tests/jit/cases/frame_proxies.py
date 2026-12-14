@@ -228,6 +228,41 @@ def after_return(n):
     return out
 
 
+def moves(n):
+    p = P(n, [])
+    yield 1
+    p.x = n + 1
+    yield 2
+    p.x = n + 2
+
+
+def after_end(n):
+    # a proxy read from a paused generator's frame shows the body's
+    # current values after a resume, and once the body has ended it is
+    # dead
+    out = []
+    for i in range(n):
+        g = moves(i)
+        next(g)
+        p = g.gi_frame.f_locals['p']
+        first = p.x
+        next(g)
+        second = p.x
+        for _ in g:
+            pass
+        if proxied(p) and _lejit() is not None:
+            try:
+                p.x
+                end = 'no error'
+            except ReferenceError as e:
+                end = bool(re.fullmatch('Dead frame 0x[0-9a-f]+:'
+                                        '0x[0-9a-f]+', str(e)))
+        else:
+            end = p.x == i + 2
+        out.append((first, second, end))
+    return out
+
+
 CASES = [
     ('reads', [(5,)], CHECKED),
     ('writes', [(5,)], {}),
@@ -239,4 +274,5 @@ CASES = [
     ('paused_coroutine', [(5,)], {}),
     ('across_yield', [(5,)], {}),
     ('after_return', [(5,)], {}),
+    ('after_end', [(5,)], {}),
 ]

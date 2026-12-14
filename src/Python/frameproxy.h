@@ -34,7 +34,10 @@
    addresses. A proxy holds no frame object, so a frame read makes no
    cycle through the f_locals dict holding its proxies: whether the frame
    still runs is found when the proxy is used. A later frame at exactly
-   the same place passes for it. */
+   the same place passes for it. A body's proxy holds nothing of its
+   generator either: it names the body's frame record, which moves with
+   the body's tiny stack, and the body's end marks it dead
+   (le_proxy_body_ended). */
 typedef struct {
     char *base;
     void *ret;
@@ -86,5 +89,21 @@ le_proxy_place_hand_off(const le_proxy_place_t *place);
 EXTERNFN PyObject *
 le_proxy_place_value(const le_proxy_place_t *place, int local,
                      const signed char *path, int depth, bool real);
+/* le_proxy_place_body: the frame record of the body at 'place', made if
+   need be, counting one more proxy of it; NULL if there is no memory.
+   le_proxy_body_words: the words of that body's generator now, and in
+   *base its frame base now.
+   le_proxy_body_let_go: one proxy fewer of it. */
+struct le_frame_rec_s;
+EXTERNFN struct le_frame_rec_s *
+le_proxy_place_body(const le_proxy_place_t *place);
+EXTERNFN struct le_gen_words_s *
+le_proxy_body_words(struct le_frame_rec_s *r, char **base);
+EXTERNFN void
+le_proxy_body_let_go(struct le_frame_rec_s *r);
+/* the body of record 'r' has ended: its proxies whose values aren't real
+   are dead, and none names 'r' from now on (frameproxy.c) */
+EXTERNFN void
+le_proxy_body_ended(struct le_frame_rec_s *r);
 
 #endif /* _FRAMEPROXY_H */

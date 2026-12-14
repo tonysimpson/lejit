@@ -2020,6 +2020,8 @@ struct le_frame_rec_s {
        while a step through them ran, which that step reads its outcome
        from once it returns (psyfunc.c:gen_resumed), or NULL */
     le_gen_words_t *step_words;
+    /* the proxies naming the body (frameproxy.h:le_proxy_place_body) */
+    int proxies;
 #if LE_HAS_INTERPRETER_FRAME
     /* where ceval left the frame paused, which publish covers with its
        marker until the next resume */
@@ -2141,6 +2143,10 @@ rec_unlist(le_frame_rec_t *r)
     if (r->taken)
         return;
     r->taken = 1;
+    if (r->proxies != 0) {
+        r->proxies = 0;
+        le_proxy_body_ended(r);
+    }
     if (r->prev != NULL)
         r->prev->next = r->next;
     else
@@ -3013,6 +3019,28 @@ le_proxy_place_hand_off(const le_proxy_place_t *pl)
         lv->follow = key; /* resume_locals */
     rec_tidy(lv->rec);
     return handed < 0 ? -1 : 0;
+}
+
+DEFINEFN le_frame_rec_t *
+le_proxy_place_body(const le_proxy_place_t *pl)
+{
+    le_frame_rec_t *r = rec_make(pl->base);
+    if (r != NULL)
+        r->proxies++;
+    return r;
+}
+
+DEFINEFN le_gen_words_t *
+le_proxy_body_words(le_frame_rec_t *r, char **base)
+{
+    *base = r->base;
+    return body_words(r->base);
+}
+
+DEFINEFN void
+le_proxy_body_let_go(le_frame_rec_t *r)
+{
+    r->proxies--;
 }
 
 /* the part 'path' leads to from 'vi', or NULL */
