@@ -361,7 +361,7 @@ def min(*args, **kwargs):
     return b if b < a else a
 
 
-@standin(builtins.any)
+@standin(builtins.any, keywords=False)
 def any(*args, **kwargs):
     if kwargs:
         return _builtin(_any, args, kwargs)
@@ -373,7 +373,7 @@ def any(*args, **kwargs):
     return False
 
 
-@standin(builtins.all)
+@standin(builtins.all, keywords=False)
 def all(*args, **kwargs):
     if kwargs:
         return _builtin(_all, args, kwargs)
@@ -518,7 +518,7 @@ def _list_of(x):
     return r
 
 
-@standin(builtins.list)
+@standin(builtins.list, keywords=False)
 def list(*args, **kwargs):
     x = _one(args, kwargs)
     if x is _NONE:
@@ -535,7 +535,7 @@ def _tuple_of(x):
     return _tuple(r)
 
 
-@standin(builtins.tuple)
+@standin(builtins.tuple, keywords=False)
 def tuple(*args, **kwargs):
     x = _one(args, kwargs)
     if x is _NONE:
@@ -621,7 +621,7 @@ def _frozenset_of(x):
     return _core._frozen(s)
 
 
-@standin(builtins.set)
+@standin(builtins.set, keywords=False)
 def set(*args, **kwargs):
     x = _one(args, kwargs)
     if x is _NONE:
@@ -631,7 +631,7 @@ def set(*args, **kwargs):
     return _set(x)
 
 
-@standin(builtins.frozenset)
+@standin(builtins.frozenset, keywords=False)
 def frozenset(*args, **kwargs):
     x = _one(args, kwargs)
     if x is _NONE:
@@ -717,7 +717,7 @@ def _dict_of(x):
     return d
 
 
-@standin(builtins.dict)
+@standin(builtins.dict, keywords=False)
 def dict(*args, **kwargs):
     x = _one(args, kwargs)
     if x is _NONE:

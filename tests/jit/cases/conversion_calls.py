@@ -110,6 +110,17 @@ def texts(n):
     return out
 
 
+# values made elsewhere, of several types, at one site
+def texts_of(values):
+    return [(repr(v), f"{v}", f"{v!r}", f"{v:}", format(v), format(v, ''))
+            for v in values]
+
+
+def mixed_texts(n):
+    return texts_of([Text('a'), OnlyRepr('b'), 1, 'd', 2.5, None, (1,),
+                     StrSub('e'), Text('f')] * n)
+
+
 TEXT_RESULTS = ['ok', StrSub('sub'), 7, None, b'b']
 
 
@@ -340,6 +351,7 @@ def nested_names():
 CASES = [
     ('texts', [(3,)], {}),
     ('odd_texts', [()], {}),
+    ('mixed_texts', [(3,)], {}),
     ('numbers', [(4,)], {}),
     ('odd_numbers', [()], {}),
     ('identities', [()], {}),

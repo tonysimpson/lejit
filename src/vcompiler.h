@@ -687,6 +687,11 @@ vinfo_would_be_recursive(vinfo_t *vi, vinfo_t *newitem);
 /* array management */
 EXTERNFN void
 clear_tmp_marks(vinfo_array_t *array);
+/* whether v is among the vinfos of 'a' (not under a constant): for
+   &po->vlocals, whether the frame holds v, so that v's or its items' types
+   may be promoted, the instruction starting again */
+EXTERNFN bool
+psyco_held_in(vinfo_array_t *a, vinfo_t *v);
 #if ALL_CHECKS
 EXTERNFN void
 assert_cleared_tmp_marks(vinfo_array_t *array);

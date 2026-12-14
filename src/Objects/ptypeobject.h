@@ -18,8 +18,10 @@ psyco_heap_type_call(PsycoObject *po, PyTypeObject *tp, vinfo_t *vtype,
 EXTERNFN PyObject *
 psyco_object_new_checked(PyTypeObject *tp);
 
-/* An attribute of a virtual or compact instance's class, looked up on the
-   class as ceval's special lookups do, behind a guard of the class: 1 with
+/* An attribute of a virtual or compact instance's class (for __enter__
+   and __exit__, of any object of a heap type, its type promoted), looked
+   up on the class as ceval's special lookups do, behind a guard of the
+   class: 1 with
    *f what the class has, borrowed (NULL for none); 0 where it isn't known
    now (the class changed, or not a block): CPython's code is to look it
    up; -1 on an error */
@@ -69,9 +71,10 @@ le_standin_code(PyCodeObject *co);
 /* the builtin whose standin is the class 'cls', or NULL */
 EXTERNFN PyObject *
 le_standin_builtin(PyObject *cls);
-/* the standin compiled code calls in place of 'callable', or NULL */
+/* the standin compiled code calls in place of 'callable' with keywords
+   'kw' (as PsycoObject_Call has them), or NULL */
 EXTERNFN PyObject *
-le_standin_of(PsycoObject *po, vinfo_t *callable);
+le_standin_of(PsycoObject *po, vinfo_t *callable, vinfo_t *kw);
 /* the standin of method 'ml' of 'self', whose type compiled code knows */
 EXTERNFN PyObject *
 le_standin_method(PsycoObject *po, PyMethodDef *ml, vinfo_t *self);

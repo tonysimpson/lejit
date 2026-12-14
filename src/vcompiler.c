@@ -327,6 +327,21 @@ clear_tmp_marks(vinfo_array_t *array)
         }
 }
 
+DEFINEFN bool
+psyco_held_in(vinfo_array_t *a, vinfo_t *v)
+{
+    int i;
+    for (i = 0; i < a->count; i++) {
+        vinfo_t *w = a->items[i];
+        if (w == v)
+            return true;
+        if (w != NULL && w->array != NullArray && !is_compiletime(w->source) &&
+            psyco_held_in(w->array, v))
+            return true;
+    }
+    return false;
+}
+
 #if ALL_CHECKS
 DEFINEFN
 void

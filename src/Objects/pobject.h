@@ -303,6 +303,10 @@ EXTERNVAR bool psyco_cs_load_respawn;
 
 EXTERNFN vinfo_t *
 PsycoObject_RichCompare(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op);
+/* object.c:do_richcompare after v's slot, which didn't swap, declined:
+   the rest, as a run-time call */
+EXTERNFN vinfo_t *
+PsycoObject_RichCompareRest(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op);
 /* type(v), and object.__class__'s getter: v's type */
 EXTERNFN vinfo_t *
 PsycoObject_Type(PsycoObject *po, vinfo_t *v);

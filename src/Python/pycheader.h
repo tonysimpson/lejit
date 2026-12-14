@@ -126,6 +126,16 @@
 /* GET_ITER's __iter__ (with _OP): its result pushed, with the index
    GET_ITER leaves above it where it leaves one */
 #define LE_INLINE_CONT_GET_ITER (1 << 28)
+/* CONTAINS_OP's __contains__ (with _OP): its result's truth pushed as a
+   bool, inverted for 'not in' (this flag) */
+#define LE_INLINE_CONT_NOT_IN (1 << 29)
+/* COMPARE_OP's rich comparison method (with _OP): its result pushed, as
+   bool() of it where the instruction asks for one (this flag) */
+#define LE_INLINE_CONT_TO_BOOL (1 << 30)
+/* a truth test's __bool__ (with _OP): the instruction is compiled again,
+   its operand replaced by the bool the method gave
+   (pycompiler.c:psyco_pycompiler_mainloop) */
+#define LE_INLINE_CONT_TRUTH ((int)(1U << 31))
 
 /* A generator or coroutine compiled into its consumer has two more
    slots, after its free variables and before the stack: what YIELD_VALUE
@@ -299,7 +309,8 @@ typedef struct {
        default the second, a load's name), which a special method's meta
        compares with its own before letting its call take the tail
        (Objects/ptypeobject.c, Objects/pobject.c:call_hook); getattr's
-       default, NULL for hasattr's False, the third */
+       default, NULL for hasattr's False, the third; set with the tail by
+       psyfunc.h:le_inline_set, compared by le_inline_for */
     const void *inline_op;
     vinfo_t *inline_a, *inline_b, *inline_dflt;
     /* where binary_op1 or binary_iop1 is while it calls a slot's meta:
@@ -310,6 +321,9 @@ typedef struct {
     /* the step a special method's meta gives the call it makes next, for
        the continuation if it is inlined (psyfunc.c:psyco_call_with_step) */
     struct inline_step_s *inline_step;
+    /* the compact tuple key of the dict operation being compiled, whose
+       items stay read until it ends (Objects/pdictobject.c:key_kept) */
+    vinfo_t *kept_key;
     char in_step; /* an inlined call's step is being compiled: nothing may
                      promote (psyfunc.c:psyco_inline_continue) */
     co_report_t *merge_points; /* see mergepoints.h */

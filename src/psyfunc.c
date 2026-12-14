@@ -59,15 +59,8 @@
 static inline condition_code_t
 le_eval_breaker_test_on(PsycoObject *po, vinfo_t *vts)
 {
-    condition_code_t cc;
-    vinfo_t *vevents =
-        psyco_get_field_offset(po, vts, FMUT(DEF_ARRAY(unsigned char, 0)),
-                               offsetof(PyThreadState, eval_breaker));
-    if (vevents == NULL)
-        return CC_ERROR;
-    cc = integer_non_null(po, vevents);
-    vinfo_decref(vevents, po);
-    return cc;
+    return psyco_int8_nonzero_in(po, vts,
+                                 offsetof(PyThreadState, eval_breaker));
 }
 
 static inline condition_code_t
@@ -1034,6 +1027,7 @@ psyco_restore_inline_po(PsycoObject *po, vinfo_array_t **a, int depth,
        entering one, its own, whose old locals were already moved out
        (psyco_save_inline_po) */
     po->pr.inline_depth = depth;
+    po->pr.from_yield = 0;
     if (inlining != NULL) {
         extra_assert(LOC_INLINING == NULL);
         LOC_INLINING = inlining;

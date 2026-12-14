@@ -2711,20 +2711,17 @@ psyco_pycompiler_init(void)
         goto fine
 /* a special method the operator calls may be inlined, its body
    returning into the instruction's end (pr.inline_tail) */
-#define BINARY_OPCODE(opcode, psycofn)              \
-    case opcode:                                    \
-        po->pr.inline_tail = LE_INLINE_CONT_OP | 2; \
-        po->pr.inline_op = (const void *)psycofn;   \
-        po->pr.inline_a = NTOP(2);                  \
-        po->pr.inline_b = NTOP(1);                  \
-        x = psycofn(po, NTOP(2), NTOP(1));          \
-        po->pr.inline_tail = 0;                     \
-        po->pr.inline_op = NULL;                    \
-        if (x == NULL)                              \
-            break;                                  \
-        POP_DECREF();                               \
-        POP_DECREF();                               \
-        PUSH(x);                                    \
+#define BINARY_OPCODE(opcode, psycofn)                                  \
+    case opcode:                                                        \
+        le_inline_set(po, LE_INLINE_CONT_OP | 2, (const void *)psycofn, \
+                      NTOP(2), NTOP(1));                                \
+        x = psycofn(po, NTOP(2), NTOP(1));                              \
+        le_inline_end(po, 0);                                           \
+        if (x == NULL)                                                  \
+            break;                                                      \
+        POP_DECREF();                                                   \
+        POP_DECREF();                                                   \
+        PUSH(x);                                                        \
         goto fine
 /* ** and **=, whose third argument is None */
 #define POWER_OPCODE(opcode, psycofn)         \
@@ -5638,9 +5635,9 @@ with_enter_call(PsycoObject *po, PyObject *enter, vinfo_t *mgr, int handler)
     step.fn = with_entered;
     step.no = handler;
     step.nsaved = 0;
-    po->pr.inline_tail = LE_INLINE_CONT_OP; /* pops nothing */
+    le_inline_set(po, LE_INLINE_CONT_OP /* pops nothing */, NULL, NULL, NULL);
     r = psyco_call_with_step(po, enter, mgr, NULL, 0, &step, true);
-    po->pr.inline_tail = 0;
+    le_inline_end(po, 0);
     return r;
 }
 
@@ -7705,9 +7702,25 @@ out:
     return ended;
 }
 
+/* the truth of the value on top of the stack (1 or 0) for a truth test
+   that pops it or replaces it with a bool: a Python __bool__ may be
+   inlined, the instruction then compiled again with its bool */
+static vinfo_t *
+truth_of_top(PsycoObject *po)
+{
+    vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
+    vinfo_t *x;
+    le_inline_set(po, LE_INLINE_CONT_OP | LE_INLINE_CONT_TRUTH | 1,
+                  (const void *)PsycoObject_IsTrue, TOP(), NULL);
+    x = PsycoObject_IsTrue(po, TOP());
+    le_inline_end(po, 0);
+    return x;
+}
+
 /* bool(v), a new reference: v itself where it is known to be a bool, as
-   ceval's TO_BOOL leaves it. Only a value in the frame can be promoted:
-   the truth of a temporary of unknown type is a run-time call. */
+   ceval's TO_BOOL leaves it ('in_frame': v is on top of the stack). Only a
+   value in the frame can be promoted: the truth of a temporary of unknown type
+   is a run-time call. */
 static vinfo_t *
 to_bool(PsycoObject *po, vinfo_t *v, bool in_frame)
 {
@@ -7718,7 +7731,9 @@ to_bool(PsycoObject *po, vinfo_t *v, bool in_frame)
         vinfo_incref(v);
         return v;
     }
-    if (in_frame || t != NULL)
+    if (in_frame)
+        x = truth_of_top(po);
+    else if (t != NULL)
         x = PsycoObject_IsTrue(po, v);
     else
         x = psyco_generic_call(po, PyObject_IsTrue, CfCommonInquiry, "v", v);
@@ -7749,7 +7764,7 @@ compile_operators(PsycoObject *po, int opcode, int oparg, int target,
         UNARY_OPCODE(UNARY_NEGATIVE, PsycoNumber_Negative);
 
         case UNARY_NOT:
-            x = PsycoObject_IsTrue(po, TOP());
+            x = truth_of_top(po);
             if (x == NULL)
                 break;
             cc = integer_non_null(po, x);
@@ -7791,12 +7806,10 @@ compile_operators(PsycoObject *po, int opcode, int oparg, int target,
             vinfo_t *sub = unfolded_slice(NTOP(2), NTOP(1));
             /* a Python __getitem__ may be inlined, its body returning
                into the instruction's end */
-            po->pr.inline_tail = LE_INLINE_CONT_OP | 2;
-            po->pr.inline_op = (const void *)PsycoObject_GetItem;
-            po->pr.inline_a = NTOP(2);
+            le_inline_set(po, LE_INLINE_CONT_OP | 2,
+                          (const void *)PsycoObject_GetItem, NTOP(2), NULL);
             x = PsycoObject_GetItem(po, NTOP(2), sub);
-            po->pr.inline_tail = 0;
-            po->pr.inline_op = NULL;
+            le_inline_end(po, 0);
             vinfo_decref(sub, po);
             if (x == NULL)
                 break;
@@ -7852,7 +7865,12 @@ compile_operators(PsycoObject *po, int opcode, int oparg, int target,
             container = NTOP(2);
             v = NTOP(3);
             sub = unfolded_slice(container, NTOP(1));
+            /* a Python __setitem__ may be inlined, its body returning into
+               the instruction's end */
+            le_inline_set(po, LE_INLINE_CONT_OP | LE_INLINE_CONT_DROP | 3,
+                          (const void *)PsycoObject_SetItem, container, NULL);
             err = PsycoObject_SetItem(po, container, sub, v);
+            le_inline_end(po, 0);
             vinfo_decref(sub, po);
             if (!err) {
                 break;
@@ -7869,7 +7887,10 @@ compile_operators(PsycoObject *po, int opcode, int oparg, int target,
             vinfo_t *sub;
             container = NTOP(2);
             sub = unfolded_slice(container, NTOP(1));
+            le_inline_set(po, LE_INLINE_CONT_OP | LE_INLINE_CONT_DROP | 2,
+                          (const void *)PsycoObject_DelItem, container, NULL);
             err = PsycoObject_DelItem(po, container, sub);
+            le_inline_end(po, 0);
             vinfo_decref(sub, po);
             if (!err) {
                 break;
@@ -7935,7 +7956,14 @@ compile_compares(PsycoObject *po, int opcode, int oparg, int target,
     switch (opcode) {
 #if LE_HAS_CMP_OUTCOME
         case COMPARE_OP:
+            /* a Python rich comparison method may be inlined, its body
+               returning into the instruction's end */
+            if (oparg != PyCmp_EXC_MATCH)
+                le_inline_set(po, LE_INLINE_CONT_OP | 2,
+                              (const void *)PsycoObject_RichCompare, NTOP(2),
+                              NTOP(1));
             x = cmp_outcome(po, oparg, NTOP(2), NTOP(1));
+            le_inline_end(po, 0);
             if (x == NULL)
                 break;
             POP_DECREF();
@@ -7944,8 +7972,18 @@ compile_compares(PsycoObject *po, int opcode, int oparg, int target,
             goto fine;
 #else
         case COMPARE_OP:
+            /* a Python rich comparison method may be inlined, its body
+               returning into the instruction's end */
+            le_inline_set(po,
+                          LE_INLINE_CONT_OP | 2 |
+                              (LE_HAS_COMPARE_OP_SHIFT_5 && (oparg & 16)
+                                   ? LE_INLINE_CONT_TO_BOOL
+                                   : 0),
+                          (const void *)PsycoObject_RichCompare, NTOP(2),
+                          NTOP(1));
             x = PsycoObject_RichCompare(po, NTOP(2), NTOP(1),
                                         LE_COMPARE_OP(oparg));
+            le_inline_end(po, 0);
             if (x == NULL)
                 break;
             /* the bit that asks for bool() of the result */
@@ -7973,7 +8011,14 @@ compile_compares(PsycoObject *po, int opcode, int oparg, int target,
             goto fine;
 
         case CONTAINS_OP:
+            /* a Python __contains__ may be inlined, its body returning
+               into the instruction's end */
+            le_inline_set(
+                po,
+                LE_INLINE_CONT_OP | 2 | (oparg ? LE_INLINE_CONT_NOT_IN : 0),
+                (const void *)PsycoSequence_Contains, NTOP(1), NULL);
             x = PsycoSequence_Contains(po, NTOP(1), NTOP(2));
+            le_inline_end(po, 0);
             if (x == NULL)
                 break;
             cc = integer_non_null(po, x);
@@ -8136,14 +8181,12 @@ compile_attributes_and_globals(PsycoObject *po, int opcode, int oparg,
             name = vinfo_new(CompileTime_New((long)GETNAMEV(oparg)));
             /* a Python __setattr__ may be inlined, its body returning into
                the instruction's end */
-            po->pr.inline_tail = LE_INLINE_CONT_OP | LE_INLINE_CONT_DROP | 2;
-            po->pr.inline_op = (const void *)PsycoObject_SetAttr;
-            po->pr.inline_a = owner;
+            le_inline_set(po, LE_INLINE_CONT_OP | LE_INLINE_CONT_DROP | 2,
+                          (const void *)PsycoObject_SetAttr, owner, NULL);
             /* a NULL value (`del o.a` where DELETE_ATTR is gone) deletes */
             err = PsycoObject_SetAttr(po, owner, name,
                                       psyco_knowntobe(v, 0) ? NULL : v);
-            po->pr.inline_tail = 0;
-            po->pr.inline_op = NULL;
+            le_inline_end(po, 0);
             vinfo_decref(name, po);
             if (!err) {
                 break;
@@ -8162,12 +8205,10 @@ compile_attributes_and_globals(PsycoObject *po, int opcode, int oparg,
             owner = NTOP(1);
             name = vinfo_new(CompileTime_New((long)GETNAMEV(oparg)));
             /* a Python __delattr__ may be inlined, as for STORE_ATTR */
-            po->pr.inline_tail = LE_INLINE_CONT_OP | LE_INLINE_CONT_DROP | 1;
-            po->pr.inline_op = (const void *)PsycoObject_SetAttr;
-            po->pr.inline_a = owner;
+            le_inline_set(po, LE_INLINE_CONT_OP | LE_INLINE_CONT_DROP | 1,
+                          (const void *)PsycoObject_SetAttr, owner, NULL);
             err = PsycoObject_SetAttr(po, owner, name, NULL);
-            po->pr.inline_tail = 0;
-            po->pr.inline_op = NULL;
+            le_inline_end(po, 0);
             vinfo_decref(name, po);
             if (!err) {
                 break;
@@ -8228,13 +8269,10 @@ compile_attributes_and_globals(PsycoObject *po, int opcode, int oparg,
             name = vinfo_new(CompileTime_New((long)GETNAMEV(oparg)));
             /* a Python __getattr__ or __getattribute__ may be inlined, its
                body returning into the instruction's end */
-            po->pr.inline_tail = LE_INLINE_CONT_OP | 1;
-            po->pr.inline_op = (const void *)PsycoObject_GetAttr;
-            po->pr.inline_a = owner;
-            po->pr.inline_b = name;
+            le_inline_set(po, LE_INLINE_CONT_OP | 1,
+                          (const void *)PsycoObject_GetAttr, owner, name);
             res = PsycoObject_GetAttr(po, owner, name);
-            po->pr.inline_tail = 0;
-            po->pr.inline_op = NULL;
+            le_inline_end(po, 0);
             vinfo_decref(name, po);
             if (res == NULL) {
                 break;
@@ -8255,14 +8293,10 @@ compile_attributes_and_globals(PsycoObject *po, int opcode, int oparg,
             obj = NTOP(1);
             name = vinfo_new(CompileTime_New((long)GETNAMEV(oparg)));
             /* as LOAD_ATTR's, the attribute pushed with its NULL */
-            po->pr.inline_tail =
-                LE_INLINE_CONT_OP | LE_INLINE_CONT_WITH_NULL | 1;
-            po->pr.inline_op = (const void *)PsycoObject_GetAttr;
-            po->pr.inline_a = obj;
-            po->pr.inline_b = name;
+            le_inline_set(po, LE_INLINE_CONT_OP | LE_INLINE_CONT_WITH_NULL | 1,
+                          (const void *)PsycoObject_GetAttr, obj, name);
             unbound = PsycoObject_GetMethod(po, obj, name, &meth);
-            po->pr.inline_tail = 0;
-            po->pr.inline_op = NULL;
+            le_inline_end(po, 0);
             vinfo_decref(name, po);
             if (unbound < 0) {
                 break;
@@ -8504,12 +8538,10 @@ unpack_iterated(PsycoObject *po, int n)
             break;
         if (r == 0) {
             it = TOP();
-            po->pr.inline_tail = LE_INLINE_CONT_AGAIN;
-            po->pr.inline_op = (const void *)PsycoIter_Next;
-            po->pr.inline_a = it;
+            le_inline_set(po, LE_INLINE_CONT_AGAIN,
+                          (const void *)PsycoIter_Next, it, NULL);
             v = PsycoIter_Next(po, it);
-            po->pr.inline_tail = 0;
-            po->pr.inline_op = NULL;
+            le_inline_end(po, 0);
             if (v == NULL) {
                 if (PycException_Is(po, &EInline))
                     return false;
@@ -9118,6 +9150,9 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
             vinfo_t *fmt_spec = have_fmt_spec ? TOP() : NULL;
             vinfo_t *value = NTOP(1 + have_fmt_spec);
             vinfo_t *result;
+            /* a class's own method is called directly */
+            if (Psyco_NeedType(po, value) == NULL)
+                break;
             switch (which_conversion) {
                 case 0x0: /* FVC_NONE */
                     break;
@@ -9162,6 +9197,8 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
             PyObject *(*conv_fn)(PyObject *) = oparg == 1   ? PyObject_Str
                                                : oparg == 2 ? PyObject_Repr
                                                             : PyObject_ASCII;
+            if (Psyco_NeedType(po, TOP()) == NULL)
+                break;
             if (conv_fn == PyObject_Str)
                 x = PsycoObject_Str(po, TOP());
             else if (conv_fn == PyObject_Repr)
@@ -9424,7 +9461,7 @@ compile_jumps(PsycoObject *po, int opcode, int oparg, int target,
         }
 
         case POP_JUMP_IF_FALSE:
-            x = PsycoObject_IsTrue(po, TOP());
+            x = truth_of_top(po);
             if (x == NULL)
                 break;
             cc = integer_non_null(po, x);
@@ -9436,7 +9473,7 @@ compile_jumps(PsycoObject *po, int opcode, int oparg, int target,
             goto fine;
 
         case POP_JUMP_IF_TRUE:
-            x = PsycoObject_IsTrue(po, TOP());
+            x = truth_of_top(po);
             if (x == NULL)
                 break;
             cc = integer_non_null(po, x);
@@ -9615,13 +9652,10 @@ compile_iteration(PsycoObject *po, int opcode, int oparg, int target,
         case GET_ITER:
             /* a Python __iter__ may be inlined, its body returning into
                the instruction's end */
-            po->pr.inline_tail =
-                LE_INLINE_CONT_OP | LE_INLINE_CONT_GET_ITER | 1;
-            po->pr.inline_op = (const void *)PsycoObject_GetIter;
-            po->pr.inline_a = TOP();
+            le_inline_set(po, LE_INLINE_CONT_OP | LE_INLINE_CONT_GET_ITER | 1,
+                          (const void *)PsycoObject_GetIter, TOP(), NULL);
             x = PsycoObject_GetIter(po, TOP());
-            po->pr.inline_tail = 0;
-            po->pr.inline_op = NULL;
+            le_inline_end(po, 0);
             if (x == NULL)
                 break;
             POP_DECREF();
@@ -9935,12 +9969,10 @@ compile_iteration(PsycoObject *po, int opcode, int oparg, int target,
             if (inlined == 0) {
                 /* a Python __next__ may be inlined, its body returning
                    into the instruction's end */
-                po->pr.inline_tail = LE_INLINE_CONT_ITER;
-                po->pr.inline_op = (const void *)PsycoIter_Next;
-                po->pr.inline_a = iter;
+                le_inline_set(po, LE_INLINE_CONT_ITER,
+                              (const void *)PsycoIter_Next, iter, NULL);
                 v = PsycoIter_Next(po, iter);
-                po->pr.inline_tail = 0;
-                po->pr.inline_op = NULL;
+                le_inline_end(po, 0);
             }
             if (inlined == 1 || (inlined == 0 && v != NULL)) {
                 /* iterator not exhausted */
@@ -11880,6 +11912,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                     CompileTime_Get(cont->array->items[LE_CONT_TAIL]->source)
                         ->value;
                 int popped = (int)(tail & LE_INLINE_CONT_POPS);
+                int instr_start = next_instr;
                 inline_result = inline_cont = NULL;
                 in = le_instr(bytecode, next_instr);
                 opcode = in.op;
@@ -11891,6 +11924,15 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 vinfo_decref(cont, po);
                 if (x == NULL)
                     break; /* an exception, or EInline for another call */
+                if (tail & LE_INLINE_CONT_TRUTH) {
+                    /* compiled again, testing the bool */
+                    POP_DECREF_N(popped);
+                    PUSH(x);
+                    next_instr = instr_start;
+                    mp = psyco_next_merge_point(po->pr.merge_points,
+                                                next_instr + 1);
+                    continue;
+                }
                 if (tail & LE_INLINE_CONT_AGAIN) {
                     /* compiled again, with the item taken */
                     unpack_took(po, x);
@@ -12016,6 +12058,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             po->pr.resumed_gen = 0;
             po->pr.inline_tail = 0;
             po->pr.inline_op = NULL;
+            po->pr.kept_key = NULL;
             po->pr.number_at = 0;
 
             /* a yield leaves the frame: its handled exception made real */
@@ -12229,6 +12272,14 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             if (psyco_generator_mode(po) == GENEXPR_INLINED)
                 level_blocks(po, po->pr.next_instr);
 #endif
+            /* a generator compiled into its consumer's loop, resumed after
+               a yield: the consumer tests eval_breaker once an item, as
+               where the generator's own code resumes */
+            if (psyco_generator_mode(po) == GENEXPR_INLINED) {
+                int at = po->pr.next_instr;
+                po->pr.from_yield =
+                    le_prev(le_code(po->pr.co), &at).op == YIELD_VALUE;
+            }
             /* the parent's flag waits while the frame runs */
             Psyco_ForgetClasses(po); /* the arguments' types */
             /* go on with compilation */

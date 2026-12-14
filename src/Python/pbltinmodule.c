@@ -237,20 +237,13 @@ lookup_attr(PsycoObject *po, vinfo_t *obj, vinfo_t *name, vinfo_t *dflt)
     vinfo_t *v, *r;
     bool absent;
     if (tail & LE_INLINE_CONT_CALL) {
-        po->pr.inline_tail = tail | LE_INLINE_CONT_ABSENT;
-        po->pr.inline_op = (const void *)PsycoObject_LookupAttr;
-        po->pr.inline_a = obj;
-        po->pr.inline_b = name;
+        le_inline_set(po, tail | LE_INLINE_CONT_ABSENT,
+                      (const void *)PsycoObject_LookupAttr, obj, name);
         po->pr.inline_dflt = dflt;
     }
     v = PsycoObject_LookupAttr(po, obj, name);
     po->pr.inline_dflt = NULL;
-    if (po->pr.inline_op == (const void *)PsycoObject_LookupAttr) {
-        po->pr.inline_op = NULL;
-        /* not taken: the call's own again */
-        if (po->pr.inline_tail & LE_INLINE_CONT_ABSENT)
-            po->pr.inline_tail = tail;
-    }
+    le_inline_end(po, tail);
     if (v == NULL)
         return NULL;
     /* a miss is a constant 0 (a run-time NULL is split off as one) */
@@ -323,7 +316,14 @@ builtin_hasattr(PsycoObject *po, vinfo_t *module, vinfo_t *vargs)
 static vinfo_t *
 builtin_hash(PsycoObject *po, vinfo_t *module, vinfo_t *obj)
 {
-    vinfo_t *res, *x = PsycoObject_Hash(po, obj);
+    vinfo_t *res, *x;
+    int tail = po->pr.inline_tail;
+    /* a Python __hash__ may be inlined as the call's whole result, its
+       step making the int (ptypeobject.c:hash_step) */
+    if (tail & LE_INLINE_CONT_CALL)
+        le_inline_set(po, tail, (const void *)PsycoObject_Hash, obj, NULL);
+    x = PsycoObject_Hash(po, obj);
+    le_inline_end(po, tail);
     if (x == NULL) {
         return NULL;
     }
@@ -509,7 +509,15 @@ builtin_chr(PsycoObject *po, vinfo_t *module, vinfo_t *i)
 static vinfo_t *
 builtin_len(PsycoObject *po, vinfo_t *module, vinfo_t *obj)
 {
-    return PsycoObject_Length(po, obj);
+    vinfo_t *x;
+    int tail = po->pr.inline_tail;
+    /* a Python __len__ may be inlined as the call's whole result, its
+       step making the int (ptypeobject.c:len_step) */
+    if (tail & LE_INLINE_CONT_CALL)
+        le_inline_set(po, tail, (const void *)PsycoObject_Length, obj, NULL);
+    x = PsycoObject_Length(po, obj);
+    le_inline_end(po, tail);
+    return x;
 }
 
 /* tp_iternext of 'it', of type 'tp', where it is Python's __next__ (its
@@ -537,6 +545,9 @@ python_next(PsycoObject *po, PyTypeObject *tp, vinfo_t *it, vinfo_t **r)
 static vinfo_t *
 builtin_repr(PsycoObject *po, vinfo_t *module, vinfo_t *obj)
 {
+    /* a class's own __repr__ is called directly */
+    if (Psyco_NeedType(po, obj) == NULL)
+        return NULL;
     return PsycoObject_Repr(po, obj);
 }
 
@@ -545,7 +556,10 @@ builtin_repr(PsycoObject *po, vinfo_t *module, vinfo_t *obj)
 static vinfo_t *
 builtin_format(PsycoObject *po, vinfo_t *module, vinfo_t *vargs)
 {
-    switch (nargs_between(vargs, 1, 2)) {
+    int nargs = nargs_between(vargs, 1, 2);
+    if (nargs > 0 && Psyco_NeedType(po, ARG(0)) == NULL)
+        return NULL;
+    switch (nargs) {
         case 1:
             return PsycoObject_Format(po, ARG(0), NULL);
         case 2:
@@ -575,19 +589,11 @@ builtin_next(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)
             return psyco_gen_next(po, ARG(0));
         /* with a default, __next__ may be inlined only as the call's
            whole result, its StopIteration giving the default */
-        if (nargs == 2 && (tail & LE_INLINE_CONT_CALL)) {
-            po->pr.inline_tail = tail | LE_INLINE_CONT_STOP;
-            po->pr.inline_op = (const void *)PsycoIter_Next;
-            po->pr.inline_a = ARG(0);
-            po->pr.inline_b = ARG(1);
-        }
+        if (nargs == 2 && (tail & LE_INLINE_CONT_CALL))
+            le_inline_set(po, tail | LE_INLINE_CONT_STOP,
+                          (const void *)PsycoIter_Next, ARG(0), ARG(1));
         found = python_next(po, tp, ARG(0), &r);
-        if (po->pr.inline_op == (const void *)PsycoIter_Next) {
-            po->pr.inline_op = NULL;
-            /* not taken: the call's own again */
-            if (po->pr.inline_tail & LE_INLINE_CONT_STOP)
-                po->pr.inline_tail = tail;
-        }
+        le_inline_end(po, tail);
         switch (found) {
             case 1:
                 if (r != NULL || nargs == 1 || PycException_Is(po, &EInline))

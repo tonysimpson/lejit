@@ -393,7 +393,52 @@ def char_append(s):
     return out
 
 
+class _Sub(str):
+    pass
+
+
+_LONG = 'not cached or interned ' * 2
+
+
+class _Gives:
+    def __init__(self, v):
+        self.v = v
+
+    def __str__(self):
+        return self.v
+
+    def __repr__(self):
+        return self.v
+
+
+# '%s' and '%r' of one value: CPython's result is the str the conversion
+# gave, a subclass's included
+def percent_whole(n):
+    out = []
+    for v in [_LONG, _Sub('sub'), '', 'x', repr(3), 5]:
+        for i in range(n):
+            g = _Gives(v)
+            for r in ('%s' % g, '%r' % g, '%s' % (g,), '%s' % v, '%r' % v,
+                      '%s' % (v,), '%r' % (i + 3), '%s' % (i + 3.5)):
+                out.append((type(r).__name__, r is v, r if isinstance(r, str)
+                            else None))
+    return out
+
+
+def percent_whole_raises():
+    out = []
+    for v in [5, None, b'b']:
+        for f in ('%s', '%r'):
+            try:
+                out.append(f % _Gives(v))
+            except TypeError as e:
+                out.append(('TypeError', str(e)))
+    return out
+
+
 CASES = [
+    ('percent_whole', [(3,)], {}),
+    ('percent_whole_raises', [()], {}),
     ('concat', [(WORDS,)], {}),
     ('char_append', [('[\\wĨ-\uffff]',), ('a\\b\\😀\\',), ('x\\y',)], {}),
     ('concat_identity', [('ab', 'c'), ('', 'c'), ('ab', ''), ('', ''),

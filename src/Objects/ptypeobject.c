@@ -42,7 +42,9 @@
 #include "ptypeobject.h"
 #include "pfuncobject.h"
 #include "plongobject.h"
+#include "pboolobject.h"
 #include "ptupleobject.h"
+#include "pdictobject.h"
 #include "pmethodobject.h"
 #include "../initialize.h"
 #include "../psyfunc.h"
@@ -110,6 +112,9 @@ static inplace_slot_t inplace_slots[] = {
 static const char *const richcmp_names[] = {"__lt__", "__le__", "__eq__",
                                             "__ne__", "__gt__", "__ge__"};
 static PyObject *richcmp_name[6], *init_name;
+/* object's comparison methods (object_richcompare): __eq__ is True for
+   the same object, __ne__ inverts __eq__, the others decline */
+static PyObject *object_cmp[6];
 static richcmpfunc slot_tp_richcompare;
 
 /* The special method 'name' of tp (a heap type, through whose slot the
@@ -576,6 +581,65 @@ generic:
     return psyco_generic_call(po, s->cfunc, CfCommonNewRefPyObject, "v", self);
 }
 
+/* after a rich comparison method: its result, or inlined into COMPARE_OP,
+   what the instruction pushes, the rest of do_richcompare run where the
+   method declined ('no' the op, and STEP_TO_BOOL) */
+#define STEP_TO_BOOL 8
+/* the method is __eq__ for object.__ne__, which inverts its result */
+#define STEP_NE_BY_EQ 16
+static vinfo_t *
+result_truth(PsycoObject *po, vinfo_t *r);
+
+/* the bool of 't', a truth (1 or 0) or NULL, which it takes; with
+   'invert', of its negation */
+static vinfo_t *
+truth_to_bool(PsycoObject *po, vinfo_t *t, bool invert)
+{
+    condition_code_t cc;
+    vinfo_t *b;
+    if (t == NULL)
+        return NULL;
+    cc = integer_non_null(po, t);
+    b = cc == CC_ERROR
+            ? NULL
+            : PsycoBool_FromCondition(po, invert ? INVERT_CC(cc) : cc);
+    vinfo_decref(t, po);
+    return b;
+}
+
+static vinfo_t *
+richcompare_step(PsycoObject *po, vinfo_t *r, long no, vinfo_t **saved,
+                 bool inlined)
+{
+    r = not_implemented(po, r);
+    if (r != NULL && (no & STEP_NE_BY_EQ) && !IS_NOTIMPLEMENTED(r))
+        return truth_to_bool(po, result_truth(po, r), true);
+    if (!inlined || r == NULL)
+        return r;
+    if (IS_NOTIMPLEMENTED(r)) {
+        vinfo_decref(r, po);
+        r = PsycoObject_RichCompareRest(po, saved[0], saved[1], (int)(no & 7));
+        if (r == NULL)
+            return NULL;
+    }
+    if (!(no & STEP_TO_BOOL))
+        return r;
+    return truth_to_bool(po, result_truth(po, r), false);
+}
+
+/* object.__eq__ of self and other: True for the same object, else
+   NotImplemented */
+static vinfo_t *
+object_eq(PsycoObject *po, vinfo_t *self, vinfo_t *other)
+{
+    condition_code_t cc = integer_cmp(po, self, other, Py_EQ);
+    if (cc == CC_ERROR)
+        return NULL;
+    if (runtime_condition_f(po, cc))
+        return psyco_vi_Py_True();
+    return psyco_vi_NotImplemented();
+}
+
 /* slot_tp_richcompare: call_unbound with a method found, else
    NotImplemented */
 static vinfo_t *
@@ -583,27 +647,53 @@ pslot_tp_richcompare(PsycoObject *po, vinfo_t *self, vinfo_t *other, long op)
 {
     PyTypeObject *ts = Psyco_KnownType(self);
     PyObject *m = NULL;
+    struct inline_step_s step;
+    long ne_by_eq = 0;
+    bool here;
+    int r;
     void *f;
     if (ts == NULL || op < 0 || op > 5 || po->pr.class_unchecked)
         goto generic;
-    switch (special_method(po, ts, (char *)&ts->tp_richcompare + op,
-                           richcmp_name[op], &m)) {
-        case 1:
-            break;
-        case 0:
-            /* each comparison's wrapper passes its own op */
-            if ((f = inherited_slot(m, ts, richcmp_name[op])) == NULL)
-                goto generic;
-            return Psyco_META3(po, f, CfCommonCheckNotImplemented, "vvl", self,
-                               other, op);
-        case -1:
-            return NULL;
-        default:
+    r = special_method(po, ts, (char *)&ts->tp_richcompare + op,
+                       richcmp_name[op], &m);
+    if (r == 0 && m != NULL && m == object_cmp[op]) {
+        /* object's own method (object_richcompare) */
+        if (op == Py_EQ)
+            return object_eq(po, self, other);
+        if (op != Py_NE)
+            return psyco_vi_NotImplemented();
+        /* object.__ne__: the inverse of the class's __eq__, which it calls
+           through the type's slot, this one */
+        r = special_method(po, ts, (char *)&ts->tp_richcompare + Py_EQ,
+                           richcmp_name[Py_EQ], &m);
+        if (r == 1 && m == NULL)
             goto generic;
+        ne_by_eq = STEP_NE_BY_EQ;
     }
+    if (r < 0)
+        return NULL;
+    if (r == 0 && !ne_by_eq) {
+        /* each comparison's wrapper passes its own op */
+        if ((f = inherited_slot(m, ts, richcmp_name[op])) == NULL)
+            goto generic;
+        return Psyco_META3(po, f, CfCommonCheckNotImplemented, "vvl", self,
+                           other, op);
+    }
+    if (r != 1)
+        goto generic;
     if (m == NULL)
         return psyco_vi_NotImplemented();
-    return not_implemented(po, call_special(po, m, self, other));
+    here =
+        le_inline_for(po, (const void *)PsycoObject_RichCompare, self, other);
+    step.fn = richcompare_step;
+    step.no =
+        op | ne_by_eq |
+        (here && (po->pr.inline_tail & LE_INLINE_CONT_TO_BOOL) ? STEP_TO_BOOL
+                                                               : 0);
+    step.nsaved = 2;
+    step.saved[0] = self;
+    step.saved[1] = other;
+    return psyco_call_with_step(po, m, self, &other, 1, &step, here);
 generic:
     return psyco_generic_call(po, slot_tp_richcompare,
                               CfCommonCheckNotImplemented, "vvl", self, other,
@@ -656,8 +746,7 @@ pslot_mp_subscript(PsycoObject *po, vinfo_t *self, vinfo_t *key)
         step.nsaved = 0;
         return psyco_call_with_step(
             po, m, self, &key, 1, &step,
-            po->pr.inline_op == (const void *)PsycoObject_GetItem &&
-                po->pr.inline_a == self);
+            le_inline_for(po, (const void *)PsycoObject_GetItem, self, NULL));
     }
 generic:
     return psyco_generic_call(po, slot_mp_subscript, CfCommonNewRefPyObject,
@@ -757,8 +846,7 @@ pslot_tp_iter(PsycoObject *po, vinfo_t *self)
     step.saved[0] = fixed_value((long)ts);
     r = psyco_call_with_step(
         po, m, self, NULL, 0, &step,
-        po->pr.inline_op == (const void *)PsycoObject_GetIter &&
-            po->pr.inline_a == self);
+        le_inline_for(po, (const void *)PsycoObject_GetIter, self, NULL));
     vinfo_decref(step.saved[0], po);
     return r;
 generic:
@@ -787,6 +875,7 @@ pslot_tp_iternext(PsycoObject *po, vinfo_t *self)
     PyTypeObject *ts = Psyco_KnownType(self);
     PyObject *m = NULL;
     struct inline_step_s step;
+    bool here;
     void *f;
     if (ts == NULL || po->pr.class_unchecked)
         goto generic;
@@ -808,15 +897,13 @@ pslot_tp_iternext(PsycoObject *po, vinfo_t *self)
     step.fn = next_step;
     step.no = 0;
     step.nsaved = 0;
+    here = le_inline_for(po, (const void *)PsycoIter_Next, self, NULL);
     /* next(it, default)'s, whose tail gives the default on StopIteration */
-    if (po->pr.inline_tail & LE_INLINE_CONT_STOP) {
+    if (here && (po->pr.inline_tail & LE_INLINE_CONT_STOP)) {
         step.nsaved = 1;
         step.saved[0] = po->pr.inline_b;
     }
-    return psyco_call_with_step(
-        po, m, self, NULL, 0, &step,
-        po->pr.inline_op == (const void *)PsycoIter_Next &&
-            po->pr.inline_a == self);
+    return psyco_call_with_step(po, m, self, NULL, 0, &step, here);
 generic:
     return psyco_generic_call(po, psyco_slot_tp_iternext, CfCommonIterNext,
                               "v", self);
@@ -830,6 +917,7 @@ pslot_mp_ass_subscript(PsycoObject *po, vinfo_t *self, vinfo_t *key,
     PyObject *m = NULL;
     PyObject *name = value == NULL ? delitem_name : setitem_name;
     vinfo_t *args[2], *r;
+    struct inline_step_s step;
     void *f;
     if (ts == NULL || ts->tp_as_mapping == NULL || po->pr.class_unchecked)
         goto generic;
@@ -856,7 +944,15 @@ pslot_mp_ass_subscript(PsycoObject *po, vinfo_t *self, vinfo_t *key,
         goto generic;
     args[0] = key;
     args[1] = value;
-    r = psyco_call_special_n(po, m, self, args, value != NULL ? 2 : 1, NULL);
+    step.fn = result_step;
+    step.no = 0;
+    step.nsaved = 0;
+    r = psyco_call_with_step(
+        po, m, self, args, value != NULL ? 2 : 1, &step,
+        le_inline_for(po,
+                      value != NULL ? (const void *)PsycoObject_SetItem
+                                    : (const void *)PsycoObject_DelItem,
+                      self, NULL));
     if (r == NULL)
         return NULL;
     vinfo_decref(r, po);
@@ -897,15 +993,47 @@ cimpl_len_result(PyObject *res)
     return len;
 }
 
+/* 'r', a special method's result, as a word where it is an exact int
+   that fits in one and is not 'op' 'bad' (Py_LT 0: negative): 1 with *pw
+   a new reference; 0 where it isn't, on a path of its own; -1 on an
+   error */
+static int
+exact_int_word(PsycoObject *po, vinfo_t *r, int op, long bad, vinfo_t **pw)
+{
+    condition_code_t cc;
+    vinfo_t *w;
+    int k;
+    *pw = NULL;
+    if (Psyco_KnownType(r) != &PyLong_Type)
+        return 0;
+    k = PsycoLong_Word(po, r, &w);
+    if (k <= 0)
+        return k;
+    cc = integer_cmp_i(po, w, bad, op);
+    if (cc == CC_ERROR || runtime_condition_f(po, cc)) {
+        vinfo_decref(w, po);
+        return cc == CC_ERROR ? -1 : 0;
+    }
+    *pw = w;
+    return 1;
+}
+
 /* __len__'s step: its result's checks, then for len() inlined
    (PsycoObject_Length) the int */
 static vinfo_t *
 len_step(PsycoObject *po, vinfo_t *r, long no, vinfo_t **saved, bool inlined)
 {
-    vinfo_t *len, *x;
-    len = psyco_generic_call(
-        po, cimpl_len_result,
-        CfReturnTypeNative | CfNotNegative | CfPyErrIfNeg | CfNoBlock, "v", r);
+    vinfo_t *len = NULL, *x;
+    /* an exact int in a word, not negative, is the length itself */
+    if (r != NULL && exact_int_word(po, r, Py_LT, 0, &len) < 0) {
+        vinfo_decref(r, po);
+        return NULL;
+    }
+    if (len == NULL)
+        len = psyco_generic_call(
+            po, cimpl_len_result,
+            CfReturnTypeNative | CfNotNegative | CfPyErrIfNeg | CfNoBlock, "v",
+            r);
     vinfo_decref(r, po);
     if (len == NULL || !inlined)
         return len;
@@ -943,8 +1071,7 @@ pslot_sq_length(PsycoObject *po, vinfo_t *self)
     step.nsaved = 0;
     return psyco_call_with_step(
         po, m, self, NULL, 0, &step,
-        po->pr.inline_op == (const void *)PsycoObject_Length &&
-            po->pr.inline_a == self);
+        le_inline_for(po, (const void *)PsycoObject_Length, self, NULL));
 generic:
     return psyco_generic_call(po, slot_sq_length, CfCommonPySSizeTResult, "v",
                               self);
@@ -954,6 +1081,8 @@ generic:
    making blocks real test them at run time */
 #define STANDINS_MAX 64
 static PyObject *standin_builtin[STANDINS_MAX], *standin_obj[STANDINS_MAX];
+/* whether the standin takes a call with keywords, else the builtin does */
+static char standin_keywords[STANDINS_MAX];
 static int nstandins;
 static PyObject *standin_file;
 
@@ -977,23 +1106,32 @@ le_standin_builtin(PyObject *cls)
 /* a builtin's call is the standin's, but in a standin, whose own calls of
    the builtin (__real__'s) are CPython's. A builtin type may have a class
    standing for its objects and a function standing for its calls (reversed,
-   whose call may give another type's object): the call is the function's. */
+   whose call may give another type's object): the call is the function's.
+   A call with keywords known now is the builtin's where the standin would
+   only pass it on. */
 DEFINEFN PyObject *
-le_standin_of(PsycoObject *po, vinfo_t *callable)
+le_standin_of(PsycoObject *po, vinfo_t *callable, vinfo_t *kw)
 {
-    PyObject *b, *found = NULL;
-    int i;
+    PyObject *b, *names;
+    vinfo_t **values;
+    int i, found = -1;
     if (nstandins == 0 || !is_compiletime(callable->source) ||
         le_standin_code(po->pr.co))
         return NULL;
     b = (PyObject *)CompileTime_Get(callable->source)->value;
     for (i = 0; i < nstandins; i++)
         if (standin_builtin[i] == b) {
-            found = standin_obj[i];
-            if (!PyType_Check(found))
+            found = i;
+            if (!PyType_Check(standin_obj[i]))
                 break;
         }
-    return found;
+    if (found < 0)
+        return NULL;
+    if (!standin_keywords[found] &&
+        (names = PsycoDict_PendingNames(kw, &values)) != NULL &&
+        PyTuple_GET_SIZE(names) > 0)
+        return NULL;
+    return standin_obj[found];
 }
 
 /* the standin of method 'ml' (its C function) of 'self', where compiled
@@ -1030,15 +1168,16 @@ le_standin_named(PsycoObject *po, const char *name)
     return NULL;
 }
 
-/* lejit._core._standin(builtin, standin): compiled code calls standin in
-   place of builtin; every standin's code is in one file, its code
-   objects' co_filename, held for good */
+/* lejit._core._standin(builtin, standin, file, keywords): compiled code
+   calls standin in place of builtin, a call with keywords too only with
+   'keywords'; every standin's code is in one file, its code objects'
+   co_filename, held for good */
 DEFINEFN PyObject *
 le_standin_add(PyObject *self, PyObject *args)
 {
     PyObject *b, *o, *file;
-    int i;
-    if (!PyArg_ParseTuple(args, "OOU", &b, &o, &file))
+    int i, keywords;
+    if (!PyArg_ParseTuple(args, "OOUp", &b, &o, &file, &keywords))
         return NULL;
     if (standin_file != NULL && file != standin_file) {
         PyErr_SetString(PyExc_ValueError,
@@ -1064,6 +1203,7 @@ le_standin_add(PyObject *self, PyObject *args)
     }
     standin_builtin[i] = b;
     standin_obj[i] = o;
+    standin_keywords[i] = (char)keywords;
     if (standin_file == NULL) {
         Py_INCREF(file);
         standin_file = file;
@@ -1232,7 +1372,6 @@ bool_step(PsycoObject *po, vinfo_t *r, long no, vinfo_t **saved, bool inlined)
     condition_code_t cc;
     vinfo_t *x = NULL;
     (void)no;
-    (void)inlined;
     if (t == &PyBool_Type) {
         cc = integer_cmp_i(po, r, (long)Py_True, Py_EQ);
         if (cc != CC_ERROR)
@@ -1259,7 +1398,8 @@ bool_step(PsycoObject *po, vinfo_t *r, long no, vinfo_t **saved, bool inlined)
                        CfReturnTypeInt | CfPyErrAlways, "vv", saved[0], r);
 done:
     vinfo_decref(r, po);
-    return x;
+    /* inlined: the bool the instruction tests when compiled again */
+    return inlined ? truth_to_bool(po, x, false) : x;
 }
 
 static vinfo_t *
@@ -1290,7 +1430,9 @@ pslot_nb_bool(PsycoObject *po, vinfo_t *self)
     step.no = 0;
     step.nsaved = 1;
     step.saved[0] = self;
-    return psyco_call_with_step(po, m, self, NULL, 0, &step, false);
+    return psyco_call_with_step(
+        po, m, self, NULL, 0, &step,
+        le_inline_for(po, (const void *)PsycoObject_IsTrue, self, NULL));
 generic:
     return psyco_generic_call(po, slot_nb_bool, CfCommonInquiry, "v", self);
 }
@@ -1318,11 +1460,24 @@ result_truth(PsycoObject *po, vinfo_t *r)
 static objobjproc slot_sq_contains;
 static PyObject *contains_name;
 
+/* after __contains__: its result's truth, or inlined into CONTAINS_OP, the
+   bool the instruction pushes ('no' for 'not in') */
+static vinfo_t *
+contains_step(PsycoObject *po, vinfo_t *r, long no, vinfo_t **saved,
+              bool inlined)
+{
+    vinfo_t *t = result_truth(po, r);
+    (void)saved;
+    return inlined ? truth_to_bool(po, t, no != 0) : t;
+}
+
 static vinfo_t *
 pslot_sq_contains(PsycoObject *po, vinfo_t *self, vinfo_t *value)
 {
     PyTypeObject *ts = Psyco_KnownType(self);
     PyObject *m = NULL;
+    struct inline_step_s step;
+    bool here;
     void *f;
     if (ts == NULL || ts->tp_as_sequence == NULL || po->pr.class_unchecked)
         goto generic;
@@ -1346,7 +1501,11 @@ pslot_sq_contains(PsycoObject *po, vinfo_t *self, vinfo_t *value)
     }
     if (m == NULL)
         goto generic;
-    return result_truth(po, call_special(po, m, self, value));
+    here = le_inline_for(po, (const void *)PsycoSequence_Contains, self, NULL);
+    step.fn = contains_step;
+    step.no = here && (po->pr.inline_tail & LE_INLINE_CONT_NOT_IN);
+    step.nsaved = 0;
+    return psyco_call_with_step(po, m, self, &value, 1, &step, here);
 generic:
     return psyco_generic_call(po, slot_sq_contains, CfCommonIntBoolOrError,
                               "vv", self, value);
@@ -1394,6 +1553,14 @@ hash_of_result(PsycoObject *po, vinfo_t *r)
         vinfo_incref(w);
         return w;
     }
+    /* an exact int in a word is its own hash, but -1 (cimpl_hash_result's
+       -2) */
+    switch (exact_int_word(po, r, Py_EQ, -1, &w)) {
+        case 1:
+            return w;
+        case -1:
+            return NULL;
+    }
     return psyco_generic_call(
         po, cimpl_hash_result,
         CfReturnTypeLong | CfPyErrIfMinus1 | CfNoBlock | CfNoPython, "v", r);
@@ -1407,12 +1574,31 @@ unhashable(PsycoObject *po, PyTypeObject *tp)
     return NULL;
 }
 
+/* __hash__'s step: its result made a hash, then for hash() inlined
+   (builtin hash) the int */
+static vinfo_t *
+hash_step(PsycoObject *po, vinfo_t *r, long no, vinfo_t **saved, bool inlined)
+{
+    vinfo_t *h, *x;
+    (void)no;
+    (void)saved;
+    if (r == NULL)
+        return NULL;
+    h = hash_of_result(po, r);
+    vinfo_decref(r, po);
+    if (h == NULL || !inlined)
+        return h;
+    x = PsycoLong_FromSsize_t(po, h);
+    vinfo_decref(h, po);
+    return x;
+}
+
 static vinfo_t *
 pslot_tp_hash(PsycoObject *po, vinfo_t *self)
 {
     PyTypeObject *ts = Psyco_KnownType(self);
     PyObject *m = NULL;
-    vinfo_t *r, *h;
+    struct inline_step_s step;
     void *f;
     if (ts == NULL || po->pr.class_unchecked)
         goto generic;
@@ -1433,12 +1619,12 @@ pslot_tp_hash(PsycoObject *po, vinfo_t *self)
     }
     if (m == NULL)
         return unhashable(po, ts);
-    r = call_special(po, m, self, NULL);
-    if (r == NULL)
-        return NULL;
-    h = hash_of_result(po, r);
-    vinfo_decref(r, po);
-    return h;
+    step.fn = hash_step;
+    step.no = 0;
+    step.nsaved = 0;
+    return psyco_call_with_step(
+        po, m, self, NULL, 0, &step,
+        le_inline_for(po, (const void *)PsycoObject_Hash, self, NULL));
 generic:
     return psyco_generic_call(po, slot_tp_hash,
                               CfReturnTypeLong | CfPyErrIfMinus1, "v", self);
@@ -1477,6 +1663,14 @@ PsycoInstance_ClassAttr(PsycoObject *po, vinfo_t *self, int which,
         r = PsycoInstance_CompactType(po, self, &tp);
         if (r <= 0)
             return r;
+    }
+    else if (which == LE_SPECIAL_ENTER || which == LE_SPECIAL_EXIT) {
+        /* a with's manager, in the frame: of the type it has */
+        tp = Psyco_NeedType(po, self);
+        if (tp == NULL)
+            return -1;
+        if (!(tp->tp_flags & Py_TPFLAGS_HEAPTYPE))
+            return 0;
     }
     else
         return 0;
@@ -2238,6 +2432,8 @@ psy_typeobject_init(void)
                 Psyco_DefineMeta(tp_new_wrapper, ptp_new_wrapper_fast);
         }
     }
+    for (i = 0; i < 6; i++)
+        object_cmp[i] = _PyType_Lookup(&PyBaseObject_Type, richcmp_name[i]);
     slot_tp_richcompare = t->tp_richcompare;
     if (slot_tp_richcompare != NULL)
         Psyco_DefineMeta(slot_tp_richcompare, pslot_tp_richcompare);

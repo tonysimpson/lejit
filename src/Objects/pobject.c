@@ -2359,21 +2359,12 @@ typedef struct {
 #define PROPERTY_get FMUT(DEF_ARRAY(PyObject *, 0))
 
 /* getter(obj), as property_descr_get calls it, for a getter that is a
-   Python function: a direct call of a known one (never inlined: its
-   return would restart the load), else a vectorcall */
+   Python function not known: a vectorcall */
 static vinfo_t *
-call_getter(PsycoObject *po, vinfo_t *obj, PyObject *known, vinfo_t *getter)
+call_getter(PsycoObject *po, vinfo_t *obj, vinfo_t *getter)
 {
     vinfo_t *args = PsycoTuple_New(1, &obj), *v;
-    if (known != NULL) {
-        Py_INCREF(known);
-        getter =
-            vinfo_new(CompileTime_NewSk(sk_new((long)known, SkFlagPyObj)));
-        v = pfunction_simple_call(po, getter, known, args, NULL, false);
-        vinfo_decref(getter, po);
-    }
-    else
-        v = PsycoFunction_RealCall(po, getter, args, NULL, false);
+    v = PsycoFunction_RealCall(po, getter, args, NULL, false);
     vinfo_decref(args, po);
     return v;
 }
@@ -2452,7 +2443,8 @@ hook_result_step(PsycoObject *po, vinfo_t *r, long no, vinfo_t **saved,
 }
 
 /* The call of the Python hook 'f' with 'obj' and 'n' more arguments, the
-   first the name. Its body may be inlined where the instruction being
+   first the name (args[0] is the name even where n is 0: a property's
+   getter). Its body may be inlined where the instruction being
    compiled is the operation 'op' on 'obj' (pr.inline_op), returning into
    its end; with 'context' (a load's __getattr__), an exception it raises
    then gets the AttributeError context error_context gives the call's. */
@@ -2461,31 +2453,28 @@ call_hook(PsycoObject *po, PyObject *f, vinfo_t *obj, vinfo_t **args, int n,
           const void *op, bool context)
 {
     struct inline_step_s step;
-    bool load = op == (const void *)PsycoObject_GetAttr;
-    bool inline_ok = po->pr.inline_op == op && po->pr.inline_a == obj &&
-                     (!load || po->pr.inline_b == args[0]);
+    /* a load's, hasattr's and getattr's tail is for the name too */
+    bool named = op == (const void *)PsycoObject_GetAttr ||
+                 op == (const void *)PsycoObject_LookupAttr;
+    bool inline_ok = le_inline_for(po, op, obj, named ? args[0] : NULL);
     vinfo_t *r, *made = NULL;
     step.fn = hook_result_step;
     step.no = 0;
     step.nsaved = 0;
     /* hasattr's or getattr's with a default (PsycoObject_LookupAttrHook):
        the name, then the default, NULL for hasattr's False */
-    if (op == (const void *)PsycoObject_LookupAttr) {
-        inline_ok = po->pr.inline_op == op && po->pr.inline_a == obj &&
-                    po->pr.inline_b == args[0];
-        if (inline_ok && (po->pr.inline_tail & LE_INLINE_CONT_ABSENT)) {
-            step.no = po->pr.inline_dflt == NULL;
-            step.nsaved = 1;
-            if (step.no) {
-                vinfo_t *zero = psyco_vi_Zero();
-                made = PsycoBool_FromLong(po, zero);
-                vinfo_decref(zero, po);
-            }
-            step.saved[0] = step.no ? made : po->pr.inline_dflt;
+    if (inline_ok && op == (const void *)PsycoObject_LookupAttr &&
+        (po->pr.inline_tail & LE_INLINE_CONT_ABSENT)) {
+        step.no = po->pr.inline_dflt == NULL;
+        step.nsaved = 1;
+        if (step.no) {
+            vinfo_t *zero = psyco_vi_Zero();
+            made = PsycoBool_FromLong(po, zero);
+            vinfo_decref(zero, po);
         }
+        step.saved[0] = step.no ? made : po->pr.inline_dflt;
     }
-    if (inline_ok && context && LE_HAS_GETATTR_SETS_ERROR_CONTEXT &&
-        po->pr.inline_tail != 0) {
+    if (inline_ok && context && LE_HAS_GETATTR_SETS_ERROR_CONTEXT) {
         po->pr.inline_tail |= LE_INLINE_CONT_ATTR_ERROR;
         step.nsaved = 2;
         step.saved[0] = obj;
@@ -2667,7 +2656,9 @@ generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
             return NULL;
         if (runtime_condition_f(po, cc))
             goto generic;
-        return call_getter(po, obj, getter, NULL);
+        /* as a hook's: inlined into the load's instruction */
+        return call_hook(po, getter, obj, &vname, 0, PsycoObject_GetAttr,
+                         true);
     }
     if (dict_first) {
         /* a data descriptor now, or its __get__: CPython's load */
@@ -9452,7 +9443,7 @@ mega_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname)
         return r < 0 ? NULL : v;
     }
     Psyco_AssertType(po, v, &PyFunction_Type);
-    found = call_getter(po, obj, NULL, v);
+    found = call_getter(po, obj, v);
     vinfo_decref(v, po);
     return found;
 }
@@ -9671,6 +9662,14 @@ changed: /* a heap type's slot is not what was compiled, or may not be, or
             an operand is megamorphic */
     return psyco_generic_call(po, PyObject_RichCompare, CfCommonNewRefPyObject,
                               "vvl", v, w, (long)op);
+}
+
+DEFINEFN vinfo_t *
+PsycoObject_RichCompareRest(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op)
+{
+    return psyco_generic_call(po, cimpl_richcompare_rest,
+                              CfCommonNewRefPyObject, "vvlll", v, w, (long)op,
+                              1L, 0L);
 }
 
 /* object.c:do_richcompare. The slots have run; their default must not run
