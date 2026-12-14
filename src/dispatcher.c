@@ -3059,6 +3059,11 @@ compatible_vinfo(vinfo_t *a, Source bsource, int bcount,
                     if ((bsource & RunTime_NonNeg) != 0 &&
                         !compatible_nonneg(a))
                         return false;
+                    /* one that is joins a block where it may not be
+                       only where no block keeps its sign */
+                    if ((a->source & RunTime_NonNeg) != 0 &&
+                        (bsource & RunTime_NonNeg) == 0)
+                        compatible_drops++;
                     /* a source in 'a' which is flagged as megamorphic (or
                        forgotten) should not fall back to a source in 'b' which
                        is not: that code may promote it again */
@@ -3378,27 +3383,28 @@ holds_reference(vinfo_array_t *a)
    promoted values (psyco_forget_values). Nothing reads one of them before
    it is rebound, so no fact or flag is relied on; a deletion reads it,
    so it isn't dead. Only loads of constants are emitted. */
-/* the facts about a dead local 'vi', held by it alone, or about what its
-   array holds alone, dropped: they would only split the merge point's
-   blocks, as one held at the store that kills it (the old value of 'x' in
-   'x = a if x < k else b') */
+/* the facts about a dead local 'vi', held by it alone, or about the value
+   of a virtual int or bool it holds alone, dropped: they would only split
+   the merge point's blocks, as one held at the store that kills it (the
+   old value of 'x' in 'x = a if x < k else b'). Not about what other
+   values hold: measured, that loses more than it saves. */
 static void
 forget_dead_facts(PsycoObject *po, vinfo_t *vi)
 {
-    int j, i;
+    vinfo_t *value = NULL;
+    int j;
+    if (is_virtualtime(vi->source) &&
+        (VirtualTime_Get(vi->source) == &psyco_computed_long ||
+         VirtualTime_Get(vi->source) == &psyco_computed_bool)) {
+        value = vinfo_getitem(vi, iLONG_VALUE);
+        if (value != NULL && value->refcount != 1)
+            value = NULL;
+    }
     for (j = 0; j < LE_FACTS; j++) {
         struct le_fact_s *f = &po->facts[j];
-        bool dead = false;
-        if (f->kind == 0)
-            continue;
-        if (f->lo == vi || f->hi == vi)
-            dead = true;
-        for (i = 0; !dead && i < vi->array->count; i++) {
-            vinfo_t *item = vi->array->items[i];
-            dead = item != NULL && item->refcount == 1 &&
-                   (f->lo == item || f->hi == item);
-        }
-        if (dead)
+        if (f->kind != 0 &&
+            (f->lo == vi || f->hi == vi ||
+             (value != NULL && (f->lo == value || f->hi == value))))
             f->kind = 0;
     }
 }
@@ -4398,8 +4404,8 @@ psyco_compatible(PsycoObject *po, mergepoint_t *mp)
                 continue;
             }
             if (result.diff == NullArray && compatible_drops > 0) {
-                /* a match that drops unused facts: taken only if no block
-                   matches without dropping */
+                /* a match that drops unused facts or a sign: taken only if
+                   no block matches without dropping */
                 fz_restore_invariant(&codebuf->snapshot);
                 if (dropbuf == NULL)
                     dropbuf = codebuf;
