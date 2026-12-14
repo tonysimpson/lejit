@@ -67,7 +67,15 @@ static inline condition_code_t
 le_eval_breaker_test(PsycoObject *po)
 {
     condition_code_t cc;
-    vinfo_t *vts = le_tstate_load(po);
+    vinfo_t *vts;
+#if LE_HAS_THREAD_LOCAL_TSTATE
+    long offset;
+    /* at every loop pass: no register taken from the loop's values */
+    if (le_tstate_thread_offset(&offset))
+        return psyco_thread_byte_nonzero(
+            po, offset, offsetof(PyThreadState, eval_breaker));
+#endif
+    vts = le_tstate_load(po);
     if (vts == NULL)
         return CC_ERROR;
     cc = le_eval_breaker_test_on(po, vts);

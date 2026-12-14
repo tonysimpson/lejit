@@ -491,8 +491,17 @@ array_new(int ncount)
    For pointers to structures, 'array' is used to decompose the structure
    fields into 'vinfo_t'-described variables which can in turn
    be at various stages. */
+/* the facts a block's comparisons showed (PsycoObject.facts) */
+#define LE_FACTS 4
+#define LE_FACT_LT 1     /* lo < hi, signed */
+#define LE_FACT_BELOW 2  /* lo < a constant: lo + 1 doesn't overflow */
+#define LE_FACT_NONNEG 3 /* lo >= 0 */
+
 struct vinfo_s {
     int refcount; /* reference counter */
+    /* tells this value from a later one given the same memory, for the
+       facts a block's comparisons showed (codegen.c) */
+    unsigned int serial;
     Source source;
     vinfo_array_t *array; /* substructure variables or a NullArray */
     vinfo_t *tmp;         /* internal use of the dispatcher */
@@ -504,12 +513,14 @@ struct vinfo_s {
 
 /* construction */
 BLOCKALLOC_INTERFACE(vinfo, vinfo_t)
+EXTERNVAR unsigned int psyco_vinfo_serial;
 
 PSY_INLINE vinfo_t *
 vinfo_new(Source src)
 {
     vinfo_t *vi = psyco_llalloc_vinfo();
     vi->refcount = 1;
+    vi->serial = ++psyco_vinfo_serial;
     vi->source = src;
     vi->array = NullArray;
     vi->tmp = NULL; /* fz_compress reads stale marks (dispatcher.c) */
@@ -1012,6 +1023,29 @@ struct PsycoObject_s {
        that block (vcompiler.c:loop_unrolls) */
     mergepoint_t *loop_from;
     int loop_passes;
+    /* the loop head whose merge point began the block being compiled, or
+       NULL; unlike loop_from, kept through run-time branches: a pass back
+       to it that matches none of its blocks forgets signs there */
+    mergepoint_t *signs_from;
+    /* what the run-time comparisons since the last merge point have shown
+       on this path (codegen.c, "facts"). A value is named by its address
+       and serial, never read through them: it may have died since */
+    struct le_fact_s {
+        vinfo_t *lo, *hi;
+        unsigned int lo_serial, hi_serial;
+        char kind; /* LE_FACT_* */
+    } facts[LE_FACTS];
+    int facts_next;
+    /* the last comparison emitted, a op b or a op immed (b NULL), until the
+       branch on its flags, at 'at', makes a fact of it */
+    struct le_compared_s {
+        code_t *at;
+        vinfo_t *a, *b;
+        unsigned int a_serial, b_serial;
+        long immed;
+        int op;
+        condition_code_t cc;
+    } compared;
     /* the merge point whose block the code being written belongs to, or
        NULL, and where that code's bytes not yet counted to it begin, or
        NULL (vcompiler.c:psyco_block_code_count) */
@@ -1183,6 +1217,13 @@ PsycoObject_Resize(PsycoObject *po, int nvlocalscnt)
     if (po == NULL)
         OUT_OF_MEMORY();
     return po;
+}
+/* at a merge point, where paths that may not know them join */
+PSY_INLINE void
+psyco_facts_forget(PsycoObject *po)
+{
+    memset(po->facts, 0, sizeof(po->facts));
+    po->compared.at = NULL;
 }
 /* end of PsycoObject construction */
 

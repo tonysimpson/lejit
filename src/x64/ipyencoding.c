@@ -2372,6 +2372,18 @@ psyco_thread_word_load(PsycoObject *po, long offset)
     REG_NUMBER(po, rg) = v;
     return v;
 }
+
+DEFINEFN
+condition_code_t
+psyco_thread_byte_nonzero(PsycoObject *po, long offset, long field)
+{
+    BEGIN_CODE
+    NEED_CC();
+    MOV_R_FS(REG_TRANSIENT_2, offset);
+    CMP_I8_BO(0, REG_TRANSIENT_2, field);
+    END_CODE
+    return CC_NE;
+}
 #endif
 
 /*   mov r10, globals; mov r10, [r10 + ma_keys]
