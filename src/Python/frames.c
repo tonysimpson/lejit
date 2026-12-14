@@ -7747,11 +7747,12 @@ resume_begin_at(const visited_frame_t *v, FrameRuntime *run, PyCodeObject *co,
         Py_INCREF(st->f);
         le_frame_set_builtins(le_frame_of(st->f), builtins);
     }
-    else if (ours && v->frame == NULL &&
+    else if (ours &&
              ((lv = level_find(v->base, kept)) == NULL || lv->resumed ||
               le_pyframe_code(lv->frame) != co) &&
              (st->f = held_resume(visited_held(v), builtins)) != NULL) {
-        /* the frame object compiled code holds */
+        /* the frame object compiled code holds, the one Python has seen,
+           even where LeCode_Run runs a real frame of its own */
         if (own)
             st->root = v->run;
     }
