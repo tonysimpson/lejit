@@ -6147,7 +6147,27 @@ static PyMutex shared_lock;
 static inline bool
 shared_str_same(PyObject *a, PyObject *b)
 {
-    return a == b || le_unicode_eq(a, b);
+    /* keys are short: a word at a time beats a call to memcmp */
+    Py_ssize_t n = PyUnicode_GET_LENGTH(a), i;
+    const char *x, *y;
+    uint64_t u, v;
+    if (a == b)
+        return 1;
+    if (n != PyUnicode_GET_LENGTH(b) || PyUnicode_KIND(a) != PyUnicode_KIND(b))
+        return 0;
+    n *= PyUnicode_KIND(a);
+    x = (const char *)PyUnicode_DATA(a);
+    y = (const char *)PyUnicode_DATA(b);
+    for (i = 0; i + 8 <= n; i += 8) {
+        memcpy(&u, x + i, 8);
+        memcpy(&v, y + i, 8);
+        if (u != v)
+            return 0;
+    }
+    for (; i < n; i++)
+        if (x[i] != y[i])
+            return 0;
+    return 1;
 }
 
 /* the index slot a new entry of 'hash' takes in k's index */
