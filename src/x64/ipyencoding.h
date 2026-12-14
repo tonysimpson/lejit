@@ -521,10 +521,16 @@ psyco_global_load(PsycoObject *po, PyObject *globals, PyObject *name,
 
 /* PyFloat_FromDouble of the run-time double 'fval', popped from CPython's
    free list with no call where it can be (Python/pyruntime.c:
-   le_float_free_list, which must not be NULL). The result is as
+   le_float_free_list). 'old', or NULL: a run-time value, NULL at run
+   time where a slot is unset, whose reference
+   the caller lets go of straight after storing the result where old was;
+   where it is an exact float nothing else holds, fval is written into it
+   in place and it is the result, its count one more, rather than freeing
+   one float and making another; its id() then stays. Where there is
+   neither the list nor such an 'old', a call. The result is as
    psyco_long_from_word's. */
 EXTERNFN vinfo_t *
-psyco_float_from_double(PsycoObject *po, vinfo_t *fval);
+psyco_float_from_double(PsycoObject *po, vinfo_t *fval, vinfo_t *old);
 
 /* A new compact block of 'layout', its slots 0, in a register, made inline
    where one of its size is kept for reuse, else by LeBlock_New; the

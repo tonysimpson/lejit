@@ -4,6 +4,8 @@
 #include "ptupleobject.h"
 #include "pexcobject.h"
 #include "punicodeobject.h"
+#include "pfloatobject.h"
+#include "../Python/pyruntime.h"
 /* LE_GC_IS_TRACKED */
 #include "../mechanisms/store_gc.h"
 #include "../psyfunc.h"
@@ -2777,6 +2779,36 @@ cimpl_dictstr_setitem(PyDictObject *mp, PyObject *key, PyObject *value,
     return store_found(mp, key, ix, value);
 }
 
+/* d[key] = a float of fval, the store of a fused pair: written into the
+   value the get found in place where that is a float nothing else holds,
+   as compiled code writes one (x64/ipyencoding.c:psyco_float_from_double),
+   else a new float stored */
+static int
+cimpl_dictstr_setfloat(PyDictObject *mp, PyObject *key, double fval)
+{
+    PyObject *v;
+    int r;
+    if (!le_dict_watched(mp) && recorded(mp, key, -1, 0, 0)) {
+        v = le_dict_key_slot((le_dictkeys_t *)mp->ma_keys, probed.ix)[1];
+        if (le_float_reusable(v)) {
+            probed.mp = NULL;
+            ((PyFloatObject *)v)->ob_fval = fval;
+#if LE_HAS_DICT_VERSION_TAG
+            mp->ma_version_tag = le_dict_version += LE_DICT_VERSION_STEP;
+#endif
+            return 0;
+        }
+    }
+    v = PyFloat_FromDouble(fval);
+    if (v == NULL) {
+        probed.mp = NULL;
+        return -1;
+    }
+    r = cimpl_dictstr_setitem(mp, key, v, 1);
+    Py_DECREF(v);
+    return r;
+}
+
 /* ---- a key not built: a view or a case map (punicodeobject.c) ----
 
    d[k], k in d, d.get(k[, x]) and d[k] = v with k a view or a case map
@@ -3107,6 +3139,10 @@ PsycoDict_StrSetItem(PsycoObject *po, vinfo_t *mp, vinfo_t *key,
     }
     if (!PsycoUnicode_ForceKey(po, key))
         return false;
+    if (fused && PsycoFloat_Reusable(value))
+        return psyco_generic_call(po, cimpl_dictstr_setfloat,
+                                  CfCommonIntZeroOk, "vvd", mp, key,
+                                  value->array->items[iFLOAT_OB_FVAL]) != NULL;
     return psyco_generic_call(po, cimpl_dictstr_setitem, CfCommonIntZeroOk,
                               "vvvl", mp, key, value, (long)fused) != NULL;
 }

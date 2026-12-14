@@ -62,6 +62,23 @@ PsycoFloat_AS_DOUBLE(PsycoObject *po, vinfo_t *v)
     return psyco_get_const(po, v, FLOAT_ob_fval);
 }
 
+/* whether v is a virtual float PsycoFloat_ComputeOver may write over an
+   old one */
+PSY_INLINE bool
+PsycoFloat_Reusable(vinfo_t *v)
+{
+    return v->source == VirtualTime_New(&psyco_computed_float) &&
+           is_runtime(v->array->items[iFLOAT_OB_FVAL]->source);
+}
+
+/* v made real, as compute_vinfo does, to be stored where run-time 'old'
+   is, whose reference the caller lets go of straight after: a virtual
+   float is written into old in place where old is an exact float nothing
+   else holds (x64/ipyencoding.c:psyco_float_from_double). Everything the
+   frame borrows that old could be must be owned first. */
+EXTERNFN bool
+PsycoFloat_ComputeOver(PsycoObject *po, vinfo_t *v, vinfo_t *old);
+
 /* Run-time float x (consumed), a new reference a C function made for
    this result alone (as PyFloat_FromDouble does), as a virtual float of
    its double; the object is freed at once. x itself where the frame

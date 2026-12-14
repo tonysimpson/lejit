@@ -116,7 +116,7 @@ PsycoFloat_WholeToLong(PsycoObject *po, vinfo_t *vwhole, vinfo_t **result)
 }
 
 static bool
-compute_float(PsycoObject *po, vinfo_t *floatobj)
+compute_float_over(PsycoObject *po, vinfo_t *floatobj, vinfo_t *old)
 {
     vinfo_t *newobj;
     vinfo_t *fval;
@@ -126,8 +126,9 @@ compute_float(PsycoObject *po, vinfo_t *floatobj)
     if (fval == NULL)
         return false;
 
-    if (is_runtime(fval->source) && le_float_free_list() != NULL) {
-        newobj = psyco_float_from_double(po, fval);
+    if (is_runtime(fval->source) &&
+        (le_float_free_list() != NULL || old != NULL)) {
+        newobj = psyco_float_from_double(po, fval, old);
         if (runtime_condition_f(po, CC_E)) {
             vinfo_decref(newobj, po);
             PycException_Raise(po, vinfo_new(VirtualTime_New(&ERtPython)),
@@ -147,6 +148,20 @@ compute_float(PsycoObject *po, vinfo_t *floatobj)
     /* move the resulting non-virtual Python object back into 'floatobj' */
     vinfo_move(po, floatobj, newobj);
     return true;
+}
+
+static bool
+compute_float(PsycoObject *po, vinfo_t *floatobj)
+{
+    return compute_float_over(po, floatobj, NULL);
+}
+
+DEFINEFN bool
+PsycoFloat_ComputeOver(PsycoObject *po, vinfo_t *v, vinfo_t *old)
+{
+    if (v->source != VirtualTime_New(&psyco_computed_float))
+        return compute_vinfo(v, po);
+    return compute_float_over(po, v, old);
 }
 
 /* unreachable: nothing calls direct_xobj_vinfo from outside the
