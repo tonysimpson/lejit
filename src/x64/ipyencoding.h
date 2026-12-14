@@ -382,11 +382,11 @@ EXTERNFN vinfo_t *
 psyco_inline_load(PsycoObject *po, inline_load_t *s);
 
 /* The inline append to a grown str (Objects/pstrbuild.c) of a constant
-   str of 1 to 16 ASCII characters ('text'), or of a run-time str 'src',
+   str of 1 to 8 ASCII characters ('text'), or of a run-time str 'src',
    compact ASCII at run time, whole ('count' NULL) or 'count' characters
    from 'start'. Where 'obj' is a buffer (its type 'buf_type') whose count
-   is 'len', with the room (a constant's text is stored as one or two words)
-   and 1-byte characters, the characters are copied past the count, the count
+   is 'len', with the room (a constant's text is stored as one word) and
+   1-byte characters, the characters are copied past the count, the count
    moves on and the buffer gets a reference; anything else calls
    miss_glue(obj, len, src or text, start or 0, count or miss_n), which
    returns the new buffer, a new reference or NULL, in RAX and its length

@@ -1949,10 +1949,9 @@ psyco_inline_load(PsycoObject *po, inline_load_t *s)
      the buffer's characters' address, as its state byte under form_mask
      is form_ascii or form_kind1 (else MISS): in R10 (RCX for a constant)
    a constant:
-     [rcx + rsi] = the text's 8 bytes (and the next 8 past 8 characters);
-     rdx = rsi + n
+     [rcx + rsi] = the text's 8 bytes; rdx = rsi + n
    a run-time str:
-     rdi = r10 + rsi; rsi = rdx + data_ascii + rcx; then the copy (below);
+     rdi = r10 + rsi; rsi = rdx + data_ascii + rcx; rcx = r11; rep movsb;
      rdx = r9
    and, with the old buffer in RDI first,
      [rdi + hash] = new count; incref rdi; rax = rdi; jmp DONE
@@ -1960,92 +1959,25 @@ psyco_inline_load(PsycoObject *po, inline_load_t *s)
    (the caller's error check)
    DONE:
 
-   A constant's words land in the room the length check left. All the
-   forward jumps to MISS and DONE are near: the code is emitted once.
-   CMP_I_R may use R10 with a large immediate, so R10 is set after the
-   last of those. */
-/* The copy of R11 bytes from RSI to RDI. Most pieces are a few
-   characters, for which rep movsb's start costs more than the copy. One
-   to eight: the eight bytes that end the piece are merged into the eight
-   that end its place, which keep their other bytes (both lie past a str's
-   header, which is longer than eight bytes); nine to sixteen: two words
-   that may overlap. Each class is one branch away. Uses RCX, RDX, R8, R10
-   and R11. */
-static code_t *
-strbuf_copy(PsycoObject *po, code_t *code)
-{
-    code_t *to_end[2], *above8, *above16;
-#define SHORT_JCC(at, cc)        \
-    do {                         \
-        (at) = code;             \
-        WRITE_2(0x70 | (cc), 0); \
-    } while (0)
-#define SHORT_HERE(at)                                \
-    do {                                              \
-        (at)[1] = (code_t)(code - ((at) + 2));        \
-        if ((at)[0] == 0xEB)                          \
-            le_trace_jump((at), code);                \
-        else                                          \
-            le_trace_jump_cond((at), (at) + 2, code); \
-    } while (0)
-    LEA_R_X8(REG_X64_R10, REG_X64_RDI, 0, REG_X64_R11, 1);
-    LEA_R_O(REG_X64_RCX, REG_X64_R11, -1);
-    CMP_I_R(7, REG_X64_RCX);
-    SHORT_JCC(above8, CC_NBE); /* or none */
-    /* 1 to 8: old ^ ((old ^ new) & the top count bytes) */
-    MOV_R_X8(REG_X64_R8, REG_X64_RSI, -8, REG_X64_R11, 1);
-    MOV_R_O(REG_X64_RDX, REG_X64_R10, -8);
-    XOR_R_R(REG_X64_R8, REG_X64_RDX);
-    XOR_R_R(REG_X64_RCX, REG_X64_RCX);
-    SUB_R_R(REG_X64_RCX, REG_X64_R11);
-    SHIFT_LEFT_BY(REG_X64_RCX, 3);
-    MOV_R_I(REG_X64_R11, -1);
-    SHIFT_GENERICCL(REG_X64_R11, 4); /* shl r11, cl: 64 - 8 * count */
-    AND_R_R(REG_X64_R8, REG_X64_R11);
-    XOR_R_R(REG_X64_RDX, REG_X64_R8);
-    MOV_O_R(REG_X64_R10, -8, REG_X64_RDX);
-    to_end[0] = code;
-    WRITE_2(0xEB, 0);
-    SHORT_HERE(above8);
-    LEA_R_O(REG_X64_RCX, REG_X64_R11, -9);
-    CMP_I_R(7, REG_X64_RCX);
-    SHORT_JCC(above16, CC_NBE); /* or none */
-    /* 9 to 16 */
-    MOV_R_O(REG_X64_RCX, REG_X64_RSI, 0);
-    MOV_R_X8(REG_X64_RDX, REG_X64_RSI, -8, REG_X64_R11, 1);
-    MOV_O_R(REG_X64_RDI, 0, REG_X64_RCX);
-    MOV_O_R(REG_X64_R10, -8, REG_X64_RDX);
-    to_end[1] = code;
-    WRITE_2(0xEB, 0);
-    SHORT_HERE(above16);
-    MOV_R_R(REG_X64_RCX, REG_X64_R11);
-    WRITE_2(0xF3, 0xA4); /* rep movsb */
-    SHORT_HERE(to_end[0]);
-    SHORT_HERE(to_end[1]);
-#undef SHORT_JCC
-#undef SHORT_HERE
-    return code;
-}
-
+   A constant's word lands in the room the length check left. All the
+   forward jumps are near: the code is emitted once. CMP_I_R may use R10,
+   so R10 is set after the last of them. */
 DEFINEFN
 void
 psyco_inline_strbuf_begin(PsycoObject *po, inline_strbuf_t *s)
 {
     site_consts_t site, *consts = &site;
     code_t *start, *jmiss[8], *jascii, *jstore;
-    unsigned long word = 0, word2 = 0;
+    unsigned long word = 0;
     Py_ssize_t n = 0, i;
     int nmiss = 0;
     bool text = s->src == NULL;
     reg_t data = text ? REG_X64_RCX : REG_X64_R10;
     if (text) {
         n = PyUnicode_GET_LENGTH(s->text);
-        extra_assert(n >= 1 && n <= 16 && PyUnicode_IS_ASCII(s->text));
-        for (i = 0; i < n && i < 8; i++)
+        extra_assert(n >= 1 && n <= 8 && PyUnicode_IS_ASCII(s->text));
+        for (i = 0; i < n; i++)
             word |= (unsigned long)PyUnicode_1BYTE_DATA(s->text)[i] << (8 * i);
-        for (; i < n; i++)
-            word2 |= (unsigned long)PyUnicode_1BYTE_DATA(s->text)[i]
-                     << (8 * (i - 8));
     }
     if (!is_respawning(po) && po->codelimit - po->code < 512)
         PsycoObject_EmergencyCodeRoom(po);
@@ -2093,7 +2025,7 @@ psyco_inline_strbuf_begin(PsycoObject *po, inline_strbuf_t *s)
     CMP_R_O8(REG_X64_RSI, REG_X64_RDI, LE_OFS_PyASCIIObject__hash);
     JCC_MISS(CC_NE);
     if (text) {
-        LEA_R_O(REG_X64_RDX, REG_X64_RSI, n > 8 ? 16 : 8);
+        LEA_R_O(REG_X64_RDX, REG_X64_RSI, 8);
         CMP_R_O8(REG_X64_RDX, REG_X64_RDI, offsetof(PyASCIIObject, length));
         JCC_MISS(CC_L);
     }
@@ -2129,10 +2061,6 @@ psyco_inline_strbuf_begin(PsycoObject *po, inline_strbuf_t *s)
     if (text) {
         MOV_R_UI(REG_X64_RAX, word);
         MOV_X8_R(REG_X64_RCX, 0, REG_X64_RSI, 1, REG_X64_RAX);
-        if (n > 8) {
-            MOV_R_UI(REG_X64_RAX, word2);
-            MOV_X8_R(REG_X64_RCX, 8, REG_X64_RSI, 1, REG_X64_RAX);
-        }
         LEA_R_O(REG_X64_RDX, REG_X64_RSI, n);
         MOV_O_R(REG_X64_RDI, LE_OFS_PyASCIIObject__hash, REG_X64_RDX);
     }
@@ -2144,7 +2072,8 @@ psyco_inline_strbuf_begin(PsycoObject *po, inline_strbuf_t *s)
     if (!text) {
         LEA_R_X8(REG_X64_RDI, REG_X64_R10, 0, REG_X64_RSI, 1);
         LEA_R_X8(REG_X64_RSI, REG_X64_RDX, s->data_ascii, REG_X64_RCX, 1);
-        code = strbuf_copy(po, code);
+        MOV_R_R(REG_X64_RCX, REG_X64_R11);
+        WRITE_2(0xF3, 0xA4); /* rep movsb */
         MOV_R_R(REG_X64_RDX, REG_X64_R9);
     }
     s->done = code;
