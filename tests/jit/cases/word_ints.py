@@ -174,7 +174,21 @@ def back_down(a, b, k, n):
     return t, out
 
 
+def read_from_list(xs, n):
+    # ints read from memory, of one digit, two and three, mixed, of
+    # either sign, in one loop
+    t = 0
+    out = []
+    for k in range(n):
+        for x in xs:
+            t = t + x - (x >> 1)
+            out.append(x & 0xFFFF)
+    return t, out[-len(xs):]
+
+
 CASES = [
+    ('read_from_list', "[([0, 1, -1, (1 << 30) - 1, 1 << 30, -(1 << 30), "
+     "(1 << 45) + 3, -(1 << 59), (1 << 62) + 1, -(1 << 61), 7], 20)]", {}),
     ('adds', [(1, 1, 1, M, 5), (3, 2**29, 1, -2**29, 8),
               (M, M, 8, M, 20), (-M, M, 8, -M, 20),
               (M, M, 4, -M, 10)], {}),

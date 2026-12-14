@@ -968,6 +968,7 @@ whole_word(PsycoObject *po, vinfo_t *v, vinfo_t **pw)
 {
     vinfo_t *size, *w;
     condition_code_t cc;
+    int r;
     if (!id_made_plain(po, v))
         return -1;
     w = PsycoLong_IsVirtual(v) || is_runtime(v->source)
@@ -986,6 +987,16 @@ whole_word(PsycoObject *po, vinfo_t *v, vinfo_t **pw)
             return 0;
         *pw = vinfo_new(CompileTime_New(value));
         return 1;
+    }
+    /* one digit, the common case, on a path of its own: two cost more to
+       read */
+    r = read_medium_value(po, v, pw);
+    if (r != 0) {
+        if (r == 1) {
+            vinfo_incref(*pw);
+            vinfo_setitem(po, v, iLONG_VALUE, *pw);
+        }
+        return r;
     }
     cc = PsycoLong_SizeWithin(po, v, 2);
     if (cc == CC_ERROR)
