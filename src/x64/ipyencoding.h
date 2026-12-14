@@ -381,6 +381,37 @@ typedef struct {
 EXTERNFN vinfo_t *
 psyco_inline_load(PsycoObject *po, inline_load_t *s);
 
+/* The inline append to a grown str (Objects/pstrbuild.c) of a constant
+   str of 1 to 8 ASCII characters ('text'), or of a run-time str 'src',
+   compact ASCII at run time, whole ('count' NULL) or 'count' characters
+   from 'start'. Where 'obj' is a buffer (its type 'buf_type') whose count
+   is 'len', with the room (a constant's text is stored as one word) and
+   1-byte characters, the characters are copied past the count, the count
+   moves on and the buffer gets a reference; anything else calls
+   miss_glue(obj, len, src or text, start or 0, count or miss_n), which
+   returns the new buffer, a new reference or NULL, in RAX and its length
+   in RDX. The str form bytes are as Objects/punicodeobject.c finds them.
+   psyco_inline_strbuf_begin emits it up to the miss path's 'test rax,
+   rax'; the caller then emits the error check (runtime_condition_f with
+   CC_E) and calls psyco_inline_strbuf_end, which points the fast path's
+   exit past that check and gives the result and its length as values. */
+typedef struct {
+    vinfo_t *obj, *len; /* run-time or compile-time */
+    PyObject *text;
+    vinfo_t *src, *start, *count;
+    void *buf_type;
+    unsigned char form_mask, form_ascii, form_kind1;
+    long data_ascii, data_compact;
+    long miss_n;
+    code_t *miss_glue;
+    code_t *done; /* for psyco_inline_strbuf_end to point */
+} inline_strbuf_t;
+EXTERNFN void
+psyco_inline_strbuf_begin(PsycoObject *po, inline_strbuf_t *s);
+EXTERNFN void
+psyco_inline_strbuf_end(PsycoObject *po, inline_strbuf_t *s, vinfo_t **obj,
+                        vinfo_t **len);
+
 /* a type guard: the condition code for "tp's tp_flags or tp_version_tag
    differs from *flags or *tag" */
 EXTERNFN condition_code_t

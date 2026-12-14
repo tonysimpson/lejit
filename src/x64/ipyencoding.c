@@ -1932,6 +1932,194 @@ psyco_inline_load(PsycoObject *po, inline_load_t *s)
     return v;
 }
 
+/* The append (inline_strbuf_t). The miss call's arguments are loaded
+   first where the part is a run-time str: OBJ in RDI, LEN in RSI, the str
+   in RDX, its start in RCX and its count (or miss_n) in R8; a constant's
+   only on the miss path.
+
+     cmp [rdi + ob_type], buf_type; jne MISS
+     cmp [rdi + hash], rsi; jne MISS                (the count)
+   a constant:
+     rdx = rsi + 8; cmp [rdi + length], rdx; jl MISS
+   a run-time str: it must be compact ASCII, its count in R11
+     the state byte of rdx & form_mask == form_ascii, else MISS
+     r11 = [rdx + length] (the whole str) or r8
+     r9 = rsi + r11; cmp [rdi + length], r9; jl MISS
+   then
+     the buffer's characters' address, as its state byte under form_mask
+     is form_ascii or form_kind1 (else MISS): in R10 (RCX for a constant)
+   a constant:
+     [rcx + rsi] = the text's 8 bytes; rdx = rsi + n
+   a run-time str:
+     rdi = r10 + rsi; rsi = rdx + data_ascii + rcx; rcx = r11; rep movsb;
+     rdx = r9
+   and, with the old buffer in RDI first,
+     [rdi + hash] = new count; incref rdi; rax = rdi; jmp DONE
+   MISS: (a constant's arguments) call miss_glue; test rax, rax
+   (the caller's error check)
+   DONE:
+
+   A constant's word lands in the room the length check left. All the
+   forward jumps are near: the code is emitted once. CMP_I_R may use R10,
+   so R10 is set after the last of them. */
+DEFINEFN
+void
+psyco_inline_strbuf_begin(PsycoObject *po, inline_strbuf_t *s)
+{
+    site_consts_t site, *consts = &site;
+    code_t *start, *jmiss[8], *jascii, *jstore;
+    unsigned long word = 0;
+    Py_ssize_t n = 0, i;
+    int nmiss = 0;
+    bool text = s->src == NULL;
+    reg_t data = text ? REG_X64_RCX : REG_X64_R10;
+    if (text) {
+        n = PyUnicode_GET_LENGTH(s->text);
+        extra_assert(n >= 1 && n <= 8 && PyUnicode_IS_ASCII(s->text));
+        for (i = 0; i < n; i++)
+            word |= (unsigned long)PyUnicode_1BYTE_DATA(s->text)[i] << (8 * i);
+    }
+    if (!is_respawning(po) && po->codelimit - po->code < 512)
+        PsycoObject_EmergencyCodeRoom(po);
+    BEGIN_CODE
+    NEED_CC();
+    NEED_REGISTER(REG_X64_RAX);
+    NEED_REGISTER(REG_X64_RCX);
+    NEED_REGISTER(REG_X64_RDX);
+    NEED_REGISTER(REG_X64_RSI);
+    NEED_REGISTER(REG_X64_RDI);
+    NEED_REGISTER(REG_X64_R8);
+    NEED_REGISTER(REG_X64_R9);
+    start = code;
+    site.n = 0;
+    site_consts_operand(consts, start, s->obj->source);
+    site_const(consts, start, (long)s->buf_type);
+    if (text)
+        site_const(consts, start, (long)s->text);
+    else
+        site_consts_operand(consts, start, s->src->source);
+#define JCC_MISS(cc)                \
+    do {                            \
+        jmiss[nmiss++] = code;      \
+        WRITE_2(0x0F, 0x80 | (cc)); \
+        code += 4;                  \
+    } while (0)
+    load_operand(po, &code, s->obj->source, REG_X64_RDI, start, consts);
+    load_operand(po, &code, s->len->source, REG_X64_RSI, start, consts);
+    if (!text) {
+        load_operand(po, &code, s->src->source, REG_X64_RDX, start, consts);
+        if (s->count == NULL) {
+            MOV_R_IABS(REG_X64_RCX, 0);
+            MOV_R_I(REG_X64_R8, s->miss_n);
+        }
+        else {
+            load_operand(po, &code, s->start->source, REG_X64_RCX, start,
+                         consts);
+            load_operand(po, &code, s->count->source, REG_X64_R8, start,
+                         consts);
+        }
+    }
+    LOAD_ADDRESS(REG_X64_RAX, s->buf_type);
+    CMP_R_O8(REG_X64_RAX, REG_X64_RDI, LE_OFS_PyObject__ob_type);
+    JCC_MISS(CC_NE);
+    CMP_R_O8(REG_X64_RSI, REG_X64_RDI, LE_OFS_PyASCIIObject__hash);
+    JCC_MISS(CC_NE);
+    if (text) {
+        LEA_R_O(REG_X64_RDX, REG_X64_RSI, 8);
+        CMP_R_O8(REG_X64_RDX, REG_X64_RDI, offsetof(PyASCIIObject, length));
+        JCC_MISS(CC_L);
+    }
+    else {
+        MOVZX_DR_BO(REG_X64_RAX, REG_X64_RDX, offsetof(PyASCIIObject, state));
+        AND_R_I8(REG_X64_RAX, (signed char)s->form_mask);
+        CMP_I_R(s->form_ascii, REG_X64_RAX);
+        JCC_MISS(CC_NE);
+        if (s->count == NULL)
+            MOV_R_O8(REG_X64_R11, REG_X64_RDX,
+                     offsetof(PyASCIIObject, length));
+        else
+            MOV_R_R(REG_X64_R11, REG_X64_R8);
+        LEA_R_X8(REG_X64_R9, REG_X64_RSI, 0, REG_X64_R11, 1);
+        CMP_R_O8(REG_X64_R9, REG_X64_RDI, offsetof(PyASCIIObject, length));
+        JCC_MISS(CC_L);
+    }
+    MOVZX_DR_BO(REG_X64_RAX, REG_X64_RDI, offsetof(PyASCIIObject, state));
+    AND_R_I8(REG_X64_RAX, (signed char)s->form_mask);
+    CMP_I_R(s->form_ascii, REG_X64_RAX);
+    jascii = code;
+    WRITE_2(0x70 | CC_E, 0);
+    CMP_I_R(s->form_kind1, REG_X64_RAX);
+    JCC_MISS(CC_NE);
+    LEA_R_O(data, REG_X64_RDI, s->data_compact);
+    jstore = code;
+    WRITE_2(0xEB, 0);
+    jascii[1] = (code_t)(code - (jascii + 2));
+    le_trace_jump_cond(jascii, jascii + 2, code);
+    LEA_R_O(data, REG_X64_RDI, s->data_ascii);
+    jstore[1] = (code_t)(code - (jstore + 2));
+    le_trace_jump(jstore, code);
+    if (text) {
+        MOV_R_UI(REG_X64_RAX, word);
+        MOV_X8_R(REG_X64_RCX, 0, REG_X64_RSI, 1, REG_X64_RAX);
+        LEA_R_O(REG_X64_RDX, REG_X64_RSI, n);
+        MOV_O_R(REG_X64_RDI, LE_OFS_PyASCIIObject__hash, REG_X64_RDX);
+    }
+    else {
+        MOV_O_R(REG_X64_RDI, LE_OFS_PyASCIIObject__hash, REG_X64_R9);
+    }
+    INC_OB_REFCNT_internal(REG_X64_RDI);
+    MOV_R_R(REG_X64_RAX, REG_X64_RDI);
+    if (!text) {
+        LEA_R_X8(REG_X64_RDI, REG_X64_R10, 0, REG_X64_RSI, 1);
+        LEA_R_X8(REG_X64_RSI, REG_X64_RDX, s->data_ascii, REG_X64_RCX, 1);
+        MOV_R_R(REG_X64_RCX, REG_X64_R11);
+        WRITE_2(0xF3, 0xA4); /* rep movsb */
+        MOV_R_R(REG_X64_RDX, REG_X64_R9);
+    }
+    s->done = code;
+    WRITE_1(0xE9);
+    code += 4;
+    for (i = 0; i < nmiss; i++) {
+        *(dword_t *)(jmiss[i] + 2) = REL32(jmiss[i] + 6, code);
+        le_trace_jump_cond(jmiss[i], jmiss[i] + 6, code);
+    }
+    if (text) {
+        LOAD_ADDRESS(REG_X64_RDX, s->text);
+        MOV_R_IABS(REG_X64_RCX, 0);
+        MOV_R_I(REG_X64_R8, s->miss_n);
+    }
+    CALL_GLUE(s->miss_glue, start);
+    TEST_R_R(REG_X64_RAX, REG_X64_RAX);
+#undef JCC_MISS
+    END_CODE
+}
+
+DEFINEFN
+void
+psyco_inline_strbuf_end(PsycoObject *po, inline_strbuf_t *s, vinfo_t **obj,
+                        vinfo_t **len)
+{
+    code_t *at = s->done;
+    reg_t rg;
+    /* while respawning, the error check moved po->code back to the start
+       of the trash buffer: nothing to point */
+    if (!is_respawning(po)) {
+        *(dword_t *)(at + 1) = REL32(at + 5, po->code);
+        le_trace_jump(at, po->code);
+    }
+    /* values live in the registers calls keep */
+    BEGIN_CODE
+    NEED_FREE_REG(rg);
+    MOV_R_R(rg, REG_X64_RAX);
+    *obj = vinfo_new(RunTime_New(rg, true, true));
+    REG_NUMBER(po, rg) = *obj;
+    NEED_FREE_REG(rg);
+    MOV_R_R(rg, REG_X64_RDX);
+    *len = vinfo_new(RunTime_New(rg, false, true));
+    REG_NUMBER(po, rg) = *len;
+    END_CODE
+}
+
 /* A type guard (pobject.c:type_changed): tp's tp_flags and tp_version_tag
    compared with a guard's two words, which are read at run time. The
    expected words are reached RIP-relative when in reach; otherwise

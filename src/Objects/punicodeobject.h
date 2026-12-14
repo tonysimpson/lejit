@@ -89,6 +89,12 @@ PsycoUnicode_Char(PsycoObject *po, vinfo_t *code);
    NULL */
 EXTERNFN vinfo_t *
 PsycoUnicode_SmallCharCode(vinfo_t *v);
+/* the state byte's bits that say where a compact str's characters are
+   (under 'mask': an ASCII str's, a 1-byte str's) and the offsets of
+   those characters, as found at start-up */
+EXTERNFN void
+PsycoUnicode_Forms(unsigned char *mask, unsigned char *ascii,
+                   unsigned char *kind1, long *data_ascii, long *data_compact);
 /* ord() of a character or a one-character exact str: a new reference to
    the code point; (vinfo_t *)1 where it isn't read here */
 EXTERNFN vinfo_t *
