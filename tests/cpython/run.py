@@ -333,6 +333,13 @@ SKIPPED = {
     'expect unassigned; clearing it stops the counts compiled code reads':
         'test.test_capi.test_watchers.TestDictWatchers.'
         'test_*_unassigned_watcher_id',
+    "LeJIT's own type watcher takes the first free id, 1 where CPython "
+    'keeps 0, which these expect unassigned or the test\'s own; clearing '
+    'it stops the hand-offs compiled code relies on, and a watcher added '
+    'after takes its classes':
+        'test.test_capi.test_watchers.TestTypeWatchers.'
+        'test_*_unassigned_watcher_id '
+        'test.test_capi.test_watchers.TestTypeWatchers.test_error',
     "LeJIT's eval-frame hook needs every frame, so it doesn't let CPython "
     'specialise instructions that would push frames without it':
         'test.test_capi.test_misc.Test_Pep523AllowSpecialization.'

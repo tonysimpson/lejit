@@ -8725,10 +8725,54 @@ class_set(PyObject *self, PyObject *value, void *closure)
     return r;
 }
 
+/* A class compiled code checked changed. A path checks a class's state
+   once and relies on it until the path ends, across calls and frees
+   (pobject.c:type_changed). Where CPython has type watchers, a change to a
+   class it watches while the class has a valid version tag, from Python or
+   from C (PyType_Modified, a base's change reaching it), tells LeJIT, which
+   hands every compiled frame and paused body to ceval as a __class__
+   assignment does. A class with no valid tag tells no one, but then no
+   path relies on it: its first check fails. Code entered later checks the
+   state again at each path's first check. */
+#if LE_HAS_TYPE_WATCHERS
+DEFINEVAR int le_class_watcher = -1;
+
+static int
+class_changed(PyTypeObject *tp)
+{
+    /* CPython tells of a change only while the tag is valid, but of a
+       class being freed whatever its tag */
+    if (tp->tp_version_tag == 0)
+        return 0;
+    if (hand_off_everything() < 0)
+        OUT_OF_MEMORY();
+    return 0;
+}
+
+DEFINEFN void
+le_class_watch(PyTypeObject *tp)
+{
+    if (le_class_watcher >= 0 &&
+        PyType_Watch(le_class_watcher, (PyObject *)tp) < 0)
+        OUT_OF_MEMORY(); /* only for a bad id or a non-type */
+}
+#else
+DEFINEFN void
+le_class_watch(PyTypeObject *tp)
+{
+    (void)tp;
+}
+#endif
+
 static void
 class_setter_init(void)
 {
     PyGetSetDef *cpython;
+#if LE_HAS_TYPE_WATCHERS
+    le_class_watcher = PyType_AddWatcher(class_changed);
+    if (le_class_watcher < 0)
+        PyErr_Clear(); /* all taken: paths forget classes after calls */
+#endif
     class_getset.set = class_set;
     cpython = getset_replace(&PyBaseObject_Type, "__class__", &class_getset);
     if (cpython == NULL || cpython->set == NULL)

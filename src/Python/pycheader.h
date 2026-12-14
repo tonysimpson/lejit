@@ -338,8 +338,22 @@ typedef struct {
 } pyc_data_t;
 
 /* what may change a class's state (Python code, a finaliser, a C call
-   that may collect) has been emitted */
+   that may collect) has been emitted. Where LeJIT's type watcher is told
+   of each change to a class a path checked (frames.c:le_class_watch), the
+   change hands off the compiled frames running then, and the path keeps
+   its checked classes. */
+#if LE_HAS_TYPE_WATCHERS
+EXTERNVAR int le_class_watcher; /* the watcher's id, or -1 for none */
+#define LE_TYPES_MAY_CHANGE(po) \
+    ((void)(le_class_watcher < 0 && ((po)->pr.types_checked = 0)))
+#else
 #define LE_TYPES_MAY_CHANGE(po) ((po)->pr.types_checked = 0)
+#endif
+
+/* that compiled code relies on class tp's state from its first check on
+   a path until the path ends (pobject.c:type_changed) */
+EXTERNFN void
+le_class_watch(PyTypeObject *tp);
 
 #define AUTO_RECURSION_MAX 200
 #define AUTO_RECURSION(r) ((r) > AUTO_RECURSION_MAX ? AUTO_RECURSION_MAX : (r))

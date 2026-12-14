@@ -82,7 +82,9 @@ Psyco_ClassMutable(PyTypeObject *tp)
 /* Whether what was read of a or b when compiling, earlier in this
    instruction, may have changed since: a class's slots, after a call that
    may have run Python code (po->pr.python_call), as assigning a class's
-   attributes hands no frame to ceval; or a mutable one's class, in a
+   attributes hands no frame to ceval where the class has no valid version
+   tag, which a slot read doesn't check (frames.c:le_class_watch); or a
+   mutable one's class, in a
    hand-off's replay (po->pr.class_unchecked). What is left of the
    instruction is then CPython's function, which reads them again. */
 PSY_INLINE bool

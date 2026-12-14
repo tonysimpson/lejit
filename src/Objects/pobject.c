@@ -847,7 +847,9 @@ guard_holds_now(attr_guard_t *guard, PyTypeObject *tp)
 
 /* The type differs from the guard's: a condition code. A path checks a
    class's state once until something that can change a class is emitted
-   (LE_TYPES_MAY_CHANGE): the first guard of the class compares it with a
+   (LE_TYPES_MAY_CHANGE), or, where a type watcher hands off the frames
+   running when a class it watches changes, until the path ends
+   (frames.c:le_class_watch): the first guard of the class compares it with a
    state of its own, set to the class's state now and never changed, which
    stands for every guard of the class after it on the path whose record
    holds that same state when compiled, as each fact a record stands for
@@ -885,6 +887,7 @@ type_changed(PsycoObject *po, PyTypeObject *tp, attr_guard_t *guard)
         *state = *guard;
     }
     LE_LOG_READ(po, state, 0);
+    le_class_watch(tp);
     po->pr.type_checked[n].tp = tp;
     po->pr.types_checked = n + 1;
     if (runtime_condition_f(
