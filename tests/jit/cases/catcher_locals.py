@@ -140,6 +140,21 @@ def callee_getframe(n):
     return getframe(n), getframe(n)
 
 
+def getframe_inner_raise(n):          # sys._getframe(0) under a second raise
+    x = 'before'
+    try:
+        raise ValueError(n)
+    except ValueError:
+        try:
+            {}[n]
+        except KeyError:
+            f = sys._getframe()
+            x = 'during'
+            tb = sys.exc_info()[2]
+    x = 'after'
+    return f.f_locals['x'], tb.tb_frame is f
+
+
 @not_inlined
 def caller_of(depth):
     return sys._getframe(depth).f_locals.get('x')
@@ -501,6 +516,7 @@ CASES = [
     ('callee_inspect', [(2,)], {}),
     ('getframe', [(2,)], {}),
     ('callee_getframe', [(2,)], {}),
+    ('getframe_inner_raise', [(2,)], {}),
     ('getframe_caller', [(2,)], {}),
     ('callee_getframe_caller', [(2,)], {}),
     ('by_other_name', [(2,)], {}),
