@@ -27,6 +27,7 @@
 #include "ptypeobject.h"
 #include "../pycodegen.h"
 #include "../psyfunc.h"
+#include "../codemanager.h"
 #include "../Python/pycheader.h"
 #include "../initialize.h"
 
@@ -53,10 +54,9 @@ le_unicode_copy_characters(PyObject *to, Py_ssize_t to_start, PyObject *from,
    start-up */
 static unsigned char ascii_whitespace[128];
 
-/* 'state' is read as its low byte, which holds the bit-fields ready, ascii,
-   compact, kind and interned (their masks are LE_BIT_, psyco.h's, from
-   the bit order its layouts check, which puts ready, ascii and
-   compact at the top, as state_at_least's unsigned >= needs). Only
+/* 'state' is read as its low byte, which holds the bit-fields interned,
+   kind, compact, ascii and the top one, ready before 3.12 and
+   statically_allocated from then (masks LE_BIT_, psyco.h's). Only
    'interned' changes once a string is ready; the rest of the word is
    padding that CPython never initialises. */
 #define UNICODE_length NONNEG_FIELD(PyASCIIObject, length, OB_type)
@@ -64,10 +64,26 @@ static unsigned char ascii_whitespace[128];
 /* the low byte alone: the rest of the word may be uninitialised */
 #define UNICODE_state \
     FREAD_AS(uint8_t, DEF_FIELD(PyASCIIObject, state, UNICODE_hash))
-#define STATE_COMPACT_ASCII               \
-    (LE_BIT_PyASCIIObject__state__ready | \
-     LE_BIT_PyASCIIObject__state__ascii | \
+
+/* What says where a str's characters are and how wide they are: the
+   state byte under form_mask (kind, compact, ascii, and ready where a str
+   can be not ready). Found at start-up from strings CPython makes
+   (form_find), so the top bit is read only where it means ready. A
+   compact str's form is form_ascii or form_kind[its kind]; any other
+   (not ready, not compact: a subclass, a legacy string) is read by a C
+   call. */
+static unsigned char str_ready_bit; /* 0 where every str is ready */
+static unsigned char form_mask, form_ascii, form_kind[5];
+/* where a compact str's characters start: ASCII, and any other */
+static long data_ascii, data_compact;
+/* ready, compact and ASCII */
+#define STATE_COMPACT_ASCII                               \
+    (str_ready_bit | LE_BIT_PyASCIIObject__state__ascii | \
      LE_BIT_PyASCIIObject__state__compact)
+
+/* a run-time str's form, promoted, kept past its fields (a view, case map
+   or character, which are virtual, has its own items there) */
+#define iSTR_FORM FIELDS_TOTAL(UNICODE_state)
 
 static PyObject *latin1[256];
 static PyObject *unicode_empty; /* CPython's shared '' */
@@ -107,18 +123,14 @@ PsycoUnicode_Contains(PsycoObject *po, vinfo_t *str, vinfo_t *substr)
                               "vv", str, substr);
 }
 
+static condition_code_t
+state_has(PsycoObject *po, vinfo_t *v, int bits);
+
 static vinfo_t *
 unicode_length(PsycoObject *po, vinfo_t *self)
 {
-    condition_code_t cc;
-    vinfo_t *state = psyco_get_field(po, self, UNICODE_state);
-    if (state == NULL) {
-        return NULL;
-    }
     /* PyUnicode_READY: CPython measures a string not ready yet */
-    cc = integer_cmp_i(po, state, LE_BIT_PyASCIIObject__state__ready,
-                       Py_GE | COMPARE_UNSIGNED);
-    vinfo_decref(state, po);
+    condition_code_t cc = state_has(po, self, str_ready_bit);
     if (cc == CC_ERROR) {
         return NULL;
     }
@@ -154,9 +166,6 @@ unicode_length(PsycoObject *po, vinfo_t *self)
      - otherwise the parent is forced first.
    Every other read of a field (state, hash, the characters through any
    other meta) forces the view. */
-static condition_code_t
-state_at_least(PsycoObject *po, vinfo_t *v, int bits);
-
 #define iUNICODE_LENGTH FIELD_INDEX(UNICODE_length)
 #define iVIEW_ROOT FIELDS_TOTAL(UNICODE_state)
 #define iVIEW_START (iVIEW_ROOT + 1)
@@ -333,8 +342,7 @@ view_parts(PsycoObject *po, vinfo_t *v, vinfo_t **root, vinfo_t **start,
             return 0;
     }
     else {
-        condition_code_t cc =
-            state_at_least(po, v, LE_BIT_PyASCIIObject__state__ready);
+        condition_code_t cc = state_has(po, v, str_ready_bit);
         if (cc == CC_ERROR)
             return -1;
         if (!runtime_condition_t(po, cc))
@@ -610,6 +618,38 @@ cimpl_unicode_eq(PyObject *a, PyObject *b)
                       le_unicode_eq(a, b));
 }
 
+/* the same for two ready strings of one length that are not the same
+   object: two cached hashes that differ say unequal */
+static int
+cimpl_unicode_eq_rest(PyObject *a, PyObject *b)
+{
+    Py_hash_t ha = ((PyASCIIObject *)a)->hash;
+    Py_hash_t hb = ((PyASCIIObject *)b)->hash;
+    if (ha != -1 && hb != -1 && ha != hb)
+        return 0;
+    return le_unicode_eq(a, b);
+}
+
+/* unicode_richcompare's ordering of two str: 1 or 0, -1 with an error set
+   (PyUnicode_Compare readies them) */
+static int
+cimpl_unicode_order(PyObject *a, PyObject *b, long op)
+{
+    int c = a == b ? 0 : PyUnicode_Compare(a, b);
+    if (c == -1 && PyErr_Occurred())
+        return -1;
+    switch (op) {
+        case Py_LT:
+            return c < 0;
+        case Py_LE:
+            return c <= 0;
+        case Py_GT:
+            return c > 0;
+        default:
+            return c >= 0;
+    }
+}
+
 /* == of two str, one a view at least: a known int, 1 if equal */
 static vinfo_t *
 views_eq(PsycoObject *po, vinfo_t *v, vinfo_t *w)
@@ -636,9 +676,543 @@ static int
 cimpl_casemap_eq(PyObject *root, Py_ssize_t start, Py_ssize_t n, long upper,
                  PyObject *t);
 
+/* the state byte has all of 'bits' at run time: a condition code */
+static condition_code_t
+state_has(PsycoObject *po, vinfo_t *v, int bits)
+{
+    vinfo_t *st, *vbits, *m;
+    condition_code_t cc;
+    if (bits == 0)
+        return CC_ALWAYS_TRUE;
+    st = psyco_get_const(po, v, UNICODE_state);
+    if (st == NULL)
+        return CC_ERROR;
+    vbits = vinfo_new(CompileTime_New(bits));
+    m = integer_and(po, st, vbits);
+    vinfo_decref(vbits, po);
+    if (m == NULL)
+        return CC_ERROR;
+    cc = integer_cmp_i(po, m, bits, Py_EQ);
+    vinfo_decref(m, po);
+    return cc;
+}
+
+/* a constant exact str that is ready, or NULL */
+static PyObject *
+const_str(vinfo_t *v)
+{
+    PyObject *o;
+    if (!is_compiletime(v->source))
+        return NULL;
+    o = (PyObject *)CompileTime_Get(v->source)->value;
+    return o != NULL && PyUnicode_CheckExact(o) && PyUnicode_IS_READY(o)
+               ? o
+               : NULL;
+}
+
+/* ---- forms: where compiled code finds a str's characters ---- */
+
+/* the kind and data offset of a compact str of form 'form': 1, else 0 */
+static int
+form_decode(long form, int *kind, long *data)
+{
+    int k;
+    if (form == form_ascii) {
+        *kind = PyUnicode_1BYTE_KIND;
+        *data = data_ascii;
+        return 1;
+    }
+    for (k = 1; k <= 4; k *= 2)
+        if (form == form_kind[k]) {
+            *kind = k;
+            *data = data_compact;
+            return 1;
+        }
+    return 0;
+}
+
+/* the kind of an exact str's characters (1, 2 or 4) and where they start
+   in it, read once: a constant's now, a run-time one's form promoted and
+   kept (iSTR_FORM), so each form seen gets code of its own and the code
+   after it reads the characters with no test. 1; 0 where compiled code
+   doesn't read its characters (not exact, virtual, not compact or not
+   ready); -1 on an error or promotion. The ASCII form is the one whose
+   data starts at data_ascii. */
+static int
+str_form(PsycoObject *po, vinfo_t *v, int *kind, long *data)
+{
+    vinfo_t *vf;
+    long form;
+    if (is_compiletime(v->source)) {
+        PyObject *s = const_str(v);
+        if (s == NULL || !PyUnicode_IS_COMPACT(s))
+            return 0;
+        *kind = PyUnicode_KIND(s);
+        *data = (char *)PyUnicode_DATA(s) - (char *)s;
+        return 1;
+    }
+    if (is_virtualtime(v->source) || Psyco_KnownType(v) != &PyUnicode_Type)
+        return 0;
+    vf = vinfo_getitem(v, iSTR_FORM);
+    if (vf == NULL) {
+        vinfo_t *st = psyco_get_const(po, v, UNICODE_state), *mask;
+        if (st == NULL)
+            return -1;
+        mask = vinfo_new(CompileTime_New(form_mask));
+        vf = integer_and(po, st, mask);
+        vinfo_decref(mask, po);
+        if (vf == NULL)
+            return -1;
+        vinfo_setitem(po, v, iSTR_FORM, vf);
+    }
+    form = psyco_atcompiletime(po, vf);
+    if (form == -1 && PycException_Occurred(po))
+        return -1;
+    return form_decode(form, kind, data);
+}
+
+/* the code point at index i (in bounds) of a str of that kind and data */
+static vinfo_t *
+read_char(PsycoObject *po, vinfo_t *s, int kind, long data, vinfo_t *i)
+{
+    defield_t df = kind == PyUnicode_1BYTE_KIND   ? DEF_ARRAY(Py_UCS1, data)
+                   : kind == PyUnicode_2BYTE_KIND ? DEF_ARRAY(Py_UCS2, data)
+                                                  : DEF_ARRAY(Py_UCS4, data);
+    vinfo_t *ch = psyco_get_field_array(po, s, df, i);
+    if (ch != NULL && is_runtime(ch->source))
+        assert_nonneg(ch);
+    return ch;
+}
+
+/* ---- characters ---- */
+
+/* A one-character str not made yet (s[i], an item of a for loop over a
+   str, chr(n)), as Psyco's virtual characters were for Python 2's str: its
+   code point, a raw int, past the fields, and its length, the real string's 1.
+   'narrow' (a constant 1, or absent) says the code point came from a 1-byte
+   string, so is below 256. ord() is the code point; ==, != and the orderings
+   against another character or a constant compare ints; 'in' a constant str or
+   frozenset is a range or table test. Anything else makes it real: below 256
+   CPython's cached string (latin1[]), as unicode_char gives, from 256 up
+   PyUnicode_FromOrdinal, a new object, made once per character: weight
+   F at calls, so one that isn't inlined, which would make an object of
+   its own from the same character, gets it made; an inlined body shares
+   it (psyfunc.c:instance_spared). */
+#define iCHAR_CODE FIELDS_TOTAL(UNICODE_state)
+#define iCHAR_NARROW (iCHAR_CODE + 1)
+#define CHAR_TOTAL (iCHAR_CODE + 2)
+
+static source_virtual_t psyco_computed_char;
+
+DEFINEFN bool
+PsycoUnicode_IsChar(vinfo_t *v)
+{
+    return v->source == VirtualTime_New(&psyco_computed_char);
+}
+
+/* consumes 'code' */
+static vinfo_t *
+new_char(vinfo_t *code, bool narrow)
+{
+    vinfo_t *v = vinfo_new(VirtualTime_New(&psyco_computed_char));
+    vinfo_t **items;
+    v->array = array_new(CHAR_TOTAL);
+    items = v->array->items;
+    items[iOB_TYPE] = vinfo_new(CompileTime_New((long)&PyUnicode_Type));
+    items[iUNICODE_LENGTH] = vinfo_new(CompileTime_New(1));
+    if (is_runtime(code->source))
+        assert_nonneg(code);
+    items[iCHAR_CODE] = code;
+    if (narrow)
+        items[iCHAR_NARROW] = vinfo_new(CompileTime_New(1));
+    return v;
+}
+
+DEFINEFN vinfo_t *
+PsycoUnicode_Char(PsycoObject *po, vinfo_t *code)
+{
+    vinfo_incref(code);
+    return new_char(code, false);
+}
+
+static vinfo_t *
+char_code(vinfo_t *v)
+{
+    return v->array->items[iCHAR_CODE];
+}
+
+/* latin1[code], a code below 256 */
+static vinfo_t *
+latin1_load(PsycoObject *po, vinfo_t *code)
+{
+    vinfo_t *table = vinfo_new(CompileTime_New((long)latin1));
+    vinfo_t *r = psyco_get_field_array(po, table,
+                                       FPYREF(DEF_ARRAY(PyObject *, 0)), code);
+    vinfo_decref(table, po);
+    return r;
+}
+
+static bool
+compute_char(PsycoObject *po, vinfo_t *v)
+{
+    vinfo_t *code = char_code(v), *r;
+    if (is_compiletime(code->source) &&
+        CompileTime_Get(code->source)->value < 256) {
+        PyObject *o = latin1[CompileTime_Get(code->source)->value];
+        Py_INCREF(o);
+        r = vinfo_new(CompileTime_NewSk(sk_new((long)o, SkFlagPyObj)));
+    }
+    else {
+        condition_code_t cc =
+            vinfo_getitem(v, iCHAR_NARROW) != NULL
+                ? CC_ALWAYS_TRUE
+                : integer_cmp_i(po, code, 256, Py_LT | COMPARE_UNSIGNED);
+        if (cc == CC_ERROR)
+            return false;
+        if (runtime_condition_t(po, cc))
+            r = latin1_load(po, code);
+        else
+            r = psyco_generic_call(po, PyUnicode_FromOrdinal,
+                                   CfCommonNewRefPyObject | CfNoPython, "v",
+                                   code);
+    }
+    if (r == NULL)
+        return false;
+    /* the length stays: it is the real string's */
+    vinfo_array_shrink(po, v, iCHAR_CODE);
+    vinfo_move(po, v, r);
+    return true;
+}
+
+static PyObject *
+direct_compute_char(vinfo_t *v, char *data)
+{
+    long c = direct_read_vinfo(vinfo_getitem(v, iCHAR_CODE), data);
+    if (c == -1 && PyErr_Occurred())
+        return NULL;
+    return PyUnicode_FromOrdinal((int)c);
+}
+
+#define CHAR_NOT_ONE ((vinfo_t *)1)
+
+/* the operation of 'b op a' for 'a op b' */
+static const int swapped_op[] = {Py_GT, Py_GE, Py_EQ, Py_NE, Py_LT, Py_LE};
+
+/* x | (a ^ b), consuming x */
+static vinfo_t *
+or_diff(PsycoObject *po, vinfo_t *x, vinfo_t *a, vinfo_t *b)
+{
+    vinfo_t *d, *r;
+    if (x == NULL)
+        return NULL;
+    d = integer_xor(po, a, b);
+    r = d == NULL ? NULL : integer_or(po, x, d);
+    vinfo_xdecref(d, po);
+    vinfo_decref(x, po);
+    return r;
+}
+
+/* a == w for the code point a of a character and w a run-time exact str:
+   w is one character, a. CC_ALWAYS_FALSE with *done false where w's
+   characters aren't read here. */
+static condition_code_t
+char_eq_str(PsycoObject *po, vinfo_t *a, vinfo_t *w, bool *done)
+{
+    int kind;
+    long data;
+    vinfo_t *len, *zero, *ch, *one, *x;
+    condition_code_t cc;
+    *done = false;
+    switch (str_form(po, w, &kind, &data)) {
+        case -1:
+            return CC_ERROR;
+        case 0:
+            return CC_ALWAYS_FALSE;
+    }
+    *done = true;
+    len = psyco_get_const(po, w, UNICODE_length);
+    if (len == NULL)
+        return CC_ERROR;
+    /* the first character, or the terminating 0 of '' */
+    zero = psyco_vi_Zero();
+    ch = read_char(po, w, kind, data, zero);
+    vinfo_decref(zero, po);
+    if (ch == NULL)
+        return CC_ERROR;
+    one = vinfo_new(CompileTime_New(1));
+    x = integer_xor(po, len, one);
+    vinfo_decref(one, po);
+    x = or_diff(po, x, ch, a);
+    vinfo_decref(ch, po);
+    if (x == NULL)
+        return CC_ERROR;
+    cc = integer_cmp_i(po, x, 0, Py_EQ);
+    vinfo_decref(x, po);
+    return cc;
+}
+
+/* v op w where one is a character and the other a character, a constant
+   str or (for == and !=) a run-time exact str: a known bool, made from
+   int compares; CHAR_NOT_ONE otherwise */
+static vinfo_t *
+char_compare(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op)
+{
+    PyObject *k;
+    vinfo_t *a;
+    condition_code_t cc;
+    if (!PsycoUnicode_IsChar(v)) {
+        vinfo_t *t = v;
+        if (!PsycoUnicode_IsChar(w))
+            return CHAR_NOT_ONE;
+        v = w;
+        w = t;
+        op = swapped_op[op];
+    }
+    a = char_code(v);
+    if (PsycoUnicode_IsChar(w))
+        cc = integer_cmp(po, a, char_code(w), op);
+    else if ((k = const_str(w)) != NULL) {
+        Py_ssize_t n = PyUnicode_GET_LENGTH(k);
+        long k0 = n > 0 ? (long)PyUnicode_READ_CHAR(k, 0) : 0;
+        if (n == 0)
+            cc = op == Py_NE || op == Py_GT || op == Py_GE ? CC_ALWAYS_TRUE
+                                                           : CC_ALWAYS_FALSE;
+        else if (n == 1)
+            cc = integer_cmp_i(po, a, k0, op);
+        else
+            /* a shorter string with an equal first character is less */
+            switch (op) {
+                case Py_EQ:
+                    cc = CC_ALWAYS_FALSE;
+                    break;
+                case Py_NE:
+                    cc = CC_ALWAYS_TRUE;
+                    break;
+                case Py_LT:
+                case Py_LE:
+                    cc = integer_cmp_i(po, a, k0, Py_LE);
+                    break;
+                default:
+                    cc = integer_cmp_i(po, a, k0, Py_GT);
+                    break;
+            }
+    }
+    else if ((op == Py_EQ || op == Py_NE) && is_runtime(w->source)) {
+        bool done;
+        cc = char_eq_str(po, a, w, &done);
+        if (cc != CC_ERROR && !done)
+            return CHAR_NOT_ONE;
+        if (cc != CC_ERROR && op == Py_NE)
+            cc = INVERT_CC(cc);
+    }
+    else
+        return CHAR_NOT_ONE;
+    if (cc == CC_ERROR)
+        return NULL;
+    return PsycoBool_FromCondition(po, cc);
+}
+
+/* ---- == and != of strings ---- */
+
+/* the C call */
+static condition_code_t
+eq_call(PsycoObject *po, vinfo_t *v, vinfo_t *w)
+{
+    condition_code_t cc;
+    vinfo_t *x = psyco_generic_call(po, cimpl_unicode_eq,
+                                    CfPure | CfReturnTypeInt, "vv", v, w);
+    if (x == NULL)
+        return CC_ERROR;
+    cc = integer_non_null(po, x);
+    vinfo_decref(x, po);
+    return cc;
+}
+
+static condition_code_t
+eq_const(PsycoObject *po, vinfo_t *v, vinfo_t *w, PyObject *k);
+
+/* x | ((word i of the characters of v, which start at 'data') ^ k) & mask),
+   consuming x */
+static vinfo_t *
+or_word_diff(PsycoObject *po, vinfo_t *x, vinfo_t *v, long data, vinfo_t *i,
+             uint64_t k, uint64_t mask)
+{
+    vinfo_t *word, *vk, *d, *t;
+    if (x == NULL)
+        return NULL;
+    word = psyco_get_field_array(po, v, DEF_ARRAY(long, data), i);
+    if (word == NULL) {
+        vinfo_decref(x, po);
+        return NULL;
+    }
+    vk = vinfo_new(CompileTime_New((long)k));
+    d = integer_xor(po, word, vk);
+    vinfo_decref(vk, po);
+    vinfo_decref(word, po);
+    if (d != NULL && mask != ~(uint64_t)0) {
+        vk = vinfo_new(CompileTime_New((long)mask));
+        t = integer_and(po, d, vk);
+        vinfo_decref(vk, po);
+        vinfo_decref(d, po);
+        d = t;
+    }
+    t = d == NULL ? NULL : integer_or(po, x, d);
+    vinfo_xdecref(d, po);
+    vinfo_decref(x, po);
+    return t;
+}
+
+/* v == k for v a run-time exact str and k a compact constant of at most
+   EQ_WORDS_MAX bytes. Kinds are canonical, so a compact v of another form
+   is unequal; one that isn't compact (or ready) goes to the C call. Then
+   PsycoWords_Eq on its characters, which are 8-aligned in every form. */
+static condition_code_t
+eq_const(PsycoObject *po, vinfo_t *v, vinfo_t *w, PyObject *k)
+{
+    Py_ssize_t n = PyUnicode_GET_LENGTH(k);
+    long bytes = n * PyUnicode_KIND(k);
+    long data = (char *)PyUnicode_DATA(k) - (char *)k;
+    long kform = *(unsigned char *)&((PyASCIIObject *)k)->state & form_mask;
+    vinfo_t *vf = vinfo_getitem(v, iSTR_FORM), *len;
+    condition_code_t cc;
+    if (vf != NULL && is_compiletime(vf->source)) {
+        int vkind;
+        long vdata, form = CompileTime_Get(vf->source)->value;
+        if (form != kform)
+            return form_decode(form, &vkind, &vdata) ? CC_ALWAYS_FALSE
+                                                     : eq_call(po, v, w);
+    }
+    else {
+        vinfo_t *st = psyco_get_const(po, v, UNICODE_state), *vm, *m;
+        if (st == NULL)
+            return CC_ERROR;
+        vm = vinfo_new(CompileTime_New(form_mask));
+        m = integer_and(po, st, vm);
+        vinfo_decref(vm, po);
+        if (m == NULL)
+            return CC_ERROR;
+        cc = integer_cmp_i(po, m, kform, Py_EQ);
+        vinfo_decref(m, po);
+        if (cc == CC_ERROR)
+            return CC_ERROR;
+        if (!runtime_condition_t(po, cc))
+            return eq_call(po, v, w);
+    }
+    len = psyco_get_const(po, v, UNICODE_length);
+    if (len == NULL)
+        return CC_ERROR;
+    return PsycoWords_Eq(po, v, len, data, PyUnicode_DATA(k), n, bytes);
+}
+
+DEFINEFN condition_code_t
+PsycoWords_Eq(PsycoObject *po, vinfo_t *v, vinfo_t *len, long data,
+              const void *k, Py_ssize_t n, long bytes)
+{
+    uint64_t words[2] = {0, 0};
+    vinfo_t *vn, *x, *i;
+    condition_code_t cc;
+    memcpy(words, k, bytes);
+    vn = vinfo_new(CompileTime_New(n));
+    x = integer_xor(po, len, vn);
+    vinfo_decref(vn, po);
+    if (bytes > 0) {
+        i = psyco_vi_Zero();
+        x = or_word_diff(
+            po, x, v, data, i, words[0],
+            bytes >= 8 ? ~(uint64_t)0 : ((uint64_t)1 << (8 * bytes)) - 1);
+        vinfo_decref(i, po);
+    }
+    if (bytes > 8 && x != NULL) {
+        cc = integer_cmp_i(po, len, n, Py_EQ);
+        if (cc == CC_ERROR) {
+            vinfo_decref(x, po);
+            return CC_ERROR;
+        }
+        i = psyco_vinfo_condition(po, cc);
+        x = i == NULL
+                ? (vinfo_decref(x, po), NULL)
+                : or_word_diff(po, x, v, data, i, words[1],
+                               bytes >= 16
+                                   ? ~(uint64_t)0
+                                   : ((uint64_t)1 << (8 * (bytes - 8))) - 1);
+        vinfo_xdecref(i, po);
+    }
+    if (x == NULL)
+        return CC_ERROR;
+    cc = integer_cmp_i(po, x, 0, Py_EQ);
+    vinfo_decref(x, po);
+    return cc;
+}
+
+/* v == w for two run-time exact str: the same object, then the lengths,
+   then a C call that compares cached hashes and the characters */
+static condition_code_t
+eq_runtime(PsycoObject *po, vinfo_t *v, vinfo_t *w)
+{
+    condition_code_t cc;
+    vinfo_t *lv, *lw, *x;
+    cc = state_has(po, v, str_ready_bit);
+    if (cc == CC_ERROR)
+        return CC_ERROR;
+    if (!runtime_condition_t(po, cc))
+        return eq_call(po, v, w);
+    cc = state_has(po, w, str_ready_bit);
+    if (cc == CC_ERROR)
+        return CC_ERROR;
+    if (!runtime_condition_t(po, cc))
+        return eq_call(po, v, w);
+    cc = integer_cmp(po, v, w, Py_EQ);
+    if (cc == CC_ERROR)
+        return CC_ERROR;
+    if (runtime_condition_f(po, cc))
+        return CC_ALWAYS_TRUE;
+    lv = psyco_get_const(po, v, UNICODE_length);
+    lw = lv == NULL ? NULL : psyco_get_const(po, w, UNICODE_length);
+    if (lw == NULL)
+        return CC_ERROR;
+    cc = integer_cmp(po, lv, lw, Py_NE);
+    if (cc == CC_ERROR)
+        return CC_ERROR;
+    if (runtime_condition_f(po, cc))
+        return CC_ALWAYS_FALSE;
+    x = psyco_generic_call(po, cimpl_unicode_eq_rest,
+                           CfPure | CfReturnTypeInt | CfNoPython | CfNoBlock,
+                           "vv", v, w);
+    if (x == NULL)
+        return CC_ERROR;
+    cc = integer_non_null(po, x);
+    vinfo_decref(x, po);
+    return cc;
+}
+
+/* v == w, neither a view, a case map nor a character */
+static condition_code_t
+str_eq(PsycoObject *po, vinfo_t *v, vinfo_t *w)
+{
+    PyObject *k;
+    if (const_str(v) != NULL) {
+        vinfo_t *t = v;
+        v = w;
+        w = t;
+    }
+    k = const_str(w);
+    if (is_runtime(v->source) && Psyco_KnownType(v) == &PyUnicode_Type) {
+        if (k != NULL) {
+            if (PyUnicode_IS_COMPACT(k) &&
+                PyUnicode_GET_LENGTH(k) * PyUnicode_KIND(k) <= EQ_WORDS_MAX)
+                return eq_const(po, v, w, k);
+        }
+        else if (is_runtime(w->source) &&
+                 Psyco_KnownType(w) == &PyUnicode_Type)
+            return eq_runtime(po, v, w);
+    }
+    return eq_call(po, v, w);
+}
+
 /* unicode_richcompare. Strings are immutable, so two constants compare at
-   compile time; == and != against a run-time string are a C call giving a
-   known bool, not a new object to test with PyObject_IsTrue. */
+   compile time; anything else gives a known bool, not a new object to test
+   with PyObject_IsTrue: == and != inline (str_eq) or by a C call, the
+   orderings by a C call returning an int. */
 static vinfo_t *
 punicode_richcompare(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op)
 {
@@ -661,6 +1235,9 @@ punicode_richcompare(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op)
         x = views_eq(po, v, w);
         goto eq;
     }
+    x = char_compare(po, v, w, op);
+    if (x != CHAR_NOT_ONE)
+        return x;
     if (is_compiletime(v->source) && is_compiletime(w->source)) {
         PyObject *r = PyUnicode_Type.tp_richcompare(
             (PyObject *)CompileTime_Get(v->source)->value,
@@ -673,32 +1250,31 @@ punicode_richcompare(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op)
         Py_DECREF(r);
         return PsycoBool_FromCondition(po, cc);
     }
-    if (op != Py_EQ && op != Py_NE)
-        return psyco_generic_call(po, PyUnicode_Type.tp_richcompare,
-                                  CfCommonNewRefPyObject, "vvl", v, w,
-                                  (long)op);
-    x = psyco_generic_call(po, cimpl_unicode_eq, CfPure | CfReturnTypeInt,
-                           "vv", v, w);
+    if (op != Py_EQ && op != Py_NE) {
+        x = psyco_generic_call(po, cimpl_unicode_order,
+                               CfCommonIntBoolOrError | CfNoPython | CfNoBlock,
+                               "vvl", v, w, (long)op);
+        if (x == NULL)
+            return NULL;
+        cc = integer_non_null(po, x);
+        vinfo_decref(x, po);
+        if (cc == CC_ERROR)
+            return NULL;
+        return PsycoBool_FromCondition(po, cc);
+    }
+    cc = str_eq(po, v, w);
+    goto known;
 eq:
     if (x == NULL)
         return NULL;
     cc = integer_non_null(po, x);
     vinfo_decref(x, po);
+known:
     if (cc == CC_ERROR)
         return NULL;
     if (op == Py_NE)
         cc = INVERT_CC(cc);
     return PsycoBool_FromCondition(po, cc);
-}
-
-/* the state byte is >= 'bits' at run time: a condition code */
-static condition_code_t
-state_at_least(PsycoObject *po, vinfo_t *v, int bits)
-{
-    vinfo_t *st = psyco_get_const(po, v, UNICODE_state);
-    if (st == NULL)
-        return CC_ERROR;
-    return integer_cmp_i(po, st, bits, Py_GE | COMPARE_UNSIGNED);
 }
 
 /* unicode_subscript's integer case, for any str */
@@ -729,33 +1305,23 @@ cimpl_view_item(PyObject *s, Py_ssize_t start, Py_ssize_t n, Py_ssize_t i)
     return PyUnicode_FromOrdinal(PyUnicode_READ_CHAR(s, start + i));
 }
 
-/* unicode_subscript's integer case then unicode_getitem, inline when the
-   characters' place and size are known: 'data' bytes in, 'kind' bytes
-   each. Every 1-byte character is below 256, so in latin1[]. A view reads
-   its root's character, the one its Substring would hold. */
+/* unicode_subscript's integer case then unicode_getitem, inline where the
+   string's form is known (str_form): a character, not made yet. A view
+   reads its root's character, the one its Substring would hold. */
 static vinfo_t *
 punicode_item(PsycoObject *po, vinfo_t *v, vinfo_t *i)
 {
-    int kind = PyUnicode_1BYTE_KIND;
-    long data = sizeof(PyASCIIObject);
-    vinfo_t *root = v, *vlen, *ch, *r, *release_me = NULL;
+    int kind;
+    long data;
+    vinfo_t *root = v, *vlen, *ch, *release_me = NULL;
     condition_code_t cc;
-    defield_t df;
 
     if (is_view(v))
         root = v->array->items[iVIEW_ROOT];
-    if (is_compiletime(root->source)) {
-        PyObject *s = (PyObject *)CompileTime_Get(root->source)->value;
-        if (!PyUnicode_IS_READY(s) || !PyUnicode_IS_COMPACT(s))
-            goto helper;
-        kind = PyUnicode_KIND(s);
-        data = (char *)PyUnicode_DATA(s) - (char *)s;
-    }
-    else {
-        cc = state_at_least(po, root, STATE_COMPACT_ASCII);
-        if (cc == CC_ERROR)
+    switch (str_form(po, root, &kind, &data)) {
+        case -1:
             return NULL;
-        if (!runtime_condition_t(po, cc))
+        case 0:
             goto helper;
     }
 
@@ -789,27 +1355,11 @@ punicode_item(PsycoObject *po, vinfo_t *v, vinfo_t *i)
         assert_nonneg(idx);
         release_me = i = idx;
     }
-
-    df = kind == PyUnicode_1BYTE_KIND   ? DEF_ARRAY(Py_UCS1, data)
-         : kind == PyUnicode_2BYTE_KIND ? DEF_ARRAY(Py_UCS2, data)
-                                        : DEF_ARRAY(Py_UCS4, data);
-    ch = psyco_get_field_array(po, root, df, i);
+    ch = read_char(po, root, kind, data, i);
     vinfo_xdecref(release_me, po);
     if (ch == NULL)
         return NULL;
-    if (kind == PyUnicode_1BYTE_KIND) {
-        vinfo_t *table = vinfo_new(CompileTime_New((long)latin1));
-        r = psyco_get_field_array(po, table, FPYREF(DEF_ARRAY(PyObject *, 0)),
-                                  ch);
-        vinfo_decref(table, po);
-    }
-    else
-        r = psyco_generic_call(po, PyUnicode_FromOrdinal,
-                               CfPure | CfCommonNewRefPyObject, "v", ch);
-    vinfo_decref(ch, po);
-    if (r != NULL && !is_compiletime(r->source))
-        Psyco_AssertType(po, r, &PyUnicode_Type);
-    return r;
+    return new_char(ch, kind == PyUnicode_1BYTE_KIND);
 
 helper:
     if (root != v) {
@@ -821,6 +1371,259 @@ helper:
     }
     return psyco_generic_call(po, cimpl_unicode_item, CfCommonNewRefPyObject,
                               "vv", v, i);
+}
+
+/* The next character of a str iterator at 'index' over 'seq': 1 with *r
+   the character; 0 at the end; 2 where its characters aren't read here;
+   -1 on an error or promotion */
+DEFINEFN int
+PsycoUnicode_IterChar(PsycoObject *po, vinfo_t *seq, vinfo_t *index,
+                      vinfo_t **r)
+{
+    int kind;
+    long data;
+    vinfo_t *len, *ch;
+    condition_code_t cc;
+    switch (str_form(po, seq, &kind, &data)) {
+        case -1:
+            return -1;
+        case 0:
+            return 2;
+    }
+    len = psyco_get_const(po, seq, UNICODE_length);
+    if (len == NULL)
+        return -1;
+    cc = integer_cmp(po, index, len, Py_GE | COMPARE_UNSIGNED);
+    if (cc == CC_ERROR)
+        return -1;
+    if (runtime_condition_f(po, cc))
+        return 0;
+    ch = read_char(po, seq, kind, data, index);
+    if (ch == NULL)
+        return -1;
+    *r = new_char(ch, kind == PyUnicode_1BYTE_KIND);
+    return 1;
+}
+
+/* unicode_iter: a virtual iterator over an exact str whose form is known,
+   of the type CPython's would have (an ASCII one where the build has
+   one) */
+static getiterfunc unicode_iter;
+
+static vinfo_t *
+punicode_iter(PsycoObject *po, vinfo_t *s)
+{
+    int kind;
+    long data;
+    if (Psyco_KnownType(s) == &PyUnicode_Type) {
+        if (is_virtualtime(s->source) && !compute_vinfo(s, po))
+            return NULL;
+        switch (str_form(po, s, &kind, &data)) {
+            case -1:
+                return NULL;
+            case 1:
+                return PsycoStrIter_New(po, s, data == data_ascii);
+        }
+    }
+    return psyco_generic_call(po, unicode_iter, CfCommonNewRefPyObject, "v",
+                              s);
+}
+
+/* ord() of a character or of an exact str whose form is known: a new
+   reference to the code point, a word; CHAR_NOT_ONE for anything else,
+   and on the path where the str isn't one character */
+DEFINEFN vinfo_t *
+PsycoUnicode_Ord(PsycoObject *po, vinfo_t *v)
+{
+    int kind;
+    long data;
+    vinfo_t *len, *zero, *r;
+    condition_code_t cc;
+    if (PsycoUnicode_IsChar(v)) {
+        vinfo_incref(char_code(v));
+        return char_code(v);
+    }
+    switch (str_form(po, v, &kind, &data)) {
+        case -1:
+            return NULL;
+        case 0:
+            return CHAR_NOT_ONE;
+    }
+    len = psyco_get_const(po, v, UNICODE_length);
+    if (len == NULL)
+        return NULL;
+    cc = integer_cmp_i(po, len, 1, Py_EQ);
+    if (cc == CC_ERROR)
+        return NULL;
+    if (!runtime_condition_t(po, cc))
+        return CHAR_NOT_ONE;
+    zero = psyco_vi_Zero();
+    r = read_char(po, v, kind, data, zero);
+    vinfo_decref(zero, po);
+    return r;
+}
+
+/* ---- 'in' a constant set of characters ---- */
+
+static int
+cmp_ucs4(const void *a, const void *b)
+{
+    Py_UCS4 x = *(const Py_UCS4 *)a, y = *(const Py_UCS4 *)b;
+    return x < y ? -1 : x > y;
+}
+
+/* the 1-character strings of a frozenset of exact str, or the characters
+   of a str, into 'out' (at most 'max'), sorted, with no repeats: their
+   count, or -1 where the set holds another value or more than 'max' */
+static Py_ssize_t
+const_chars(PyObject *k, Py_UCS4 *out, Py_ssize_t max)
+{
+    Py_ssize_t n = 0, i, j;
+    if (PyUnicode_Check(k)) {
+        if (PyUnicode_GET_LENGTH(k) > max)
+            return -1;
+        for (i = 0; i < PyUnicode_GET_LENGTH(k); i++)
+            out[n++] = PyUnicode_READ_CHAR(k, i);
+    }
+    else {
+        PyObject *it, *e;
+        if (PySet_GET_SIZE(k) > max || (it = PyObject_GetIter(k)) == NULL) {
+            PyErr_Clear();
+            return -1;
+        }
+        while ((e = PyIter_Next(it)) != NULL) {
+            if (!PyUnicode_CheckExact(e) || !PyUnicode_IS_READY(e))
+                n = -1;
+            else if (n >= 0 && PyUnicode_GET_LENGTH(e) == 1)
+                out[n++] = PyUnicode_READ_CHAR(e, 0);
+            Py_DECREF(e);
+        }
+        Py_DECREF(it);
+        if (PyErr_Occurred()) {
+            PyErr_Clear();
+            return -1;
+        }
+        if (n < 0)
+            return -1;
+    }
+    qsort(out, n, sizeof(Py_UCS4), cmp_ucs4);
+    for (i = j = 0; i < n; i++)
+        if (j == 0 || out[j - 1] != out[i])
+            out[j++] = out[i];
+    return j;
+}
+
+/* 'ch in k' for a character ch and a constant k, a str or a frozenset of
+   exact str (whose items equal a character only by being it): a known int,
+   1 if in; CHAR_NOT_ONE where k holds other values or spreads too far */
+DEFINEFN vinfo_t *
+PsycoUnicode_CharIn(PsycoObject *po, vinfo_t *ch, PyObject *k)
+{
+    Py_UCS4 cps[CHAR_TABLE_MAX];
+    Py_ssize_t n = const_chars(k, cps, CHAR_TABLE_MAX);
+    if (n < 0)
+        return CHAR_NOT_ONE;
+    return PsycoCode_In(po, char_code(ch), cps, n);
+}
+
+/* the most windows of CHAR_TABLE_MAX code points PsycoCode_In tests */
+#define CHAR_WINDOWS_MAX 4
+
+static vinfo_t *
+code_in_window(PsycoObject *po, vinfo_t *code, const Py_UCS4 *cps,
+               Py_ssize_t n);
+
+DEFINEFN vinfo_t *
+PsycoCode_In(PsycoObject *po, vinfo_t *code, const Py_UCS4 *cps, Py_ssize_t n)
+{
+    Py_ssize_t i, start, windows = 0;
+    vinfo_t *r = NULL, *w, *t;
+    if (is_compiletime(code->source)) {
+        long c = CompileTime_Get(code->source)->value;
+        for (i = 0; i < n && (long)cps[i] != c; i++);
+        return vinfo_new(CompileTime_New(i < n));
+    }
+    if (n == 0)
+        return psyco_vi_Zero();
+    /* the sorted code points in windows of at most CHAR_TABLE_MAX, each
+       tested on its own, the results or-ed */
+    for (start = i = 0; i < n; start = i, windows++) {
+        while (i < n && (long)cps[i] - (long)cps[start] < CHAR_TABLE_MAX) i++;
+        if (windows == CHAR_WINDOWS_MAX) {
+            vinfo_xdecref(r, po);
+            return CHAR_NOT_ONE;
+        }
+    }
+    for (start = i = 0; i < n; start = i) {
+        while (i < n && (long)cps[i] - (long)cps[start] < CHAR_TABLE_MAX) i++;
+        w = code_in_window(po, code, cps + start, i - start);
+        t = w == NULL || r == NULL ? w : integer_or(po, r, w);
+        if (r != NULL)
+            vinfo_xdecref(w, po);
+        vinfo_xdecref(r, po);
+        if (t == NULL)
+            return NULL;
+        r = t;
+    }
+    return r;
+}
+
+/* the same for n code points spanning at most CHAR_TABLE_MAX: a known 0
+   or 1 */
+static vinfo_t *
+code_in_window(PsycoObject *po, vinfo_t *code, const Py_UCS4 *cps,
+               Py_ssize_t n)
+{
+    vinfo_t *t, *in, *idx, *vt, *b, *vk, *r;
+    long lo, span, size;
+    Py_ssize_t i;
+    condition_code_t cc;
+    PyObject *table;
+    lo = cps[0];
+    span = (long)cps[n - 1] - lo + 1;
+    if (span == n) {
+        if (n == 1)
+            cc = integer_cmp_i(po, code, lo, Py_EQ);
+        else {
+            t = integer_add_i(po, code, -lo, true);
+            if (t == NULL)
+                return NULL;
+            cc = integer_cmp_i(po, t, span, Py_LT | COMPARE_UNSIGNED);
+            vinfo_decref(t, po);
+        }
+        return cc == CC_ERROR ? NULL : psyco_vinfo_condition(po, cc);
+    }
+    for (size = 8; size < span; size *= 2);
+    table = PyBytes_FromStringAndSize(NULL, size);
+    if (table == NULL) {
+        psyco_virtualize_exception(po);
+        return NULL;
+    }
+    memset(PyBytes_AS_STRING(table), 0, size);
+    for (i = 0; i < n; i++) PyBytes_AS_STRING(table)[cps[i] - lo] = 1;
+    vt = vinfo_new(CompileTime_New((long)PyBytes_AS_STRING(table)));
+    le_piece_keep(table);
+    /* (code - lo) < span, and the table's byte at it, read in bounds */
+    t = integer_add_i(po, code, -lo, true);
+    if (t == NULL) {
+        vinfo_decref(vt, po);
+        return NULL;
+    }
+    cc = integer_cmp_i(po, t, span, Py_LT | COMPARE_UNSIGNED);
+    in = cc == CC_ERROR ? NULL : psyco_vinfo_condition(po, cc);
+    vk = vinfo_new(CompileTime_New(size - 1));
+    idx = in == NULL ? NULL : integer_and(po, t, vk);
+    vinfo_decref(vk, po);
+    vinfo_decref(t, po);
+    b = idx == NULL
+            ? NULL
+            : psyco_get_field_array(po, vt, DEF_ARRAY(uint8_t, 0), idx);
+    vinfo_decref(vt, po);
+    vinfo_xdecref(idx, po);
+    r = b == NULL ? NULL : integer_and(po, in, b);
+    vinfo_xdecref(b, po);
+    vinfo_xdecref(in, po);
+    return r;
 }
 
 /* unicode_subscript's slice case with step 1, after PySlice_Unpack. The
@@ -931,19 +1734,6 @@ punicode_subscript(PsycoObject *po, vinfo_t *v, vinfo_t *key)
 }
 
 /* ---- methods that make views ---- */
-
-/* a constant exact str that is ready, or NULL */
-static PyObject *
-const_str(vinfo_t *v)
-{
-    PyObject *o;
-    if (!is_compiletime(v->source))
-        return NULL;
-    o = (PyObject *)CompileTime_Get(v->source)->value;
-    return o != NULL && PyUnicode_CheckExact(o) && PyUnicode_IS_READY(o)
-               ? o
-               : NULL;
-}
 
 /* lstrip, rstrip and strip (do_argstrip's striptype) with no argument,
    None or a constant str: the bounds of _PyUnicode_XStrip's or do_strip's
@@ -1348,7 +2138,7 @@ casemap_of(PsycoObject *po, vinfo_t *self, int upper)
             return VIEW_NOT_ONE;
     }
     else {
-        condition_code_t cc = state_at_least(po, root, STATE_COMPACT_ASCII);
+        condition_code_t cc = state_has(po, root, STATE_COMPACT_ASCII);
         if (cc == CC_ERROR)
             return NULL;
         if (!runtime_condition_t(po, cc))
@@ -1430,7 +2220,7 @@ cimpl_casemap_eq(PyObject *root, Py_ssize_t start, Py_ssize_t n, long upper,
 static vinfo_t *
 punicode_length(PsycoObject *po, vinfo_t *self)
 {
-    if (is_view(self) || is_casemap(self)) {
+    if (is_view(self) || is_casemap(self) || PsycoUnicode_IsChar(self)) {
         vinfo_t *len = self->array->items[iUNICODE_LENGTH];
         vinfo_incref(len);
         return len;
@@ -1444,6 +2234,12 @@ punicode_contains(PsycoObject *po, vinfo_t *str, vinfo_t *sub)
 {
     PyTypeObject *tp;
     vinfo_t *r;
+    PyObject *k = const_str(str);
+    if (k != NULL && PsycoUnicode_IsChar(sub)) {
+        r = PsycoUnicode_CharIn(po, sub, k);
+        if (r != CHAR_NOT_ONE)
+            return r;
+    }
     if (PsycoSearch_Contains(po, str, sub, &r))
         return r;
     if (is_view(str) && (tp = Psyco_KnownType(sub)) != NULL &&
@@ -1595,9 +2391,8 @@ PsycoUnicode_SplitIter(PsycoObject *po, vinfo_t *list)
             return PsycoListIter_New(po, list);
     }
     else {
-        condition_code_t cc = state_at_least(
-            po, src,
-            ascii ? STATE_COMPACT_ASCII : LE_BIT_PyASCIIObject__state__ready);
+        condition_code_t cc =
+            state_has(po, src, ascii ? STATE_COMPACT_ASCII : str_ready_bit);
         if (cc == CC_ERROR)
             return NULL;
         if (!runtime_condition_t(po, cc))
@@ -1974,6 +2769,50 @@ PsycoUnicode_BuildParts(PsycoObject *po, vinfo_t **items, int n,
     return 1;
 }
 
+static unsigned char
+state_byte(PyObject *s)
+{
+    return *(unsigned char *)&((PyASCIIObject *)s)->state;
+}
+
+/* the forms (above) from a fresh str of each width; the bits that say
+   where the characters are must be the ones CPython's macros read */
+static void
+form_find(void)
+{
+    static const Py_UCS4 widest[4] = {127, 255, 0xffff, 0x10ffff};
+    PyObject *s[4];
+    int i;
+    for (i = 0; i < 4; i++)
+        if ((s[i] = PyUnicode_New(1, widest[i])) == NULL)
+            Py_FatalError("lejit: no str to find str's layout from");
+    str_ready_bit = state_byte(s[0]) & LE_BIT_PyASCIIObject__state__ready;
+    form_mask = LE_BIT_PyASCIIObject__state__kind |
+                LE_BIT_PyASCIIObject__state__compact |
+                LE_BIT_PyASCIIObject__state__ascii | str_ready_bit;
+    form_ascii = state_byte(s[0]) & form_mask;
+    form_kind[1] = state_byte(s[1]) & form_mask;
+    form_kind[2] = state_byte(s[2]) & form_mask;
+    form_kind[4] = state_byte(s[3]) & form_mask;
+    data_ascii = (char *)PyUnicode_DATA(s[0]) - (char *)s[0];
+    data_compact = (char *)PyUnicode_DATA(s[1]) - (char *)s[1];
+    for (i = 0; i < 4; i++) {
+        int kind = i == 0 ? 1 : 1 << (i - 1);
+        unsigned char st = state_byte(s[i]);
+        if (!PyUnicode_IS_COMPACT(s[i]) || PyUnicode_KIND(s[i]) != kind ||
+            (PyUnicode_IS_ASCII(s[i]) != 0) != (i == 0) ||
+            ((st & LE_BIT_PyASCIIObject__state__kind) >> 2) != kind ||
+            !(st & LE_BIT_PyASCIIObject__state__compact) ||
+            ((st & LE_BIT_PyASCIIObject__state__ascii) != 0) != (i == 0) ||
+            (char *)PyUnicode_DATA(s[i]) - (char *)s[i] !=
+                (i == 0 ? data_ascii : data_compact) ||
+            (i == 0 ? data_ascii : data_compact) % 8 != 0)
+            Py_FatalError(
+                "lejit: str layout is not what punicodeobject.c expects");
+        Py_DECREF(s[i]);
+    }
+}
+
 /* case_map against Py_TOLOWER and Py_TOUPPER on every length to 40 and
    each case of byte, with nothing written past the length */
 static void
@@ -2002,14 +2841,7 @@ psy_unicodeobject_init(void)
 {
     int c;
     Py_UCS4 ch;
-    PyObject *a = PyUnicode_FromOrdinal('a');
-    if (a == NULL ||
-        (*(unsigned char *)&((PyASCIIObject *)a)->state &
-         STATE_COMPACT_ASCII) != STATE_COMPACT_ASCII ||
-        PyUnicode_DATA(a) != (char *)a + sizeof(PyASCIIObject))
-        Py_FatalError(
-            "lejit: str layout is not what punicodeobject.c expects");
-    Py_DECREF(a);
+    form_find();
     for (ch = 0; ch < 128; ch++) ascii_whitespace[ch] = Py_UNICODE_ISSPACE(ch);
     for (c = 0; c < 256; c++)
         if ((latin1[c] = PyUnicode_FromOrdinal(c)) == NULL)
@@ -2017,6 +2849,9 @@ psy_unicodeobject_init(void)
     unicode_subscript = PyUnicode_Type.tp_as_mapping->mp_subscript;
     Psyco_DefineMeta(PyUnicode_Type.tp_richcompare, punicode_richcompare);
     Psyco_DefineMeta(unicode_subscript, punicode_subscript);
+    unicode_iter = PyUnicode_Type.tp_iter;
+    if (PsycoStrIter_Known())
+        Psyco_DefineMeta(unicode_iter, punicode_iter);
     if ((unicode_empty = PyUnicode_New(0, 0)) == NULL)
         Py_FatalError("lejit: no empty string");
     Psyco_DefineMeta(PyUnicode_Type.tp_as_sequence->sq_concat,
@@ -2046,6 +2881,8 @@ psy_unicodeobject_init(void)
         &PyUnicode_Type, "partition", METH_O, punicode_partition);
     cfunc_unicode_rpartition = Psyco_DefineMethodFn(
         &PyUnicode_Type, "rpartition", METH_O, punicode_rpartition);
+    INIT_SVIRTUAL(psyco_computed_char, compute_char, direct_compute_char, 0, 0,
+                  NW_FORCE);
     INIT_SVIRTUAL(psyco_computed_view, compute_view, direct_compute_view,
                   (1 << iVIEW_ROOT) | (1 << iVIEW_PARENT) | (1 << iVIEW_ALIAS),
                   4, NW_FORCE);

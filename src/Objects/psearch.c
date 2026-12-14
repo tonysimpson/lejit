@@ -23,6 +23,7 @@
  * itself, which raises CPython's errors.
  */
 #include "psearch.h"
+#include "pbytesobject.h"
 #include "pboolobject.h"
 #include "plongobject.h"
 #include "pmethodobject.h"
@@ -618,6 +619,12 @@ static vinfo_t *
 pbytes_contains(PsycoObject *po, vinfo_t *seq, vinfo_t *sub)
 {
     vinfo_t *r;
+    switch (PsycoBytes_ConstContains(po, seq, sub, &r)) {
+        case 1:
+            return r;
+        case -1:
+            return NULL;
+    }
     switch (search_contains(po, SEARCH_BYTES, seq, sub, &r)) {
         case 1:
             return r;
