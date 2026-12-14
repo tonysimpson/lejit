@@ -1072,7 +1072,9 @@ psyco_aligned_call_glue(void *fn)
    any context, in R10. Calls le_handoff_returned on an aligned stack,
    which gives where to go on, with the registers and stack pointer it
    leaves in the words the stub pushed and the context in R10: in the
-   frame, compiled, or where the frame returns, ceval having run it. */
+   frame, compiled, or where the frame returns, ceval having run it. The
+   words go below the return address's word, which it sets back to the
+   address the stub stood for, for a walk while it runs. */
 DEFINEVAR code_t *le_handoff_stub;
 
 static void
@@ -1081,10 +1083,11 @@ write_handoff_stub(PsycoObject *po)
     BEGIN_CODE
     code = glue_call_record(po, code);
     MOV_R_R(REG_X64_R11, REG_X64_R10);
+    SUB_R_I8(REG_X64_RSP, 8);
     PUSH_R(REG_X64_R11);
     PUSH_R(REG_X64_RAX);
     code = push_return_parts(code);
-    LEA_R_O(REG_X64_RDI, REG_X64_RSP, (LE_RETURN_PARTS + 2) * 8);
+    LEA_R_O(REG_X64_RDI, REG_X64_RSP, (LE_RETURN_PARTS + 3) * 8);
     MOV_R_R(REG_X64_RSI, REG_X64_RSP);
     MOV_R_R(REG_X64_RDX, REG_X64_R11);
     code = push_return_doubles(code);
