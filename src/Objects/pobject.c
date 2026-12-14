@@ -1255,14 +1255,32 @@ keys_inline(PsycoObject *po, PyTypeObject *tp)
     return psyco_block_serial(po) < PyLong_AsUnsignedLong(d);
 }
 
+#if LE_MANAGED_VALUES
+/* the inline load from an instance's values, through the (class, name)
+   cache, which probes a dict made from them inline */
+static vinfo_t *
+values_inline_load(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp,
+                   PyObject *name, bool absent)
+{
+    inline_load_t s;
+    if (!compute_vinfo(obj, po))
+        return NULL;
+    s.obj = obj;
+    s.dictoffset = values_offset(tp);
+    s.keys = class_keys(tp);
+    s.cache = store_cache(tp, name);
+    s.hash = PyObject_Hash(name);
+    s.absent = absent;
+    s.miss_glue = managed_load_miss_glue;
+    return psyco_inline_load(po, &s);
+}
+#endif
+
 /* where an instance's attributes are read at a fixed index of its values
    (values_fixed_get) */
 #define LE_FIXED_VALUES \
     (LE_CLASS_SPOTS && (LE_HAS_INLINE_VALUES || LE_HAS_TAGGED_DICT_OR_VALUES))
 #if LE_FIXED_VALUES
-static PyObject **
-split_dict_values(PyObject *dict, le_dictkeys_t *keys);
-
 /* whether class tp's state is a fact of this path: its first check on it
    is a watched spot (class_spot_or_check) */
 static bool
@@ -1277,26 +1295,6 @@ class_state_watched(PsycoObject *po, PyTypeObject *tp)
     return false;
 }
 
-/* an instance's attribute 'name', borrowed, or NULL, as CPython finds it,
-   from its values or the dict made from them */
-static PyObject *
-cimpl_values_get(PyObject *obj, PyObject *name)
-{
-    PyObject **values = instance_values(obj);
-    le_dictkeys_t *keys = class_keys(Py_TYPE(obj));
-    Py_ssize_t ix;
-    if (values == NULL) {
-        PyObject *dict = *(PyObject **)((char *)obj + LE_MANAGED_DICT_OFFSET);
-        if (dict == NULL)
-            return NULL;
-        values = split_dict_values(dict, keys);
-        if (values == NULL)
-            return cimpl_dict_get_known(dict, name, PyObject_Hash(name));
-    }
-    ix = class_keys_index(keys, name);
-    return ix < 0 ? NULL : values[ix];
-}
-
 #define VALUES_valid FMUT(DEF_ARRAY(unsigned char, 0))
 #define VALUES_item FMUT(DEF_ARRAY(PyObject *, 0))
 #define KEYS_nentries FMUT(DEF_ARRAY(Py_ssize_t, 0))
@@ -1309,10 +1307,11 @@ cimpl_values_get(PyObject *obj, PyObject *name)
    index, NULL where unset. A name they don't hold is absent while they
    keep their count of names; past it, the read is compiled again for the
    keys as they are then. Values that are no longer the attributes (a
-   dict was made apart from them) are C's lookup. */
+   dict was made apart from them) are the inline load through the cache,
+   which probes the dict inline (values_inline_load). */
 static vinfo_t *
 values_fixed_get(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp,
-                 PyObject *name)
+                 PyObject *name, bool absent)
 {
     le_dictkeys_t *keys = class_keys(tp);
     struct {
@@ -1354,9 +1353,7 @@ values_fixed_get(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp,
     }
     if (runtime_condition_f(po, INVERT_CC(cc))) {
         vinfo_decref(base, po);
-        /* a key's __eq__ may run Python */
-        return psyco_generic_call(po, cimpl_values_get, CfReturnTypePtr, "vl",
-                                  obj, (long)name);
+        return values_inline_load(po, obj, tp, name, absent);
     }
     for (;;) {
         vinfo_t *vk, *vn;
@@ -1414,21 +1411,10 @@ instance_dict_get(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp,
 #if LE_MANAGED_VALUES
 #if LE_FIXED_VALUES
     if (has_managed_values(tp) && class_state_watched(po, tp))
-        return values_fixed_get(po, obj, tp, name);
+        return values_fixed_get(po, obj, tp, name, absent);
 #endif
-    if (has_managed_values(tp)) {
-        inline_load_t s;
-        if (!compute_vinfo(obj, po))
-            return NULL;
-        s.obj = obj;
-        s.dictoffset = values_offset(tp);
-        s.keys = class_keys(tp);
-        s.cache = store_cache(tp, name);
-        s.hash = PyObject_Hash(name);
-        s.absent = absent;
-        s.miss_glue = managed_load_miss_glue;
-        return psyco_inline_load(po, &s);
-    }
+    if (has_managed_values(tp))
+        return values_inline_load(po, obj, tp, name, absent);
 #endif
     if (!(tp->tp_flags & Py_TPFLAGS_HEAPTYPE) || tp->tp_dictoffset <= 0)
         goto helper;
