@@ -454,16 +454,13 @@ builtin_issubclass(PsycoObject *po, vinfo_t *module, vinfo_t *vargs)
                                        METH_FASTCALL, module, vargs);
     }
     /* PyObject_IsSubclass of a class whose metaclass is type: the derived
-       class's MRO, which a static type's is for good */
-    if (is_compiletime(ARG(1)->source) &&
+       class's MRO, which a static type's is for good. Not promoted: a
+       heap class would pay a test for nothing. */
+    if (is_compiletime(ARG(1)->source) && is_compiletime(ARG(0)->source) &&
         Py_TYPE((PyObject *)CompileTime_Get(ARG(1)->source)->value) ==
-            &PyType_Type &&
-        !is_virtualtime(ARG(0)->source) && !PsycoInstance_IsCompact(ARG(0))) {
-        PyObject *derived;
-        int m = psyco_atcompiletime_static_type(po, ARG(0), &derived);
-        if (m < 0)
-            return NULL;
-        if (m > 0 && PyType_Check(derived) &&
+            &PyType_Type) {
+        PyObject *derived = (PyObject *)CompileTime_Get(ARG(0)->source)->value;
+        if (PyType_Check(derived) &&
             !(((PyTypeObject *)derived)->tp_flags & Py_TPFLAGS_HEAPTYPE))
             return PyType_IsSubtype(
                        (PyTypeObject *)derived,

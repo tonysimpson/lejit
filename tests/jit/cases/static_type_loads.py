@@ -1,7 +1,8 @@
-# Loads from a static type, and issubclass() of one, taken when compiled
-# where they give the same object every time: the type promoted where it
-# is one (type(x).attr). A class method, a data descriptor of type's, an
-# attribute of type's own and a heap class are CPython's load.
+# Loads from a static type, and issubclass() of one known when compiling,
+# taken when compiled where they give the same object every time: the type
+# promoted where it is one (type(x).attr). A class method, a data
+# descriptor of type's, an attribute of type's own and a heap class are
+# CPython's load.
 import collections.abc
 
 
