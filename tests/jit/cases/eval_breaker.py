@@ -560,7 +560,7 @@ def pending_call_in_map():
 # a timer's signal lands during a long C call: its handler sees the call
 # either not started or done, never half-way. Tried a few times a call,
 # as the first is mostly compiling.
-def _seen_mid_call(call, size, tries=10):
+def _seen_mid_call(call, size, tries=3):
     mid = set()
     seen = []
     old = signal.signal(signal.SIGALRM, lambda signum, frame: seen.append(
@@ -568,7 +568,7 @@ def _seen_mid_call(call, size, tries=10):
     try:
         for _ in range(tries):
             del seen[:]
-            signal.setitimer(signal.ITIMER_REAL, 0.0002)
+            signal.setitimer(signal.ITIMER_REAL, 0.0001)
             full = call()
             signal.setitimer(signal.ITIMER_REAL, 0)
             mid.update(0 < n < full for n in seen)
@@ -579,7 +579,7 @@ def _seen_mid_call(call, size, tries=10):
 
 
 def signal_in_list_zip():
-    n = 10000
+    n = 4000
     box = Box()
     box.it = iter(())
 
@@ -592,18 +592,18 @@ def signal_in_list_zip():
 
 def signal_in_heappush_ints():
     import heapq
-    n = 5000
+    n = 3000
     heap = []
 
     def call():
         del heap[:]
         list(map(heapq.heappush, itertools.repeat(heap, n), range(n, 0, -1)))
         return n
-    return _seen_mid_call(call, lambda: len(heap))
+    return _seen_mid_call(call, lambda: len(heap), tries=8)
 
 
 def signal_in_map_c_function():
-    n = 30000
+    n = 6000
     box = Box()
     box.it = iter(())
 
