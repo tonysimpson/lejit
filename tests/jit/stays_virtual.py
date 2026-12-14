@@ -62,7 +62,11 @@ instances passed to an inlined body whose branches meet again
 by an __init__ that calls super().__init__() up to object's
 (super_init), by a frozen dataclass (frozen_dataclass), by a class with a
 __new__ of its own (own_new) and by a class method calling
-super(C, cls).__new__(cls) (new_in_classmethod).
+super(C, cls).__new__(cls) (new_in_classmethod); or instances of a class
+with __slots__ made by a class call (slots_point), linked and walked
+(slots_tree), made by object.__new__ with members left unset, read by
+getattr() and hasattr() and deleted (slots_unset), and made by a class
+method of a class whose metaclass is abc.ABCMeta (abc_classmethod).
 Counts the object
 allocator's allocations outside compiles (testing.c:le_allocs_begin), and
 blocks made real, after the loops are warm. That is speed, not a result:
@@ -71,6 +75,7 @@ a loop that allocates is listed, and only a crash fails.
     python3.X tests/jit/stays_virtual.py [-v]
 """
 import ctypes, dataclasses, importlib.machinery, os, sys
+from fractions import Fraction
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..')
 sys.path.insert(0, ROOT)
 import lejit
@@ -941,6 +946,76 @@ def new_in_classmethod(n):
     return c
 
 
+class SlotPoint:
+    __slots__ = ('x', 'y')
+
+    def __init__(self, x, y):
+        self.x = x
+        self.y = y
+
+
+def slots_point(n):
+    a = 0
+    for i in range(n):
+        p = SlotPoint(i, 2)
+        p.y += 1
+        a += p.x + p.y
+    return a
+
+
+
+class SlotOpen(SlotPoint):
+    """members and a dict"""
+
+
+def slots_mixed(n):
+    a = 0
+    for i in range(n):
+        p = SlotOpen(i, 2)
+        p.z = i
+        p.y += p.z
+        a += p.x + p.y
+    return a
+
+class SlotNode:
+    __slots__ = ('value', 'next')
+
+    def __init__(self, value, next):
+        self.value = value
+        self.next = next
+
+
+def slots_tree(n):
+    a = 0
+    for i in range(n):
+        head = None
+        for k in range(4):
+            head = SlotNode(k, head)
+        while head is not None:
+            a += head.value
+            head = head.next
+    return a
+
+
+def slots_unset(n):
+    a = 0
+    for i in range(n):
+        p = object.__new__(SlotPoint)
+        p.x = i
+        a += getattr(p, 'y', 1) + hasattr(p, 'y')
+        p.y = 2
+        del p.x
+        a += p.y + getattr(p, 'x', 3)
+    return a
+
+
+def abc_classmethod(n):
+    a = 0
+    for i in range(n):
+        a += Fraction._from_coprime_ints(i, 3)._numerator
+    return a
+
+
 LOOPS = [fast_class, point, contains_hash, id_compare, id_compact_tree, for_generator, sum_generator, instance_consumers, max_list_generator, instance_loops,
          zip_generators,
          enumerate_generator, map_generator, yield_from, try_generator,
@@ -954,7 +1029,8 @@ LOOPS = [fast_class, point, contains_hash, id_compare, id_compact_tree, for_gene
          float_list, tuple_list, reversed_list, tuple_slot, int_set, empty_constructors, id_set,
          with_block,
          hasattr_block, del_block, setattr_hook, instance_set, hashed_set,
-         class_read, super_init, frozen_dataclass, own_new, new_in_classmethod]
+         class_read, super_init, frozen_dataclass, own_new, new_in_classmethod,
+         slots_point, slots_mixed, slots_tree, slots_unset, abc_classmethod]
 # loops that make a block real each pass for now: not checked for it
 MAKE_REAL = {branched_init}
 allocating = 0
