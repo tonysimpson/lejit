@@ -85,6 +85,11 @@ EXTERNFN int
 PsycoTuple_CompactItems(PsycoObject *po, vinfo_t *v, vinfo_t **view);
 EXTERNFN void
 PsycoTuple_CompactDone(PsycoObject *po, vinfo_t *v);
+/* the types hashing tuple t needs promoted, its items' and those of tuples
+   among them: false to stop (the promotion, or an error). A compact t keeps
+   its items read, as the promotion needs, until PsycoTuple_CompactDone */
+EXTERNFN bool
+PsycoTuple_HashTypesKnown(PsycoObject *po, vinfo_t *t);
 
 /* A virtual tuple passed to a separately compiled callee shares one
    identity word, a machine-stack word of the frame that made it, whose
