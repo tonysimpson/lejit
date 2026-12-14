@@ -781,6 +781,17 @@ read_char(PsycoObject *po, vinfo_t *s, int kind, long data, vinfo_t *i)
 
 static source_virtual_t psyco_computed_char;
 
+DEFINEFN void
+PsycoUnicode_Forms(unsigned char *mask, unsigned char *ascii,
+                   unsigned char *kind1, long *dascii, long *dcompact)
+{
+    *mask = form_mask;
+    *ascii = form_ascii;
+    *kind1 = form_kind[1];
+    *dascii = data_ascii;
+    *dcompact = data_compact;
+}
+
 DEFINEFN bool
 PsycoUnicode_IsChar(vinfo_t *v)
 {

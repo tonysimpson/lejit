@@ -229,6 +229,22 @@ str_parts_load(part_t *p, long n, Py_ssize_t *total, Py_UCS4 *maxchar,
     return 0;
 }
 
+/* n characters of src from start into 'res' from 'pos' */
+static void
+range_write(PyObject *res, Py_ssize_t pos, PyObject *src, Py_ssize_t start,
+            Py_ssize_t n)
+{
+    int kind = PyUnicode_KIND(res), from = PyUnicode_KIND(src);
+    void *data = PyUnicode_DATA(res);
+    const char *s = (const char *)PyUnicode_DATA(src) + start * from;
+    Py_ssize_t j;
+    if (from == kind)
+        memcpy((char *)data + pos * kind, s, n * kind);
+    else
+        for (j = 0; j < n; j++)
+            PyUnicode_WRITE(kind, data, pos + j, PyUnicode_READ(from, s, j));
+}
+
 /* the characters of the parts into 'res' from 'pos' */
 static void
 str_parts_write(PyObject *res, Py_ssize_t pos, part_t *p, long n)
@@ -243,17 +259,8 @@ str_parts_write(PyObject *res, Py_ssize_t pos, part_t *p, long n)
             for (j = 0; j < q->len; j++)
                 PyUnicode_WRITE(kind, data, pos + j, q->digits[j]);
         }
-        else if (q->len > 0) {
-            int from_kind = PyUnicode_KIND(q->obj);
-            const char *src =
-                (const char *)PyUnicode_DATA(q->obj) + q->start * from_kind;
-            if (from_kind == kind)
-                memcpy((char *)data + pos * kind, src, q->len * kind);
-            else
-                for (j = 0; j < q->len; j++)
-                    PyUnicode_WRITE(kind, data, pos + j,
-                                    PyUnicode_READ(from_kind, src, j));
-        }
+        else if (q->len > 0)
+            range_write(res, pos, q->obj, q->start, q->len);
         pos += q->len;
     }
 }
@@ -605,6 +612,43 @@ str_prefix(PyObject *s, Py_ssize_t len)
     return r;
 }
 
+/* the capacity of a buffer made for 'need' characters: doubled, so that a
+   string built by n appends is copied about twice in all */
+static Py_ssize_t
+strbuf_room(Py_ssize_t need)
+{
+    return need < 16 ? 32 : need < PY_SSIZE_T_MAX / 8 ? 2 * need : need;
+}
+
+/* a new buffer of the first alen characters of a (a str or a buffer)
+   followed by n of src from start: a new reference, its length in
+   strbuf_out, or NULL with an error set */
+static PyObject *
+strbuf_grown(PyObject *a, Py_ssize_t alen, PyObject *src, Py_ssize_t start,
+             Py_ssize_t n, Py_UCS4 m)
+{
+    Py_ssize_t need = alen + n, cap = strbuf_room(need);
+    Py_UCS4 ma = range_maxchar(a, 0, alen);
+    PyObject *res;
+    if (ma > m)
+        m = ma;
+    res = PyUnicode_New(cap, m);
+    if (res == NULL && cap > need) {
+        /* no room to spare: the string alone */
+        PyErr_Clear();
+        res = PyUnicode_New(need, m);
+    }
+    if (res == NULL)
+        return NULL;
+    if (alen > 0)
+        range_write(res, 0, a, 0, alen);
+    range_write(res, alen, src, start, n);
+    ((PyObject *)res)->ob_type = &StrBuf_Type;
+    BUF_USED(res) = need;
+    strbuf_out.len = need;
+    return res;
+}
+
 /* a (a buffer or a str, or NULL for none) of which the str is the first
    alen characters, with the parts appended, as PyUnicode_Append: a new
    reference, and the new length in strbuf_out. 'steal': the reference to
@@ -641,7 +685,7 @@ cimpl_strbuf_append(PyObject *a, Py_ssize_t alen, long n, const long *w,
         m = a != NULL ? range_maxchar(a, 0, alen) : 0;
         if (maxchar > m)
             m = maxchar;
-        cap = need + need / 2 + 8;
+        cap = strbuf_room(need);
         if (steal && a != NULL && PyUnicode_CheckExact(a) &&
             STR_LENGTH(a) == alen && Py_REFCNT(a) == 1 && kind_max(a) >= m) {
             /* PyUnicode_Resize takes this reference, given or not */
@@ -655,6 +699,11 @@ cimpl_strbuf_append(PyObject *a, Py_ssize_t alen, long n, const long *w,
         }
         else {
             res = PyUnicode_New(cap, m);
+            if (res == NULL && cap > need) {
+                /* no room to spare: the string alone */
+                PyErr_Clear();
+                res = PyUnicode_New(need, m);
+            }
             if (res == NULL)
                 goto done;
             if (a != NULL && alen > 0) {
@@ -677,6 +726,105 @@ done:
     parts_release(p, n);
     return res;
 }
+
+/* STRBUF_WHOLE: src is a str that is the part itself, which an empty
+   string gives as the sum (PyUnicode_Append); STRBUF_STR: a str copied
+   whole, a new string's part */
+#define STRBUF_WHOLE (-1)
+#define STRBUF_STR (-2)
+
+/* buf (a buffer or a str) of which the str is the first len characters,
+   with n characters of src from start appended (n STRBUF_WHOLE or
+   STRBUF_STR: all of src, a str), src a str or a buffer: a new reference,
+   the new length in strbuf_out. Written in place where buf is a buffer
+   whose count is len with the room, and src's characters fit its kind;
+   else cimpl_strbuf_append's way. */
+static PyObject *
+cimpl_strbuf_add(PyObject *buf, Py_ssize_t len, PyObject *src,
+                 Py_ssize_t start, Py_ssize_t n)
+{
+    long w[4];
+    int k = 0;
+    Py_ssize_t count;
+    if (!PyUnicode_IS_COMPACT(src))
+        goto general; /* not ready yet, before 3.12 */
+    count = n < 0 ? STR_LENGTH(src) : n;
+    if (Py_TYPE(buf) == &StrBuf_Type && BUF_USED(buf) == len &&
+        count <= STR_LENGTH(buf) - len) {
+        int kind = PyUnicode_KIND(buf), from = PyUnicode_KIND(src);
+        char *to = (char *)PyUnicode_DATA(buf) + len * kind;
+        const char *data = (const char *)PyUnicode_DATA(src) + start * from;
+        Py_ssize_t j;
+        if (from == kind) {
+            if (PyUnicode_IS_ASCII(buf) && !PyUnicode_IS_ASCII(src))
+                goto general;
+            memcpy(to, data, count * kind);
+        }
+        else if (from > kind)
+            goto general;
+        else if (kind == PyUnicode_2BYTE_KIND)
+            for (j = 0; j < count; j++)
+                ((Py_UCS2 *)to)[j] = ((const Py_UCS1 *)data)[j];
+        else if (from == PyUnicode_1BYTE_KIND)
+            for (j = 0; j < count; j++)
+                ((Py_UCS4 *)to)[j] = ((const Py_UCS1 *)data)[j];
+        else
+            for (j = 0; j < count; j++)
+                ((Py_UCS4 *)to)[j] = ((const Py_UCS2 *)data)[j];
+        BUF_USED(buf) = len + count;
+        strbuf_out.len = len + count;
+        Py_INCREF(buf);
+        return buf;
+    }
+    /* a new buffer, unless the characters may fit this one */
+    if (PyUnicode_IS_COMPACT(buf) &&
+        (Py_TYPE(buf) != &StrBuf_Type || BUF_USED(buf) != len ||
+         count > STR_LENGTH(buf) - len)) {
+        if (count == 0) {
+            Py_INCREF(buf);
+            strbuf_out.len = len;
+            return buf;
+        }
+        if (len == 0 && n == STRBUF_WHOLE) {
+            Py_INCREF(src);
+            strbuf_out.len = count;
+            return src;
+        }
+        return strbuf_grown(
+            buf, len, src, start < 0 ? 0 : start, count,
+            n < 0 ? kind_max(src) : range_maxchar(src, start, count));
+    }
+general:
+    if (n < 0) {
+        w[k++] = PART_STR | (n == STRBUF_WHOLE ? PART_WHOLE : 0);
+        w[k++] = (long)src;
+    }
+    else {
+        w[k++] = PART_VIEW;
+        w[k++] = (long)src;
+        w[k++] = start;
+        w[k++] = n;
+    }
+    return cimpl_strbuf_append(buf, len, 1, w, 0);
+}
+
+/* cimpl_strbuf_add's result and length, as the inline append's miss path
+   takes them (x64/ipyencoding.h:inline_strbuf_t) */
+typedef struct {
+    PyObject *obj;
+    Py_ssize_t len;
+} strbuf_pair_t;
+
+static strbuf_pair_t
+cimpl_strbuf_add_pair(PyObject *buf, Py_ssize_t len, PyObject *src,
+                      Py_ssize_t start, Py_ssize_t n)
+{
+    strbuf_pair_t r;
+    r.obj = cimpl_strbuf_add(buf, len, src, start, n);
+    r.len = strbuf_out.len;
+    return r;
+}
+static code_t *strbuf_add_glue;
 
 /* the str of the first len characters of a (a buffer or a str), a new
    reference. A buffer whose count is len becomes that str in place, its
@@ -752,7 +900,7 @@ cimpl_strbuf_finish(PyObject *a, Py_ssize_t len, long steal)
 static source_virtual_t psyco_computed_strparts;
 static source_virtual_t psyco_computed_bytesparts;
 static source_virtual_t psyco_computed_decimal, psyco_shared_decimal;
-static source_virtual_t psyco_computed_strbuf;
+static source_virtual_t psyco_computed_strbuf, psyco_shared_strbuf;
 
 static bool
 is_strparts(vinfo_t *v)
@@ -772,10 +920,12 @@ is_decimal(vinfo_t *v)
     return v->source == VirtualTime_New(&psyco_computed_decimal);
 }
 
+/* a grown str, or one a callee shares with the frame that grew it */
 static bool
 is_strbuf(vinfo_t *v)
 {
-    return v->source == VirtualTime_New(&psyco_computed_strbuf);
+    return v->source == VirtualTime_New(&psyco_computed_strbuf) ||
+           v->source == VirtualTime_New(&psyco_shared_strbuf);
 }
 
 static bool
@@ -1172,17 +1322,114 @@ concat_parts(PsycoObject *po, vinfo_t *a, vinfo_t *b, PyTypeObject *tp)
 
 /* ---- the builders ---- */
 
+/* the new length cimpl_strbuf_append or cimpl_strbuf_add left */
+static vinfo_t *
+strbuf_out_len(PsycoObject *po)
+{
+    vinfo_t *g = vinfo_new(CompileTime_New((long)&strbuf_out)), *len;
+    len = psyco_get_field(po, g, STRBUF_OUT_len);
+    vinfo_decref(g, po);
+    return len;
+}
+
+/* part p (a str, a view or a grown str; whole or not) appended to the
+   string a grown str's buffer 'obj' holds the first 'alen' characters of,
+   inline (x64/ipyencoding.h:inline_strbuf_t) or by cimpl_strbuf_add;
+   *obj and *alen become the result's (new references, the old ones
+   released); false on an error */
+static bool
+strbuf_add(PsycoObject *po, vinfo_t **obj, vinfo_t **alen, vinfo_t *p,
+           bool whole)
+{
+    vinfo_t *zero = NULL, *r, *len;
+    long map;
+    PyObject *text = NULL;
+    inline_strbuf_t s;
+    s.src = s.start = s.count = NULL;
+    if (PsycoUnicode_KeyParts(p, &s.src, &s.start, &s.count, &map)) {
+        extra_assert(map == -1);
+    }
+    else if (is_strbuf(p)) {
+        s.src = p->array->items[iBUF_OBJ];
+        s.start = zero = psyco_vi_Zero();
+        s.count = p->array->items[iUNICODE_LENGTH];
+    }
+    else if (is_compiletime(p->source) &&
+             PyUnicode_IS_ASCII(
+                 text = (PyObject *)CompileTime_Get(p->source)->value) &&
+             PyUnicode_GET_LENGTH(text) >= 1 &&
+             PyUnicode_GET_LENGTH(text) <= 8) {
+    }
+    else {
+        text = NULL;
+        s.src = p;
+    }
+    if (!compute_vinfo(*obj, po) || !compute_vinfo(*alen, po) ||
+        (s.src != NULL && !compute_vinfo(s.src, po))) {
+        vinfo_xdecref(zero, po);
+        return false;
+    }
+    s.obj = *obj;
+    s.len = *alen;
+    s.text = text;
+    s.buf_type = &StrBuf_Type;
+    PsycoUnicode_Forms(&s.form_mask, &s.form_ascii, &s.form_kind1,
+                       &s.data_ascii, &s.data_compact);
+    s.miss_n = whole ? STRBUF_WHOLE : STRBUF_STR;
+    s.miss_glue = strbuf_add_glue;
+    psyco_inline_strbuf_begin(po, &s);
+    vinfo_xdecref(zero, po);
+    if (runtime_condition_f(po, CC_E)) {
+        PycException_Raise(po, vinfo_new(VirtualTime_New(&ERtPython)), NULL);
+        return false;
+    }
+    psyco_inline_strbuf_end(po, &s, &r, &len);
+    vinfo_decref(*obj, po);
+    vinfo_decref(*alen, po);
+    *obj = r;
+    *alen = len;
+    return true;
+}
+
 /* the call of cimpl_strbuf_append for 'obj' (or NULL) of length alen
-   with the parts P appended, as a grown str; takes P's references */
+   with the parts P appended, as a grown str; takes P's references. Where
+   obj is a grown str's buffer ('buffer'), or a str not to be resized in
+   place, a part that is a str, a view or a grown str is copied on its own
+   (strbuf_add). */
 static vinfo_t *
 strbuf_append(PsycoObject *po, vinfo_t *obj, vinfo_t *alen, parts_t *P,
-              bool steal)
+              bool steal, bool buffer)
 {
-    vinfo_array_t *a = array_new(8), *w;
-    int nw = 0, i;
-    vinfo_t *r, *len, *g, *zero = NULL;
-    long n = P->n;
-    for (i = 0; i < P->n; i++)
+    vinfo_array_t *a, *w;
+    int nw = 0, i, first = 0;
+    vinfo_t *r, *len, *zero = NULL;
+    long n;
+    /* a str that can't be resized in place grows the same way */
+    if (buffer || (obj != NULL && !steal)) {
+        buffer = true;
+        vinfo_incref(obj);
+        vinfo_incref(alen);
+        for (; first < P->n; first++) {
+            vinfo_t *p = P->items[first];
+            if (is_decimal(p) || PsycoUnicode_IsChar(p))
+                break;
+            if (!strbuf_add(po, &obj, &alen, p, (P->whole >> first) & 1)) {
+                vinfo_decref(obj, po);
+                vinfo_decref(alen, po);
+                parts_clear(po, P);
+                return NULL;
+            }
+        }
+        if (first == P->n) {
+            parts_clear(po, P);
+            return strbuf_new(obj, alen);
+        }
+        /* the rest the general way; obj and alen are this call's */
+        steal = false;
+    }
+    a = array_new(8);
+    n = P->n - first;
+    for (i = first; i < P->n; i++)
         part_words(P->items[i], (P->whole >> i) & 1, 0, &a, &nw);
     w = array_new(nw);
     for (i = 0; i < nw; i++) w->items[i] = a->items[i];
@@ -1193,13 +1440,15 @@ strbuf_append(PsycoObject *po, vinfo_t *obj, vinfo_t *alen, parts_t *P,
                            CfCommonNewRefPyObject | CfNoPython | CfNoBlock,
                            "vvlil", obj, alen, n, w, (long)steal);
     vinfo_xdecref(zero, po);
+    if (buffer) {
+        vinfo_decref(obj, po);
+        vinfo_decref(alen, po);
+    }
     array_delete(w, po);
     parts_clear(po, P);
     if (r == NULL)
         return NULL;
-    g = vinfo_new(CompileTime_New((long)&strbuf_out));
-    len = psyco_get_field(po, g, STRBUF_OUT_len);
-    vinfo_decref(g, po);
+    len = strbuf_out_len(po);
     if (len == NULL) {
         vinfo_decref(r, po);
         return NULL;
@@ -1221,7 +1470,7 @@ punicode_concat(PsycoObject *po, vinfo_t *left, vinfo_t *right)
             if (ok > 0)
                 return strbuf_append(po, left->array->items[iBUF_OBJ],
                                      left->array->items[iUNICODE_LENGTH], &P,
-                                     false);
+                                     false, true);
         }
         return concat_parts(po, left, right, &PyUnicode_Type);
     }
@@ -1286,7 +1535,7 @@ PsycoUnicode_Append(PsycoObject *po, vinfo_t *left, vinfo_t *right, bool steal)
         goto error;
     if (steal)
         left->source = remove_rtref(left->source);
-    r = strbuf_append(po, obj, alen, &P, steal);
+    r = strbuf_append(po, obj, alen, &P, steal, is_strbuf(left));
     if (own_alen)
         vinfo_decref(alen, po);
     return r;
@@ -2070,4 +2319,7 @@ psy_strbuild_init(void)
                       iDEC_INT);
     INIT_SVIRTUAL(psyco_computed_strbuf, compute_strbuf, direct_compute_strbuf,
                   1 << iBUF_OBJ, 4, NW_FORCE);
+    psyco_vshare_kind(&psyco_shared_strbuf, &psyco_computed_strbuf, NULL,
+                      iBUF_OBJ);
+    strbuf_add_glue = psyco_aligned_call_glue(cimpl_strbuf_add_pair);
 }
