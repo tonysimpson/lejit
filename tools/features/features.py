@@ -654,6 +654,23 @@ def gc_generation0(s):
     return _field(s, '_gc_runtime_state', 'generation0', missing=False)
 
 
+def gc_collecting_mark(s):
+    """the collector marks each object of the generations it collects with
+    bit 1 of its GC header's _gc_prev (_PyGC_PREV_MASK_COLLECTING is 2) and
+    unmarks those it finds reachable, so the garbage it finalises and
+    clears is marked"""
+    found = s.definitions('_PyGC_PREV_MASK_COLLECTING')
+    where = (', '.join(sorted({p for p, _ in found})) or 'Include, every header') + \
+        ':_PyGC_PREV_MASK_COLLECTING'
+    if not found:
+        return False, where
+    values = {tuple(t for t in _texts(toks) if t not in ('(', ')', 'uintptr_t'))
+              for _, toks in found}
+    if values != {('2',)}:
+        raise Unanswered('%s is not 2' % where)
+    return True, where
+
+
 def gc_state_in_interp(s):
     """the interpreter state holds the GC's state (struct _is's gc, with
     the collecting flag its collector sets), not the runtime state"""
@@ -1943,6 +1960,7 @@ STATE = [
     ('GC_HEAD_INTERNAL', gc_head_internal),
     ('GC_GENERATION0', gc_generation0),
     ('GC_STATE_IN_INTERP', gc_state_in_interp),
+    ('GC_COLLECTING_MARK', gc_collecting_mark),
     ('MONITORING', monitoring),
     ('INTERP_MONITORING_VERSION', interp_monitoring_version),
     ('THREAD_LOCAL_TSTATE', thread_local_tstate),

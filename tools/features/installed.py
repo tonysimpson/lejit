@@ -408,6 +408,7 @@ HEADER_DETECTORS = {
     'CFRAME': cframe,
     'GC_TRACKED_BY_NEXT': gc_tracked_by_next,
     'GC_HEAD_INTERNAL': gc_head_internal,
+    'GC_COLLECTING_MARK': internal(features.gc_collecting_mark),
     'INLINE_CALL_TSTATE_GET': inline_call_tstate_get,
     'LOOKUP_SPECIAL_ID': public('_PyObject_LookupSpecial'),
     'CALL_ONE_ARG': call_one_arg,

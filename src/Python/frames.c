@@ -8744,6 +8744,15 @@ class_changed(PyTypeObject *tp)
        class being freed whatever its tag */
     if (tp->tp_version_tag == 0)
         return 0;
+#if LE_HAS_GC_COLLECTING_MARK && LE_HAS_GC_HEAD_INTERNAL
+    /* the collector clearing a class it found garbage (type_clear) tells
+       of a change too, and the class still has the collector's mark, bit 1
+       of _gc_prev, the word before it. No path relies on that class: the
+       code a frame runs holds each class its guards read, so a class it
+       checked is never garbage */
+    if (((uintptr_t *)tp)[-1] & 2)
+        return 0;
+#endif
     if (hand_off_everything() < 0)
         OUT_OF_MEMORY();
     return 0;
