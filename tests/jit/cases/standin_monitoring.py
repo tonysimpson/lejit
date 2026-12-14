@@ -286,7 +286,9 @@ def other_thread(n):
         r = list(map(thread_turns_on, range(n)))
     finally:
         w.off()
-    return r, w.log
+    # the other thread's return from on() can come before or after this
+    # one goes on
+    return r, [e for e in w.log if e[2] != 'on']
 
 
 def inlined_in_standin(n):
