@@ -28,6 +28,9 @@ struct mergepoint_s {
     /* 0, or 1 + the first block serial that makes dead virtual locals
        real here (dispatcher.c:psyco_make_dead_virtuals_real) */
     unsigned long real_from;
+    /* the blocks compiled here when it reached its cap
+       (vcompiler.c:mp_generalise) */
+    int full_blocks;
     /* a backward jump's target */
     int loop_head;
     /* a back edge here was compiled as a loop, not a pass compiled

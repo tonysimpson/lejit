@@ -141,7 +141,9 @@ fz_internal_expand(void)
    fz_getopc, which leaves it in cmpinternal.hint: only fz_uncompress and
    fz_parse look at it, so states are compared without it */
 #define FZ_OPC_HINT (-3)
-#define FZ_OPC_LINK (-4) /* and the following negative numbers */
+/* a snapshot's facts, read before its top count (fz_top_count) */
+#define FZ_OPC_FACTS (-4)
+#define FZ_OPC_LINK (-5) /* and the following negative numbers */
 
 /* Note: the pseudo-code is built in left-to-right array order,
    but it is intended to be read backwards, thus uncompression creates
@@ -179,6 +181,55 @@ static unsigned long fz_mark_base = 0;
 #define FZ_MARKED(t) \
     ((((unsigned long)(t)) & 1) && (((unsigned long)(t)) >> 1) > fz_mark_base)
 
+/* Facts (PsycoObject.facts) in a snapshot. They follow the top count, so
+   are read before it (fz_top_count): FZ_OPC_FACTS, a word with the number
+   of items the snapshot holds (<< 8) and the number of facts, then each
+   fact, oldest first: a word with its kind and its values' positions, and
+   LE_FACT_BELOW's bound. A value's position is its number in the order
+   items are read (fz_uncompress, compatible_array), which is the reverse
+   of the order fz_compress stores them in. A snapshot keeps the facts
+   whose values it holds, and the state it is taken of keeps only those
+   (psyco_facts_settle), so a replay from it decides as the first compile
+   did. A fact that a value is non-negative becomes its sign, in the
+   state too, as fz_compress stores it. A snapshot with no facts has none
+   of this. */
+#define FZ_FACT_POS_BITS 28
+#define FZ_FACT_POS_MAX ((1L << FZ_FACT_POS_BITS) - 1)
+typedef struct {
+    int n;
+    long items;
+    struct {
+        char kind;
+        long lo, hi, bound;
+    } f[LE_FACTS];
+} fz_facts_t;
+/* the facts fz_top_count read last */
+static fz_facts_t fz_facts;
+/* while fz_compress stores a snapshot of fz_facts_po: the mark each
+   fact's values were given, or 0 */
+static PsycoObject *fz_facts_po = NULL;
+static bool fz_facts_signs;
+static unsigned long fz_facts_mark[LE_FACTS][2];
+
+static void
+fz_fact_seen(vinfo_t *a, unsigned long mark)
+{
+    int j;
+    for (j = 0; j < LE_FACTS; j++) {
+        struct le_fact_s *f = &fz_facts_po->facts[j];
+        if (f->kind == 0)
+            continue;
+        if (f->lo == a && f->lo_serial == a->serial) {
+            fz_facts_mark[j][0] = mark;
+            if (f->kind == LE_FACT_NONNEG && fz_facts_signs &&
+                is_runtime(a->source))
+                a->source = set_rtnonneg(a->source);
+        }
+        if (f->kind == LE_FACT_LT && f->hi == a && f->hi_serial == a->serial)
+            fz_facts_mark[j][1] = mark;
+    }
+}
+
 static void
 fz_compress(vinfo_array_t *aa, PsycoObject *forget)
 {
@@ -200,6 +251,8 @@ fz_compress(vinfo_array_t *aa, PsycoObject *forget)
             int length;
             Source arg;
             a->tmp = FZ_MARK(++cmpinternal.tmp_counter);
+            if (fz_facts_po != NULL)
+                fz_fact_seen(a, cmpinternal.tmp_counter);
             arg = a->source;
             if (is_compiletime(arg)) {
                 sk_incref(CompileTime_Get(arg));
@@ -245,6 +298,124 @@ fz_getopc(void)
     if (result == FZ_OPC_EXT)
         result = (int)fz_getarg();
     return result;
+}
+
+/* the top count of the snapshot being read, its facts read into
+   fz_facts */
+static int
+fz_top_count(void)
+{
+    int opc = fz_getopc();
+    fz_facts.n = 0;
+    if (opc == FZ_OPC_FACTS) {
+        long head = (long)fz_getarg();
+        int j;
+        fz_facts.n = (int)(head & 0xff);
+        fz_facts.items = head >> 8;
+        for (j = 0; j < fz_facts.n; j++) {
+            long w = (long)fz_getarg();
+            fz_facts.f[j].kind = (char)(w & 0xff);
+            fz_facts.f[j].lo = (w >> 8) & FZ_FACT_POS_MAX;
+            fz_facts.f[j].hi = (w >> (8 + FZ_FACT_POS_BITS)) & FZ_FACT_POS_MAX;
+            fz_facts.f[j].bound =
+                fz_facts.f[j].kind == LE_FACT_BELOW ? (long)fz_getarg() : 0;
+        }
+        opc = fz_getopc();
+    }
+    return opc;
+}
+
+/* after fz_compress stored a snapshot of fz_facts_po, its first item
+   marked 'base' + 1: the facts whose values it holds, stored */
+static void
+fz_put_facts(unsigned long base)
+{
+    PsycoObject *po = fz_facts_po;
+    long items = cmpinternal.tmp_counter - base;
+    long word[LE_FACTS], bound[LE_FACTS];
+    char kind[LE_FACTS];
+    int k, n = 0;
+    for (k = 0; k < LE_FACTS; k++) {
+        int j = (po->facts_next + k) % LE_FACTS;
+        struct le_fact_s *f = &po->facts[j];
+        long lo, hi = 0;
+        if (f->kind == 0 || f->kind == LE_FACT_NONNEG ||
+            fz_facts_mark[j][0] == 0 ||
+            (f->kind == LE_FACT_LT && fz_facts_mark[j][1] == 0))
+            continue;
+        lo = items - (long)(fz_facts_mark[j][0] - base);
+        if (f->kind == LE_FACT_LT)
+            hi = items - (long)(fz_facts_mark[j][1] - base);
+        if (items > FZ_FACT_POS_MAX)
+            continue;
+        kind[n] = f->kind;
+        word[n] = f->kind | (lo << 8) | (hi << (8 + FZ_FACT_POS_BITS));
+        bound[n] = f->bound;
+        n++;
+    }
+    if (n == 0)
+        return;
+    for (k = n; k--;) {
+        if (kind[k] == LE_FACT_BELOW)
+            fz_putarg((Source)bound[k]);
+        fz_putarg((Source)word[k]);
+    }
+    fz_putarg((Source)((items << 8) | n));
+    fz_putopc(FZ_OPC_FACTS);
+}
+
+/* the items of 'aa' numbered as fz_compress numbers them, the values at
+   fz_facts' positions put in 'found' */
+static unsigned long fz_bind_counter;
+static void
+fz_bind_walk(vinfo_array_t *aa, vinfo_t *(*found)[2])
+{
+    int i, j;
+    for (i = 0; i < aa->count; i++) {
+        vinfo_t *a = aa->items[i];
+        long pos;
+        if (a == NULL || FZ_MARKED(a->tmp))
+            continue;
+        a->tmp = FZ_MARK(++fz_bind_counter);
+        pos = fz_facts.items - (long)(fz_bind_counter - fz_mark_base);
+        for (j = 0; j < fz_facts.n; j++) {
+            if (fz_facts.f[j].lo == pos)
+                found[j][0] = a;
+            if (fz_facts.f[j].kind == LE_FACT_LT && fz_facts.f[j].hi == pos)
+                found[j][1] = a;
+        }
+        if (!is_compiletime(a->source) && a->array->count > 0)
+            fz_bind_walk(a->array, found);
+    }
+}
+
+/* the facts of 'po' made those in fz_facts, about its values at their
+   positions: 'po' is the state of the snapshot read last */
+static void
+fz_facts_settle(PsycoObject *po)
+{
+    vinfo_t *found[LE_FACTS][2];
+    int j;
+    psyco_facts_forget(po);
+    if (fz_facts.n == 0)
+        return;
+    memset(found, 0, sizeof(found));
+    fz_bind_counter = fz_mark_base;
+    fz_bind_walk(&po->vlocals, found);
+    fz_mark_base = fz_bind_counter;
+    for (j = 0; j < fz_facts.n; j++) {
+        struct le_fact_s *f = &po->facts[j];
+        psyco_assert(
+            found[j][0] != NULL &&
+            (fz_facts.f[j].kind != LE_FACT_LT || found[j][1] != NULL));
+        f->kind = fz_facts.f[j].kind;
+        f->lo = found[j][0];
+        f->lo_serial = f->lo->serial;
+        f->hi = found[j][1];
+        f->hi_serial = f->hi != NULL ? f->hi->serial : 0;
+        f->bound = fz_facts.f[j].bound;
+    }
+    po->facts_next = fz_facts.n % LE_FACTS;
 }
 
 static void
@@ -391,30 +562,37 @@ fz_find_runtimes(vinfo_array_t *aa, FrozenPsycoObject *fpo,
                  fz_find_fn callback, void *extra, bool clear)
 {
     fz_load_fpo(fpo);
-    fz_find_rt1(aa, fz_getopc(), callback, extra);
+    fz_find_rt1(aa, fz_top_count(), callback, extra);
 }
 
+/* the snapshot of 'aa', with the facts of 'facts' about its values if not
+   NULL ('signs': those that a value is non-negative made its sign) */
 static void
-fz_build_forget(FrozenPsycoObject *fpo, vinfo_array_t *aa, PsycoObject *forget)
+fz_build_forget(FrozenPsycoObject *fpo, vinfo_array_t *aa, PsycoObject *forget,
+                PsycoObject *facts, bool signs)
 {
     int opc_size, arg_size;
     signed char *nbuf;
+    unsigned long base = fz_mark_base;
     cmpinternal.buf_opc = cmpinternal.buf_end;
     cmpinternal.buf_args = (Source *)cmpinternal.buf_begin;
     cmpinternal.tmp_counter = fz_mark_base;
+    if (facts != NULL && psyco_facts_any(facts)) {
+        fz_facts_po = facts;
+        fz_facts_signs = signs;
+        memset(fz_facts_mark, 0, sizeof(fz_facts_mark));
+    }
     fz_compress(aa, forget);
     fz_mark_base = cmpinternal.tmp_counter;
     fz_putopc(aa->count);
+    if (fz_facts_po != NULL) {
+        fz_put_facts(base);
+        fz_facts_po = NULL;
+    }
     opc_size = cmpinternal.buf_end - cmpinternal.buf_opc;
     arg_size = ((signed char *)cmpinternal.buf_args) - cmpinternal.buf_begin;
     nbuf = fz_internal_copy(&cmpinternal, arg_size + opc_size);
     fpo->fz_vlocals_opc = (Source *)(nbuf + arg_size);
-}
-
-PSY_INLINE void
-fz_build(FrozenPsycoObject *fpo, vinfo_array_t *aa)
-{
-    fz_build_forget(fpo, aa, NULL);
 }
 
 PSY_INLINE void
@@ -433,7 +611,7 @@ fz_top_array_count(FrozenPsycoObject *fpo)
     if (fpo->fz_vlocals_opc == NULL)
         return 0;
     fz_load_fpo(fpo);
-    result = fz_getopc();
+    result = fz_top_count();
     extra_assert(result >= 0);
     return result;
 }
@@ -442,7 +620,7 @@ PSY_INLINE void
 fz_unfreeze(vinfo_array_t *aa, FrozenPsycoObject *fpo)
 {
     fz_load_fpo_stack(fpo);
-    aa->count = fz_getopc();
+    aa->count = fz_top_count();
     fz_uncompress(aa);
     /* no more pending link should be left */
     extra_assert(cmpinternal.vcilink == &cmpinternal.sentinel);
@@ -453,7 +631,7 @@ fz_release(FrozenPsycoObject *fpo)
 {
     if (fpo->fz_vlocals_opc != NULL) {
         fz_load_fpo(fpo);
-        fz_parse(fz_getopc(),
+        fz_parse(fz_top_count(),
                  true); /* find the beginning of the pseudo-code */
         PyMem_FREE(cmpinternal.buf_args);
     }
@@ -791,12 +969,15 @@ pyc_unshare(pyc_data_t *p)
     PyMem_Free(e);
 }
 
-DEFINEFN
-void
-fpo_build(FrozenPsycoObject *fpo, PsycoObject *po)
+/* fpo_build, keeping the facts of 'facts' (po or NULL); without 'signs',
+   facts that values are non-negative are not made their signs, so the
+   state's values are left as they are */
+static void
+fpo_build_facts(FrozenPsycoObject *fpo, PsycoObject *po, PsycoObject *facts,
+                bool signs)
 {
     /* drops the constants' checked types, which are not in the snapshot */
-    fz_build_forget(fpo, &po->vlocals, po);
+    fz_build_forget(fpo, &po->vlocals, po, facts, signs);
 #if ALL_CHECKS
     {
         long forgotten = psyco_stat_forgotten_types;
@@ -809,6 +990,25 @@ fpo_build(FrozenPsycoObject *fpo, PsycoObject *po)
     SAVE_PROCESSOR_FROZENOBJECT(fpo, po);
     fpo->fz_next_instr = po->pr.next_instr;
     fpo->fz_pyc_data = pyc_share(&po->pr);
+}
+
+DEFINEFN
+void
+fpo_build(FrozenPsycoObject *fpo, PsycoObject *po)
+{
+    fpo_build_facts(fpo, po, po, true);
+}
+
+DEFINEFN void
+psyco_facts_settle(PsycoObject *po, FrozenPsycoObject *fpo)
+{
+    if (fpo->fz_vlocals_opc == NULL) {
+        psyco_facts_forget(po);
+        return;
+    }
+    fz_load_fpo(fpo);
+    fz_top_count();
+    fz_facts_settle(po);
 }
 
 DEFINEFN
@@ -857,6 +1057,7 @@ fpo_unfreeze(FrozenPsycoObject *fpo)
     po->stack_depth = get_stack_depth(fpo);
     RESTORE_PROCESSOR_FROZENOBJECT(fpo, po);
     fz_unfreeze(&po->vlocals, fpo);
+    fz_facts_settle(po);
     fpo_find_regs_array(&po->vlocals, po);
     frozen_copy(&po->pr, fpo->fz_pyc_data);
     po->pr.next_instr = fpo->fz_next_instr;
@@ -956,7 +1157,7 @@ park_freeze(parked_state_t *ps)
     fpo_mark_new(&fz);
     fz.fz_next_instr = po->pr.next_instr;
     fz.fz_pyc_data = pyc_share(&po->pr);
-    fz_build(&fz, &po->vlocals);
+    fz_build_forget(&fz, &po->vlocals, NULL, po, true);
     fz.fz_stuff.fz_stack_depth = po->stack_depth;
     SAVE_PROCESSOR_FROZENOBJECT((&fz), po);
     /* the live part is overwritten from here */
@@ -1072,7 +1273,7 @@ psyco_park_take(FrozenPsycoObject *fpo, PsycoObject *po, CodeBufferObject *b)
             a = a->items[ps->fixpath[i]]->array;
         }
         fz_load_fpo(&ps->fz);
-        slot = fz_slot_at(fz_getopc(), ps->fixpath, 0);
+        slot = fz_slot_at(fz_top_count(), ps->fixpath, 0);
         if (slot == NULL || !is_runtime(*slot) || !is_compiletime(now))
             return false;
     }
@@ -1095,18 +1296,18 @@ psyco_park_take(FrozenPsycoObject *fpo, PsycoObject *po, CodeBufferObject *b)
         signed char *s1, *s2;
         Source *a1, *a2;
         fpo_mark_new(&built);
-        fpo_build(&built, po);
+        fpo_build_facts(&built, po, po, false);
         psyco_assert(built.fz_stuff.fz_stack_depth ==
                          fpo->fz_stuff.fz_stack_depth &&
                      built.fz_next_instr == fpo->fz_next_instr &&
                      built.fz_pyc_data == fpo->fz_pyc_data &&
                      built.fz_last_used_reg == fpo->fz_last_used_reg);
         fz_load_fpo(&built);
-        fz_parse(fz_getopc(), false);
+        fz_parse(fz_top_count(), false);
         a1 = cmpinternal.buf_args;
         s1 = cmpinternal.buf_opc;
         fz_load_fpo(fpo);
-        fz_parse(fz_getopc(), false);
+        fz_parse(fz_top_count(), false);
         a2 = cmpinternal.buf_args;
         s2 = cmpinternal.buf_opc;
         psyco_assert(
@@ -1523,7 +1724,9 @@ respawn_detected(PsycoObject *po, bool kept)
         respawn_check(rs, po);
 #endif
         extra_assert(fz_top_array_count(&codebuf->snapshot) == 0);
-        fpo_build(&codebuf->snapshot, po);
+        /* no facts: a later replay passes here without building it, and
+           must find the state as this one leaves it */
+        fpo_build_facts(&codebuf->snapshot, po, NULL, false);
         le_stub_frame_made(po);
         finished = true;
     }
@@ -2578,6 +2781,9 @@ DEFINEVAR long psyco_stat_fact_drops = 0;
 DEFINEVAR long psyco_stat_layout_promotions = 0;
 #endif
 static bool compatible_drop_unused = false;
+/* the state and merge point psyco_compatible compares */
+static PsycoObject *compatible_po;
+static mergepoint_t *compatible_mp;
 static unsigned long compatible_serial;
 static int compatible_drops;
 
@@ -2589,6 +2795,54 @@ psyco_compile_abandoned(void)
         record_internal_leave();
     compatible_rt_parent = false;
     compatible_drop_unused = le_compiler()->keep_facts = false;
+}
+
+/* Facts at a merge point (vcompiler.h, PsycoObject.facts): a block
+   compiled with facts is entered only by a state that has them all about
+   the values paired with the block's as the compare walks them; one
+   compiled with fewer accepts more states. The block's facts, read from
+   its snapshot, and the live values paired with theirs */
+static fz_facts_t compatible_facts;
+static vinfo_t *compatible_facts_found[LE_FACTS][2];
+
+PSY_INLINE void
+compatible_fact_pair(long pos, vinfo_t *a)
+{
+    int j;
+    for (j = 0; j < compatible_facts.n; j++) {
+        if (compatible_facts.f[j].lo == pos)
+            compatible_facts_found[j][0] = a;
+        if (compatible_facts.f[j].kind == LE_FACT_LT &&
+            compatible_facts.f[j].hi == pos)
+            compatible_facts_found[j][1] = a;
+    }
+}
+
+static bool
+compatible_facts_hold(void)
+{
+    int j;
+    for (j = 0; j < compatible_facts.n; j++) {
+        vinfo_t *lo = compatible_facts_found[j][0];
+        vinfo_t *hi = compatible_facts_found[j][1];
+        int kind = compatible_facts.f[j].kind;
+        if (lo == NULL || (kind == LE_FACT_LT && hi == NULL) ||
+            compatible_po == NULL ||
+            !psyco_fact_known(compatible_po, kind, lo, hi,
+                              compatible_facts.f[j].bound))
+            return false;
+    }
+    return true;
+}
+
+/* a live run-time value the state knows is non-negative, by its sign or
+   a fact */
+static bool
+compatible_nonneg(vinfo_t *a)
+{
+    return (a->source & RunTime_NonNeg) != 0 ||
+           (compatible_po != NULL &&
+            psyco_fact_known(compatible_po, LE_FACT_NONNEG, a, NULL, 0));
 }
 
 static bool
@@ -2629,10 +2883,6 @@ compatible_diff(vinfo_array_t **result, vinfo_t *a)
    known. Those are made here and kept until the compare ends, as a link
    in 'b' may still be resolved against them (fz_compatible_array). */
 static vinfo_array_t *compatible_real_forms = NullArray;
-
-/* the state and merge point psyco_compatible compares */
-static PsycoObject *compatible_po;
-static mergepoint_t *compatible_mp;
 
 /* whether a block compiled at the merge point has a local that holds 'a'
    as a compact block, or held a compact block anywhere but in a local (a
@@ -2806,8 +3056,8 @@ compatible_vinfo(vinfo_t *a, Source bsource, int bcount,
                     /* from 'non-negative' to 'possibly negative' or
                        vice-versa: a source in 'a' which may be negative cannot
                        pass for a source in 'b' which cannot */
-                    if ((a->source & RunTime_NonNeg) == 0 &&
-                        (bsource & RunTime_NonNeg) != 0)
+                    if ((bsource & RunTime_NonNeg) != 0 &&
+                        !compatible_nonneg(a))
                         return false;
                     /* a source in 'a' which is flagged as megamorphic (or
                        forgotten) should not fall back to a source in 'b' which
@@ -3046,6 +3296,8 @@ compatible_array(vinfo_array_t *aa, int count, vinfo_array_t **result,
                     return false;
             }
 
+            if (compatible_facts.n > 0)
+                compatible_fact_pair(cmpinternal.tmp_counter, a);
             cmpinternal.tmp_counter++;
             extra_assert(cmpinternal.tmp_counter <= cmpinternal.vcilink->time);
         }
@@ -3059,9 +3311,16 @@ fz_compatible_array(vinfo_array_t *aa, FrozenPsycoObject *fpo,
                     vcompatible_t *result)
 {
     bool ok;
+    int count;
     fz_load_fpo_stack(fpo);
     compatible_rt_parent = false;
-    ok = compatible_array(aa, fz_getopc(), &result->diff, aa, 0, false);
+    count = fz_top_count();
+    compatible_facts = fz_facts;
+    memset(compatible_facts_found, 0, sizeof(compatible_facts_found));
+    ok = compatible_array(aa, count, &result->diff, aa, 0, false);
+    if (ok && compatible_facts.n > 0 && !compatible_facts_hold())
+        ok = false;
+    compatible_facts.n = 0;
     if (compatible_real_forms != NullArray &&
         !real_forms_release(result->diff) && ok) {
         fz_restore_invariant(fpo);
@@ -3371,7 +3630,7 @@ varies_read_block(struct varies_s *vc, CodeBufferObject *b)
 {
     int n;
     fz_load_fpo(&b->snapshot);
-    n = fz_getopc();
+    n = fz_top_count();
     if (n > vc->cap) {
         int cap = n + 8;
         long *v = PyMem_Realloc(vc->value, cap * (sizeof(long) + 1));
@@ -3584,14 +3843,10 @@ forget_signs(vinfo_array_t *a)
     return changed;
 }
 
-/* No run-time value in the state is known to be non-negative any more (at
-   a loop head's second block, vcompiler.c:psyco_compile). A value known
+/* No run-time value in the state is known to be non-negative any more
+   (at a merge point's cap, vcompiler.c:mp_generalise). A value known
    non-negative can join a block where it isn't, but not the other way
-   round, and the first passes of a loop know signs that later ones don't
-   (a constant made run-time is non-negative, a counter forgotten is not):
-   without this a loop head keeps a block per combination of the signs
-   its values happened to be known with. Returns whether anything
-   changed. */
+   round. Returns whether anything changed. */
 DEFINEFN
 bool
 psyco_forget_signs(PsycoObject *po)
@@ -4039,6 +4294,21 @@ psyco_same_snapshot(FrozenPsycoObject *a, FrozenPsycoObject *b)
         a->fz_last_used_reg != b->fz_last_used_reg ||
         fz_top_array_count(a) != fz_top_array_count(b))
         return false;
+    {
+        fz_facts_t fa;
+        int j;
+        fz_top_array_count(a);
+        fa = fz_facts;
+        fz_top_array_count(b);
+        if (fa.n != fz_facts.n || (fa.n > 0 && fa.items != fz_facts.items))
+            return false;
+        for (j = 0; j < fa.n; j++)
+            if (fa.f[j].kind != fz_facts.f[j].kind ||
+                fa.f[j].lo != fz_facts.f[j].lo ||
+                fa.f[j].hi != fz_facts.f[j].hi ||
+                fa.f[j].bound != fz_facts.f[j].bound)
+                return false;
+    }
     x = array_new(fz_top_array_count(a));
     fz_unfreeze(x, a);
     y = array_new(fz_top_array_count(b));

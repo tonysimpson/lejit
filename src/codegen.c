@@ -134,15 +134,18 @@ static const int inverted_py_op[8];
 /***   facts from comparisons                                  ***/
 
 /* A run-time comparison of ints and the branch on it tell the path that
-   goes on how the operands compare, until the next merge point, where
-   paths that may not know it join (psyco_facts_forget). So 'while i < n:
-   c = s[i]; ... i += 1' with n = len(s) needs no bounds check for s[i] and
-   no overflow check for i + 1. A fact names its values by address and
-   serial and never reads them, as they may have died since. */
+   goes on how the operands compare. They are part of the state: a block's
+   snapshot keeps the facts about the values it holds, and a block compiled
+   with facts is entered only by a state that has them all
+   (dispatcher.c, "facts"). So 'while i < n: c = s[i]; ... i += 1' with
+   n = len(s) needs no bounds check for s[i] and no overflow check for
+   i + 1, also where the test is at the bottom of the loop. A fact names
+   its values by address and serial and never reads them, as they may
+   have died since. */
 
 static void
 fact_add(PsycoObject *po, int kind, vinfo_t *lo, unsigned int lo_serial,
-         vinfo_t *hi, unsigned int hi_serial)
+         vinfo_t *hi, unsigned int hi_serial, long bound)
 {
     struct le_fact_s *f = &po->facts[po->facts_next];
     po->facts_next = (po->facts_next + 1) % LE_FACTS;
@@ -151,26 +154,34 @@ fact_add(PsycoObject *po, int kind, vinfo_t *lo, unsigned int lo_serial,
     f->lo_serial = lo_serial;
     f->hi = hi;
     f->hi_serial = hi_serial;
+    f->bound = bound;
 }
 
-/* whether a fact of that kind about the live 'lo' (and 'hi') holds: lo < hi
-   says lo is below something too */
-static bool
-fact_known(PsycoObject *po, int kind, vinfo_t *lo, vinfo_t *hi)
+/* lo < hi says lo < LONG_MAX too */
+DEFINEFN bool
+psyco_fact_known(PsycoObject *po, int kind, vinfo_t *lo, vinfo_t *hi,
+                 long bound)
 {
     int i;
     for (i = 0; i < LE_FACTS; i++) {
         struct le_fact_s *f = &po->facts[i];
-        if (f->lo != lo || f->lo_serial != lo->serial)
+        if (f->kind == 0 || f->lo != lo || f->lo_serial != lo->serial)
             continue;
         if (kind == LE_FACT_LT ? f->kind == LE_FACT_LT && f->hi == hi &&
                                      f->hi_serial == hi->serial
             : kind == LE_FACT_BELOW
-                ? f->kind == LE_FACT_BELOW || f->kind == LE_FACT_LT
+                ? (f->kind == LE_FACT_BELOW && f->bound <= bound) ||
+                      (f->kind == LE_FACT_LT && bound == LONG_MAX)
                 : f->kind == kind)
             return true;
     }
     return false;
+}
+
+static bool
+fact_known(PsycoObject *po, int kind, vinfo_t *lo, vinfo_t *hi)
+{
+    return psyco_fact_known(po, kind, lo, hi, LONG_MAX);
 }
 
 /* the sign a fact gave the live run-time 'v', put in its source */
@@ -236,15 +247,17 @@ compared_learn(PsycoObject *po, condition_code_t cc_known_true)
         if (is_unsigned) {
             /* a <u k for k >= 0: 0 <= a < k */
             if (k > 0 && (base == Py_LT || (base == Py_LE && k < LONG_MAX))) {
-                fact_add(po, LE_FACT_NONNEG, c->a, c->a_serial, NULL, 0);
-                fact_add(po, LE_FACT_BELOW, c->a, c->a_serial, NULL, 0);
+                fact_add(po, LE_FACT_NONNEG, c->a, c->a_serial, NULL, 0, 0);
+                fact_add(po, LE_FACT_BELOW, c->a, c->a_serial, NULL, 0,
+                         base == Py_LT ? k : k + 1);
             }
             return;
         }
         if ((base == Py_GE && k >= 0) || (base == Py_GT && k >= -1))
-            fact_add(po, LE_FACT_NONNEG, c->a, c->a_serial, NULL, 0);
+            fact_add(po, LE_FACT_NONNEG, c->a, c->a_serial, NULL, 0, 0);
         else if (base == Py_LT || (base == Py_LE && k < LONG_MAX))
-            fact_add(po, LE_FACT_BELOW, c->a, c->a_serial, NULL, 0);
+            fact_add(po, LE_FACT_BELOW, c->a, c->a_serial, NULL, 0,
+                     base == Py_LT ? k : k + 1);
         return;
     }
     if (base == Py_LT) {
@@ -252,11 +265,11 @@ compared_learn(PsycoObject *po, condition_code_t cc_known_true)
         if (is_unsigned && c->immed < 0)
             return;
         if (is_unsigned)
-            fact_add(po, LE_FACT_NONNEG, c->a, c->a_serial, NULL, 0);
-        fact_add(po, LE_FACT_LT, c->a, c->a_serial, c->b, c->b_serial);
+            fact_add(po, LE_FACT_NONNEG, c->a, c->a_serial, NULL, 0, 0);
+        fact_add(po, LE_FACT_LT, c->a, c->a_serial, c->b, c->b_serial, 0);
     }
     else if (base == Py_GT && !is_unsigned)
-        fact_add(po, LE_FACT_LT, c->b, c->b_serial, c->a, c->a_serial);
+        fact_add(po, LE_FACT_LT, c->b, c->b_serial, c->a, c->a_serial, 0);
 }
 
 /* v1 base_py_op v2 for run-time v1 and v2, where facts tell; else

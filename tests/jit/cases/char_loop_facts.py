@@ -1,5 +1,5 @@
 # What a run-time comparison of ints shows the path after its branch
-# (codegen.c "facts"), and the signs a loop head keeps (vcompiler.c): a
+# (codegen.c "facts"), and the signs a loop head keeps: a
 # character loop's 'i < n' with n = len(s) leaves out the bounds check of
 # s[i] and the overflow check of 'i += 1', and a counter that only grows
 # needs no test for a negative index. Loops whose bound is and isn't the
