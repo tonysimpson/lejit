@@ -502,6 +502,39 @@ generic:
     return psyco_generic_call(po, s->cfunc, CfCommonNewRefPyObject, "v", self);
 }
 
+/* after a rich comparison method: its result, or inlined into COMPARE_OP,
+   what the instruction pushes, the rest of do_richcompare run where the
+   method declined ('no' the op, and STEP_TO_BOOL) */
+#define STEP_TO_BOOL 8
+static vinfo_t *
+result_truth(PsycoObject *po, vinfo_t *r);
+
+static vinfo_t *
+richcompare_step(PsycoObject *po, vinfo_t *r, long no, vinfo_t **saved,
+                 bool inlined)
+{
+    vinfo_t *t, *b;
+    condition_code_t cc;
+    r = not_implemented(po, r);
+    if (!inlined || r == NULL)
+        return r;
+    if (IS_NOTIMPLEMENTED(r)) {
+        vinfo_decref(r, po);
+        r = PsycoObject_RichCompareRest(po, saved[0], saved[1], (int)(no & 7));
+        if (r == NULL)
+            return NULL;
+    }
+    if (!(no & STEP_TO_BOOL))
+        return r;
+    t = result_truth(po, r);
+    if (t == NULL)
+        return NULL;
+    cc = integer_non_null(po, t);
+    b = cc == CC_ERROR ? NULL : PsycoBool_FromCondition(po, cc);
+    vinfo_decref(t, po);
+    return b;
+}
+
 /* slot_tp_richcompare: call_unbound with a method found, else
    NotImplemented */
 static vinfo_t *
@@ -509,6 +542,7 @@ pslot_tp_richcompare(PsycoObject *po, vinfo_t *self, vinfo_t *other, long op)
 {
     PyTypeObject *ts = Psyco_KnownType(self);
     PyObject *m = NULL;
+    struct inline_step_s step;
     if (ts == NULL || op < 0 || op > 5 || po->pr.class_unchecked)
         goto generic;
     switch (special_method(po, ts, (char *)&ts->tp_richcompare + op,
@@ -522,7 +556,18 @@ pslot_tp_richcompare(PsycoObject *po, vinfo_t *self, vinfo_t *other, long op)
     }
     if (m == NULL)
         return psyco_vi_NotImplemented();
-    return not_implemented(po, call_special(po, m, self, other));
+    step.fn = richcompare_step;
+    step.no =
+        op |
+        ((po->pr.inline_tail & LE_INLINE_CONT_TO_BOOL) ? STEP_TO_BOOL : 0);
+    step.nsaved = 2;
+    step.saved[0] = self;
+    step.saved[1] = other;
+    return psyco_call_with_step(
+        po, m, self, &other, 1, &step,
+        (po->pr.inline_tail & LE_INLINE_CONT_OP) &&
+            po->pr.inline_op == (const void *)PsycoObject_RichCompare &&
+            po->pr.inline_a == self && po->pr.inline_b == other);
 generic:
     return psyco_generic_call(po, slot_tp_richcompare,
                               CfCommonCheckNotImplemented, "vvl", self, other,

@@ -130,6 +130,9 @@
 /* CONTAINS_OP's __contains__ (with _OP): its result's truth pushed as a
    bool, inverted for 'not in' (this flag) */
 #define LE_INLINE_CONT_NOT_IN (1 << 29)
+/* COMPARE_OP's rich comparison method (with _OP): its result pushed, as
+   bool() of it where the instruction asks for one (this flag) */
+#define LE_INLINE_CONT_TO_BOOL (1 << 30)
 
 /* A generator or coroutine compiled into its consumer has two more
    slots, after its free variables and before the stack: what YIELD_VALUE

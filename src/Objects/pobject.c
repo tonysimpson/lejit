@@ -9628,6 +9628,14 @@ changed: /* a heap type's slot is not what was compiled, or may not be, or
                               "vvl", v, w, (long)op);
 }
 
+DEFINEFN vinfo_t *
+PsycoObject_RichCompareRest(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op)
+{
+    return psyco_generic_call(po, cimpl_richcompare_rest,
+                              CfCommonNewRefPyObject, "vvlll", v, w, (long)op,
+                              1L, 0L);
+}
+
 /* object.c:do_richcompare. The slots have run; their default must not run
    them again. */
 DEFINEFN vinfo_t *

@@ -8173,7 +8173,17 @@ compile_compares(PsycoObject *po, int opcode, int oparg, int target,
     switch (opcode) {
 #if LE_HAS_CMP_OUTCOME
         case COMPARE_OP:
+            /* a Python rich comparison method may be inlined, its body
+               returning into the instruction's end */
+            if (oparg != PyCmp_EXC_MATCH) {
+                po->pr.inline_tail = LE_INLINE_CONT_OP | 2;
+                po->pr.inline_op = (const void *)PsycoObject_RichCompare;
+                po->pr.inline_a = NTOP(2);
+                po->pr.inline_b = NTOP(1);
+            }
             x = cmp_outcome(po, oparg, NTOP(2), NTOP(1));
+            po->pr.inline_tail = 0;
+            po->pr.inline_op = NULL;
             if (x == NULL)
                 break;
             POP_DECREF();
@@ -8182,8 +8192,19 @@ compile_compares(PsycoObject *po, int opcode, int oparg, int target,
             goto fine;
 #else
         case COMPARE_OP:
+            /* a Python rich comparison method may be inlined, its body
+               returning into the instruction's end */
+            po->pr.inline_tail = LE_INLINE_CONT_OP | 2 |
+                                 (LE_HAS_COMPARE_OP_SHIFT_5 && (oparg & 16)
+                                      ? LE_INLINE_CONT_TO_BOOL
+                                      : 0);
+            po->pr.inline_op = (const void *)PsycoObject_RichCompare;
+            po->pr.inline_a = NTOP(2);
+            po->pr.inline_b = NTOP(1);
             x = PsycoObject_RichCompare(po, NTOP(2), NTOP(1),
                                         LE_COMPARE_OP(oparg));
+            po->pr.inline_tail = 0;
+            po->pr.inline_op = NULL;
             if (x == NULL)
                 break;
             /* the bit that asks for bool() of the result */
