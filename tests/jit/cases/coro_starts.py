@@ -645,7 +645,9 @@ CASES = [
     ('origins', [(1,)], {}),
     ('frame_generator', [(1,)], {}),
     ('thrown', [(1,)], {}),
-    ('collected', [(1,)], {}),
+    ('collected', [(1,)],
+     {'timeout': (60, 'gc.get_objects() hands the body to ceval, which runs '
+                      'its scan of every object for the rest of each call')}),
     ('handler_kinds', [(1,)], {}),
     ('handler_resumed', [(1,)], {}),
     ('suspended_referents', [(1,)],
@@ -656,10 +658,11 @@ CASES = [
 
 # accepted differences of snapshot frames (snapshot_frames.py)
 from snapshot_frames import marked, IDENTITY
-CASES = marked(CASES, {
-    'handler_resumed': IDENTITY,
-    'realised': IDENTITY,
-})
+CASES = marked(CASES, {'realised': IDENTITY})
+# where frames are frame objects, the one a handler's body is handed to
+# ceval in is the one its reads gave
+if not FRAME_OBJECTS:
+    CASES = marked(CASES, {'handler_resumed': IDENTITY})
 
 # where frames have no f_generator, the case gets None either way
 if hasattr(types.FrameType, 'f_generator'):
