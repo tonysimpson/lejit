@@ -275,7 +275,10 @@ CASES = [
 ]
 
 # accepted differences of snapshot frames (snapshot_frames.py)
-from snapshot_frames import marked, DEAD
+# 'out' read through f_locals is kept in out, and shown after the return
+from snapshot_frames import marked, DEAD, GONE
 CASES = marked(CASES, {
     'traceback_frame': DEAD,
+    'in_loop': GONE,
+    'dead_values_in_loop': GONE,
 })

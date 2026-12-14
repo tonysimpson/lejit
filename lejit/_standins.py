@@ -145,7 +145,11 @@ def _map_init(self, args, kwargs):
 
 
 def _map_next(func, iters, strict):
-    return func(*_next_each(iters, strict, _MAP_SHORTER, _MAP_LONGER))
+    items = _next_each(iters, strict, _MAP_SHORTER, _MAP_LONGER)
+    r = func(*items)
+    # map_next lets its items go first to last; a list's last goes first
+    items.reverse()
+    return r
 
 
 @standin(builtins.map)
