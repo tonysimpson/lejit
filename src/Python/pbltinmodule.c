@@ -542,6 +542,9 @@ python_next(PsycoObject *po, PyTypeObject *tp, vinfo_t *it, vinfo_t **r)
 static vinfo_t *
 builtin_repr(PsycoObject *po, vinfo_t *module, vinfo_t *obj)
 {
+    /* a class's own __repr__ is called directly */
+    if (Psyco_NeedType(po, obj) == NULL)
+        return NULL;
     return PsycoObject_Repr(po, obj);
 }
 
@@ -550,7 +553,10 @@ builtin_repr(PsycoObject *po, vinfo_t *module, vinfo_t *obj)
 static vinfo_t *
 builtin_format(PsycoObject *po, vinfo_t *module, vinfo_t *vargs)
 {
-    switch (nargs_between(vargs, 1, 2)) {
+    int nargs = nargs_between(vargs, 1, 2);
+    if (nargs > 0 && Psyco_NeedType(po, ARG(0)) == NULL)
+        return NULL;
+    switch (nargs) {
         case 1:
             return PsycoObject_Format(po, ARG(0), NULL);
         case 2:

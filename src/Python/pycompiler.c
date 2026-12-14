@@ -9417,6 +9417,9 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
             vinfo_t *fmt_spec = have_fmt_spec ? TOP() : NULL;
             vinfo_t *value = NTOP(1 + have_fmt_spec);
             vinfo_t *result;
+            /* a class's own method is called directly */
+            if (Psyco_NeedType(po, value) == NULL)
+                break;
             switch (which_conversion) {
                 case 0x0: /* FVC_NONE */
                     break;
@@ -9461,6 +9464,8 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
             PyObject *(*conv_fn)(PyObject *) = oparg == 1   ? PyObject_Str
                                                : oparg == 2 ? PyObject_Repr
                                                             : PyObject_ASCII;
+            if (Psyco_NeedType(po, TOP()) == NULL)
+                break;
             if (conv_fn == PyObject_Str)
                 x = PsycoObject_Str(po, TOP());
             else if (conv_fn == PyObject_Repr)
