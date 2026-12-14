@@ -52,6 +52,8 @@ psy_rangeobject_init(void); /* Objects/prangeobject.c */
 EXTERNFN void
 psy_setobject_init(void); /* Objects/psetobject.c */
 EXTERNFN void
+psy_searchobject_init(void); /* Objects/psearch.c */
+EXTERNFN void
 psy_sliceobject_init(void); /* Objects/psliceobject.c */
 EXTERNFN void
 psy_excobject_init(void); /* Objects/pexcobject.c */

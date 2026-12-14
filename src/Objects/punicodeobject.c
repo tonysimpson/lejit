@@ -19,6 +19,7 @@
 #include "piterobject.h"
 #include "plistobject.h"
 #include "plongobject.h"
+#include "psearch.h"
 #include "psliceobject.h"
 #include "pconvert.h"
 #include "pmethodobject.h"
@@ -1442,6 +1443,9 @@ static vinfo_t *
 punicode_contains(PsycoObject *po, vinfo_t *str, vinfo_t *sub)
 {
     PyTypeObject *tp;
+    vinfo_t *r;
+    if (PsycoSearch_Contains(po, str, sub, &r))
+        return r;
     if (is_view(str) && (tp = Psyco_KnownType(sub)) != NULL &&
         PyType_IsSubtype(tp, &PyUnicode_Type)) {
         vinfo_t **a = str->array->items;

@@ -66,7 +66,9 @@ super(C, cls).__new__(cls) (new_in_classmethod); or instances of a class
 with __slots__ made by a class call (slots_point), linked and walked
 (slots_tree), made by object.__new__ with members left unset, read by
 getattr() and hasattr() and deleted (slots_unset), and made by a class
-method of a class whose metaclass is abc.ABCMeta (abc_classmethod).
+method of a class whose metaclass is abc.ABCMeta (abc_classmethod); or a
+slice and a strip searched by startswith, endswith, find, rfind, count and
+`in` (str_search).
 Counts the object
 allocator's allocations outside compiles (testing.c:le_allocs_begin), and
 blocks made real, after the loops are warm. That is speed, not a result:
@@ -863,6 +865,22 @@ class Checked:
         object.__setattr__(self, name, value)
 
 
+def str_search(n):
+    # startswith, endswith, find, rfind, count and 'in' on a slice and a
+    # strip, searched without making them real; results as words
+    s = 'key = value; other = thing'
+    c = 0
+    for i in range(n):
+        v = s[i % 4:]
+        w = v.strip('k ')
+        if v.startswith('ey') or w.endswith(('ing', 'x')):
+            c += 1
+        if '=' in v:
+            c += v.find('=') + v.rfind('e', 1, -1) + w.count('e')
+        c += w.find('val', 2) + v.count('th')
+    return c
+
+
 def setattr_hook(n):
     c = 0
     for i in range(n):
@@ -1030,7 +1048,8 @@ LOOPS = [fast_class, point, contains_hash, id_compare, id_compact_tree, for_gene
          with_block,
          hasattr_block, del_block, setattr_hook, instance_set, hashed_set,
          class_read, super_init, frozen_dataclass, own_new, new_in_classmethod,
-         slots_point, slots_mixed, slots_tree, slots_unset, abc_classmethod]
+         slots_point, slots_mixed, slots_tree, slots_unset, abc_classmethod,
+         str_search]
 # loops that make a block real each pass for now: not checked for it
 MAKE_REAL = {branched_init}
 allocating = 0

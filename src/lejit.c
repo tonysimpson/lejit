@@ -47,6 +47,7 @@ initialize_all_files(void)
     psy_typeobject_init();
     psy_convert_init();
     psy_unicodeobject_init();
+    psy_searchobject_init();
     psy_weakrefobject_init();
     psyco_initmath();
     codemanager_init();
