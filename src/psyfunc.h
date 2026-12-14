@@ -3,6 +3,7 @@
 
 #include "psyco.h"
 #include "vcompiler.h"
+#include "bytecode.h"
 #include <compile.h> /* for PyCodeObject */
 
 /* Encode a call to the given Python function, compiling it as needed. */
@@ -58,17 +59,28 @@ struct inline_step_s {
     int nsaved;
     vinfo_t *saved[LE_CONT_MAX_SAVED];
 };
+/* the instruction being compiled at po's level */
+static inline le_instr_t
+le_instr_here(PsycoObject *po)
+{
+    return le_instr(le_code(po->pr.co), po->pr.next_instr);
+}
 /* Around an operation 'op' (the Psyco function that compiles it) on 'a'
    and 'b' (b NULL where it has one operand, or next()'s default): a
    special method it calls for them may have its body inlined, returning
-   into the instruction with tail 'tail' (pr.inline_tail). After it,
-   le_inline_end puts back 'tail', the tail before le_inline_set (0 for
-   an instruction's own operation), unless a call took it. */
+   into the instruction, which pops 'tail' (pr.inline_tail, with what an
+   exception leaving the body does) and does 'kind' with the result
+   (bytecode.h:le_cont_kind, which a checked build compares with the
+   instruction's). After it, le_inline_end puts back 'tail', the tail
+   before le_inline_set (0 for an instruction's own operation), unless a
+   call took it. */
 static inline void
-le_inline_set(PsycoObject *po, int tail, const void *op, vinfo_t *a,
+le_inline_set(PsycoObject *po, int kind, int tail, const void *op, vinfo_t *a,
               vinfo_t *b)
 {
-    po->pr.inline_tail = tail;
+    extra_assert(le_cont_kind(le_instr_here(po).op) == kind);
+    (void)kind;
+    po->pr.inline_tail = LE_INLINE_CONT_RETURNS | tail;
     po->pr.inline_op = op;
     po->pr.inline_a = a;
     po->pr.inline_b = b;
@@ -88,6 +100,14 @@ le_inline_for(PsycoObject *po, const void *op, vinfo_t *a, vinfo_t *b)
 {
     return po->pr.inline_tail != 0 && po->pr.inline_op == op &&
            po->pr.inline_a == a && (b == NULL || po->pr.inline_b == b);
+}
+/* whether the instruction being compiled is a call whose tail no call has
+   taken yet: a call made for it may return into it */
+static inline bool
+le_inline_call(PsycoObject *po)
+{
+    return po->pr.inline_tail != 0 &&
+           le_cont_kind(le_instr_here(po).op) == LE_CONT_KIND_CALL;
 }
 /* The direct call f(self, *args) of a special method, compiled
    separately, with 'step' applied to its result; with 'inline_ok' (the

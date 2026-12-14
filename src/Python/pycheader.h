@@ -80,8 +80,11 @@
    - the tail: 0 for a generator compiled into its loop, whose FOR_ITER is
      compiled again with the value (psyfunc.c:psyco_gen_inline_next);
      else the number of stack items the instruction pops, under the flags
-     of what it had done before the call, which hold when it ends with the
-     result pushed (pycompiler.c:psyco_pycompiler_mainloop);
+     below: what an exception leaving the level does, and what the
+     instruction had done before the call, which hold when it ends
+     (pycompiler.c:psyco_pycompiler_mainloop). The instruction, fixed by
+     LOC_INLINE_CO and LOC_INLINE_NEXT_INSTR, says what it does with the
+     result (bytecode.h:le_cont_kind);
    - the step run on the result first (psyfunc.h:inline_step_fn), or 0
      where the result is the instruction's;
    - the step's number, which the step reads as it likes;
@@ -92,50 +95,25 @@
 #define LE_CONT_SAVED 3
 
 #define LE_INLINE_CONT_POPS 0xffff
-#define LE_INLINE_CONT_CALL (1 << 16)     /* a CALL_*: call_ended */
-#define LE_INLINE_CONT_PYTHON (1 << 17)   /* pr.python_call */
-#define LE_INLINE_CONT_BLOCKING (1 << 19) /* po->blocking_call */
-#define LE_INLINE_CONT_OP (1 << 20)       /* an operator: its result pushed */
-/* FOR_ITER's __next__: its result pushed, and a StopIteration it raises
-   ends the loop (pycompiler.c:psyco_pycompiler_mainloop) */
-#define LE_INLINE_CONT_ITER (1 << 21)
-/* next(it, default)'s __next__ (a CALL_*'s tail): a StopIteration it
-   raises gives the default, its step's saved value, as the call's
-   result (pycompiler.c:psyco_pycompiler_mainloop) */
-#define LE_INLINE_CONT_STOP (1 << 22)
-/* UNPACK_SEQUENCE's __next__: the instruction is compiled again, its
-   result taken in or, for a StopIteration it raises, its iterator ended
-   (pycompiler.c:unpack_iterated) */
-#define LE_INLINE_CONT_AGAIN (1 << 23)
-/* STORE_ATTR's and DELETE_ATTR's __setattr__ or __delattr__ (with _OP):
-   its result dropped, nothing pushed */
-#define LE_INLINE_CONT_DROP (1 << 24)
-/* LOAD_METHOD's (with _OP): its result pushed with the NULL of an
-   attribute that is not a method */
-#define LE_INLINE_CONT_WITH_NULL (1 << 25)
-/* LOAD_ATTR's or LOAD_METHOD's __getattr__ (with _OP): an exception it
-   raises gets PyObject_GetAttr's AttributeError context, of the owner and
-   name its step saves
-   (pycompiler.c:psyco_pycompiler_mainloop) */
-#define LE_INLINE_CONT_ATTR_ERROR (1 << 26)
-/* hasattr's or getattr(o, name, default)'s __getattr__ (a CALL_*'s
-   tail): an AttributeError it raises gives its step's saved value, False
-   or the default, as the call's result
-   (pycompiler.c:psyco_pycompiler_mainloop) */
-#define LE_INLINE_CONT_ABSENT (1 << 27)
-/* GET_ITER's __iter__ (with _OP): its result pushed, with the index
-   GET_ITER leaves above it where it leaves one */
-#define LE_INLINE_CONT_GET_ITER (1 << 28)
-/* CONTAINS_OP's __contains__ (with _OP): its result's truth pushed as a
-   bool, inverted for 'not in' (this flag) */
-#define LE_INLINE_CONT_NOT_IN (1 << 29)
-/* COMPARE_OP's rich comparison method (with _OP): its result pushed, as
-   bool() of it where the instruction asks for one (this flag) */
-#define LE_INLINE_CONT_TO_BOOL (1 << 30)
-/* a truth test's __bool__ (with _OP): the instruction is compiled again,
-   its operand replaced by the bool the method gave
-   (pycompiler.c:psyco_pycompiler_mainloop) */
-#define LE_INLINE_CONT_TRUTH ((int)(1U << 31))
+/* set wherever the result returns into the instruction, which says what
+   it does with it (bytecode.h:le_cont_kind); not for a generator compiled
+   into its loop */
+#define LE_INLINE_CONT_RETURNS (1 << 16)
+/* what an exception leaving the inlined level does
+   (pycompiler.c:psyco_pycompiler_mainloop), one of: */
+#define LE_INLINE_CONT_EXC (3 << 17)
+/* LOAD_ATTR's or LOAD_METHOD's __getattr__: it gets PyObject_GetAttr's
+   AttributeError context, of the owner and name its step saves */
+#define LE_INLINE_CONT_ATTR_ERROR (1 << 17)
+/* next(it, default)'s __next__ (a call's tail): a StopIteration gives the
+   default, its step's saved value, as the call's result */
+#define LE_INLINE_CONT_STOP (2 << 17)
+/* hasattr's or getattr(o, name, default)'s __getattr__ (a call's tail):
+   an AttributeError gives its step's saved value, False or the default,
+   as the call's result */
+#define LE_INLINE_CONT_ABSENT (3 << 17)
+#define LE_INLINE_CONT_PYTHON (1 << 19)   /* pr.python_call */
+#define LE_INLINE_CONT_BLOCKING (1 << 20) /* po->blocking_call */
 
 /* A generator or coroutine compiled into its consumer has two more
    slots, after its free variables and before the stack: what YIELD_VALUE
@@ -299,8 +277,8 @@ typedef struct {
     int stack_base;  /* number of items before the stack in LOC_LOCALS_PLUS */
     int stack_level; /* see note below */
     int inline_tail; /* the tail (LE_CONT_TAIL) of the instruction being
-                        compiled, LE_INLINE_CONT_CALL, _OP or _ITER with the
-                        stack items it pops, or 0: its call may be inlined, and
+                        compiled, LE_INLINE_CONT_RETURNS with the stack
+                        items it pops, or 0: its call may be inlined, and
                         returns into the instruction (LOC_INLINE_CONT);
                         read and cleared by the first Python call it
                         reaches */

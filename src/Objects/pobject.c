@@ -2520,7 +2520,7 @@ call_hook(PsycoObject *po, PyObject *f, vinfo_t *obj, vinfo_t **args, int n,
     /* hasattr's or getattr's with a default (PsycoObject_LookupAttrHook):
        the name, then the default, NULL for hasattr's False */
     if (inline_ok && op == (const void *)PsycoObject_LookupAttr &&
-        (po->pr.inline_tail & LE_INLINE_CONT_ABSENT)) {
+        (po->pr.inline_tail & LE_INLINE_CONT_EXC) == LE_INLINE_CONT_ABSENT) {
         step.no = po->pr.inline_dflt == NULL;
         step.nsaved = 1;
         if (step.no) {
@@ -2531,13 +2531,15 @@ call_hook(PsycoObject *po, PyObject *f, vinfo_t *obj, vinfo_t **args, int n,
         step.saved[0] = step.no ? made : po->pr.inline_dflt;
     }
     if (inline_ok && context && LE_HAS_GETATTR_SETS_ERROR_CONTEXT) {
+        extra_assert(!(po->pr.inline_tail & LE_INLINE_CONT_EXC));
         po->pr.inline_tail |= LE_INLINE_CONT_ATTR_ERROR;
         step.nsaved = 2;
         step.saved[0] = obj;
         step.saved[1] = args[0];
     }
     r = psyco_call_with_step(po, f, obj, args, n, &step, inline_ok);
-    po->pr.inline_tail &= ~LE_INLINE_CONT_ATTR_ERROR;
+    if ((po->pr.inline_tail & LE_INLINE_CONT_EXC) == LE_INLINE_CONT_ATTR_ERROR)
+        po->pr.inline_tail &= ~LE_INLINE_CONT_EXC;
     vinfo_xdecref(made, po);
     return r;
 }

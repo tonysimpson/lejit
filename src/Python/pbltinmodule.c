@@ -236,8 +236,8 @@ lookup_attr(PsycoObject *po, vinfo_t *obj, vinfo_t *name, vinfo_t *dflt)
     int tail = po->pr.inline_tail;
     vinfo_t *v, *r;
     bool absent;
-    if (tail & LE_INLINE_CONT_CALL) {
-        le_inline_set(po, tail | LE_INLINE_CONT_ABSENT,
+    if (le_inline_call(po)) {
+        le_inline_set(po, LE_CONT_KIND_CALL, tail | LE_INLINE_CONT_ABSENT,
                       (const void *)PsycoObject_LookupAttr, obj, name);
         po->pr.inline_dflt = dflt;
     }
@@ -320,8 +320,9 @@ builtin_hash(PsycoObject *po, vinfo_t *module, vinfo_t *obj)
     int tail = po->pr.inline_tail;
     /* a Python __hash__ may be inlined as the call's whole result, its
        step making the int (ptypeobject.c:hash_step) */
-    if (tail & LE_INLINE_CONT_CALL)
-        le_inline_set(po, tail, (const void *)PsycoObject_Hash, obj, NULL);
+    if (le_inline_call(po))
+        le_inline_set(po, LE_CONT_KIND_CALL, tail,
+                      (const void *)PsycoObject_Hash, obj, NULL);
     x = PsycoObject_Hash(po, obj);
     le_inline_end(po, tail);
     if (x == NULL) {
@@ -528,8 +529,9 @@ builtin_len(PsycoObject *po, vinfo_t *module, vinfo_t *obj)
     int tail = po->pr.inline_tail;
     /* a Python __len__ may be inlined as the call's whole result, its
        step making the int (ptypeobject.c:len_step) */
-    if (tail & LE_INLINE_CONT_CALL)
-        le_inline_set(po, tail, (const void *)PsycoObject_Length, obj, NULL);
+    if (le_inline_call(po))
+        le_inline_set(po, LE_CONT_KIND_CALL, tail,
+                      (const void *)PsycoObject_Length, obj, NULL);
     x = PsycoObject_Length(po, obj);
     le_inline_end(po, tail);
     return x;
@@ -604,8 +606,8 @@ builtin_next(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)
             return psyco_gen_next(po, ARG(0));
         /* with a default, __next__ may be inlined only as the call's
            whole result, its StopIteration giving the default */
-        if (nargs == 2 && (tail & LE_INLINE_CONT_CALL))
-            le_inline_set(po, tail | LE_INLINE_CONT_STOP,
+        if (nargs == 2 && le_inline_call(po))
+            le_inline_set(po, LE_CONT_KIND_CALL, tail | LE_INLINE_CONT_STOP,
                           (const void *)PsycoIter_Next, ARG(0), ARG(1));
         found = python_next(po, tp, ARG(0), &r);
         le_inline_end(po, tail);

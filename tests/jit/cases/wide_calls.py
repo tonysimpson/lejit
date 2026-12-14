@@ -120,6 +120,20 @@ def c_methods(n):
     return out
 
 
+# a call of more values than an inlined call's tail can count: up to 3.10
+# one instruction pops them all (from 3.11 they go in a tuple first)
+def counted(*args):
+    return len(args), args[0], args[-1]
+
+
+exec('def popped_all(x):\n    return counted(' + ', '.join(['x'] * 70000) +
+     ')\n')
+
+
+def over_tail(n):
+    return [popped_all(i) for i in range(n)]
+
+
 CASES = [
     ('widths', [(1,), (12,)], {}),
     ('keywords', [(1,), (8,)], {}),
@@ -127,4 +141,5 @@ CASES = [
     ('functions', [(1,), (9,)], {}),
     ('errors', [(1,), (7,)], {}),
     ('c_methods', [(1,), (6,)], {}),
+    ('over_tail', [(1,), (6,)], {}),
 ]

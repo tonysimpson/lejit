@@ -669,6 +669,57 @@ le_op_flags(int op)
     return 0;
 }
 
+/* What an instruction does with the result of a call that returns into
+   it, an inlined body's (pycompiler.c:psyco_pycompiler_mainloop), op being
+   le_instr's: */
+/* pushed, the instruction's operands popped */
+#define LE_CONT_KIND_PUSH 0
+/* a call's (pycompiler.c:call_ended) */
+#define LE_CONT_KIND_CALL 1
+/* dropped: STORE_ATTR's __setattr__, STORE_SUBSCR's __setitem__ */
+#define LE_CONT_KIND_DROP 2
+/* pushed with the NULL of an attribute that is not a method */
+#define LE_CONT_KIND_WITH_NULL 3
+/* pushed, with the index GET_ITER leaves above it where it leaves one */
+#define LE_CONT_KIND_GET_ITER 4
+/* a truth test's __bool__: the instruction compiled again, its operand
+   replaced by the bool the method gave */
+#define LE_CONT_KIND_TRUTH 5
+/* FOR_ITER's __next__: pushed, and a StopIteration it raises ends the
+   loop */
+#define LE_CONT_KIND_ITER 6
+/* UNPACK_SEQUENCE's __next__: the instruction compiled again, its result
+   taken in or, for a StopIteration it raises, its iterator ended
+   (pycompiler.c:unpack_iterated) */
+#define LE_CONT_KIND_AGAIN 7
+
+static inline int
+le_cont_kind(int op)
+{
+    switch (op) {
+        case STORE_ATTR:
+        case DELETE_ATTR:
+        case STORE_SUBSCR:
+        case DELETE_SUBSCR:
+            return LE_CONT_KIND_DROP;
+        case LOAD_METHOD:
+            return LE_CONT_KIND_WITH_NULL;
+        case GET_ITER:
+            return LE_CONT_KIND_GET_ITER;
+        case POP_JUMP_IF_FALSE:
+        case POP_JUMP_IF_TRUE:
+        case UNARY_NOT:
+        case TO_BOOL:
+            return LE_CONT_KIND_TRUTH;
+        case FOR_ITER:
+            return LE_CONT_KIND_ITER;
+        case UNPACK_SEQUENCE:
+            return LE_CONT_KIND_AGAIN;
+    }
+    return le_op_flags(op) & LE_OPF_CALL ? LE_CONT_KIND_CALL
+                                         : LE_CONT_KIND_PUSH;
+}
+
 /* the rich comparison COMPARE_OP with argument arg makes */
 #if LE_HAS_COMPARE_OP_SHIFT_5
 #define LE_COMPARE_OP(arg) ((arg) >> 5)
@@ -677,6 +728,8 @@ le_op_flags(int op)
 #else
 #define LE_COMPARE_OP(arg) (arg)
 #endif
+/* whether COMPARE_OP with argument arg pushes bool() of what it makes */
+#define LE_COMPARE_OP_TO_BOOL(arg) (LE_HAS_COMPARE_OP_SHIFT_5 && ((arg) & 16))
 
 /* the index in co_names of the name LOAD_GLOBAL with argument arg loads,
    and whether it pushes a NULL under the global */

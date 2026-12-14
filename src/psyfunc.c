@@ -910,13 +910,16 @@ psyco_inline_continue(PsycoObject *po, vinfo_t *cont, vinfo_t *r)
     inline_step_fn fn =
         (inline_step_fn)CompileTime_Get(items[LE_CONT_STEP]->source)->value;
     long tail = CompileTime_Get(items[LE_CONT_TAIL]->source)->value;
+    int kind;
     if (fn == NULL)
         return r;
-    /* a further call the step makes may be inlined too */
+    /* a further call the step makes may be inlined too, except at
+       FOR_ITER and UNPACK_SEQUENCE, whose exhaustion is the method's */
+    kind = le_cont_kind(le_instr_here(po).op);
     po->pr.inline_tail =
-        (int)(tail &
-              (LE_INLINE_CONT_POPS | LE_INLINE_CONT_CALL | LE_INLINE_CONT_OP |
-               LE_INLINE_CONT_DROP | LE_INLINE_CONT_WITH_NULL));
+        kind == LE_CONT_KIND_ITER || kind == LE_CONT_KIND_AGAIN
+            ? 0
+            : (int)(tail & (LE_INLINE_CONT_POPS | LE_INLINE_CONT_RETURNS));
     po->pr.in_step = 1;
     x = fn(po, r, CompileTime_Get(items[LE_CONT_STEP_NO]->source)->value,
            items + LE_CONT_SAVED, true);
@@ -2559,9 +2562,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
     /* only the call its instruction's tail names returns into it: the
        first one reached, and only a CALL_*'s without a step */
     struct inline_step_s *step = po->pr.inline_step;
-    int tail = step != NULL || (po->pr.inline_tail & LE_INLINE_CONT_CALL)
-                   ? po->pr.inline_tail
-                   : 0;
+    int tail = step != NULL || le_inline_call(po) ? po->pr.inline_tail : 0;
     po->pr.inline_tail = 0;
     po->pr.inline_step = NULL;
     po->pr.ex_call = 0;

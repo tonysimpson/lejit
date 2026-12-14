@@ -780,7 +780,8 @@ resume_level_after(PsycoObject *po, int level, const long *reg_pos,
     vinfo_t **rec = psyco_level_record(po, level + 1);
     vinfo_t *cont = rec[LOC_INLINE_CONT];
     long tail, step;
-    int kept, nstack;
+    int kept, nstack, at, kind;
+    PyCodeObject *co;
     if (cont == NULL || !psyco_level_resumable(po, level))
         return false;
     if (level_steps_gen(po, level)) {
@@ -799,16 +800,18 @@ resume_level_after(PsycoObject *po, int level, const long *reg_pos,
     }
     tail = CompileTime_Get(cont->array->items[LE_CONT_TAIL]->source)->value;
     step = CompileTime_Get(cont->array->items[LE_CONT_STEP]->source)->value;
+    co = psyco_level_code(po, level);
+    at = (int)CompileTime_Get(rec[LOC_INLINE_NEXT_INSTR]->source)->value;
+    kind = le_cont_kind(le_instr(le_code(co), at).op);
     level_stack(po, level, &nstack);
     kept = nstack - (int)(tail & LE_INLINE_CONT_POPS);
-    if (step != 0 || !(tail & (LE_INLINE_CONT_CALL | LE_INLINE_CONT_OP)) ||
-        kept < 0 || !level_gives(po, level, reg_pos, kept))
+    if (step != 0 || !(tail & LE_INLINE_CONT_RETURNS) ||
+        kind == LE_CONT_KIND_ITER || kind == LE_CONT_KIND_AGAIN || kept < 0 ||
+        !level_gives(po, level, reg_pos, kept))
         return false;
     l->takeover = LE_TAKEOVER_AFTER;
     l->stacktop = kept;
-    l->at = psyco_call_lasti(
-        psyco_level_code(po, level),
-        (int)CompileTime_Get(rec[LOC_INLINE_NEXT_INSTR]->source)->value);
+    l->at = psyco_call_lasti(co, at);
     resume_blocks(po, level, l);
     return true;
 }
