@@ -241,17 +241,6 @@ le_gen_words_real(le_gen_words_t *w)
     return (((real_tail_t *)w)->real & LE_COMPACT_TAG) != 0;
 }
 
-DEFINEFN PyObject *
-le_gen_holder_of_words(le_gen_words_t *w, le_compact_t **block)
-{
-    uintptr_t after = ((real_tail_t *)w)->real;
-    *block = NULL;
-    if (after & LE_COMPACT_TAG)
-        return (PyObject *)(after - LE_COMPACT_TAG);
-    *block = (le_compact_t *)((char *)w - offsetof(le_compact_t, slots));
-    return NULL;
-}
-
 DEFINEFN le_gen_words_t *
 le_gen_stepped_real_words(PyObject *g)
 {

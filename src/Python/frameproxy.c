@@ -1,16 +1,13 @@
 #include "frameproxy.h"
 #include "../generators.h"
-#include "genreal.h"
 
 /* A compiled frame's value shown to a frame reader (frameproxy.h).
    Forwarding is modelled on CPython's weakref.proxy
    (Objects/weakrefobject.c). */
 typedef struct proxy_s {
     PyObject_HEAD le_proxy_place_t place; /* its frame; place.co held */
-    /* a body's generator, which keeps its words: the real object, or its
-       block, counted */
-    PyObject *gen;
-    le_compact_t *gen_block;
+    /* a body's frame record, until the body ends (le_proxy_body_ended) */
+    struct le_frame_rec_s *body;
     le_compact_t *block; /* counted; NULL for a virtual value */
     int local, depth;
     signed char path[LE_PROXY_PATH];
@@ -56,19 +53,15 @@ proxy_new(const le_proxy_place_t *place, PyTypeObject *tp)
                                               : &ProxyLocal_Type);
     if (p == NULL)
         return NULL;
+    p->body = NULL;
+    if (place->words != NULL &&
+        (p->body = le_proxy_place_body(place)) == NULL) {
+        PyObject_GC_Del(p);
+        PyErr_NoMemory();
+        return NULL;
+    }
     p->place = *place;
     Py_INCREF(place->co);
-    p->gen = NULL;
-    p->gen_block = NULL;
-    if (place->words != NULL) {
-        PyObject *g = le_gen_holder_of_words(place->words, &p->gen_block);
-        if (g != NULL) {
-            Py_INCREF(g);
-            p->gen = g;
-        }
-        else
-            Le_INCREF((uintptr_t)p->gen_block | LE_COMPACT_TAG);
-    }
     p->block = NULL;
     p->local = p->depth = 0;
     p->real = NULL;
@@ -96,28 +89,21 @@ block_let_go(proxy_t *p)
 static void
 place_let_go(proxy_t *p)
 {
-    le_compact_t *c = p->gen_block;
-    p->gen_block = NULL;
-    Py_CLEAR(p->gen);
-    if (c != NULL)
-        le_compact_drop(c);
+    if (p->body != NULL)
+        le_proxy_body_let_go(p->body);
+    p->body = NULL;
 }
 
-/* where p's frame is, its generator's words now */
+/* where p's frame is, a body's where its generator's words and tiny stack
+   are now; NULL once the body has ended */
 static const le_proxy_place_t *
 place_of(proxy_t *p)
 {
-    if (p->gen != NULL)
-        p->place.words = le_gen_words_of(p->gen);
-    else if (p->gen_block != NULL)
-        p->place.words =
-            p->gen_block->head == LE_COMPACT_TAG /* forgotten */
-                ? NULL
-                : le_gen_words_of(
-                      (PyObject *)((uintptr_t)p->gen_block | LE_COMPACT_TAG));
-    else
-        return p->place.words == NULL ? &p->place : NULL;
-    return p->place.words != NULL ? &p->place : NULL;
+    if (p->body != NULL)
+        p->place.words = le_proxy_body_words(p->body, &p->place.base);
+    else if (p->place.words != NULL)
+        return NULL;
+    return &p->place;
 }
 
 static bool
@@ -161,11 +147,14 @@ le_proxy_local(const le_proxy_place_t *place, int local,
 static PyObject *
 dead(proxy_t *p)
 {
+    char msg[64];
     p->dead = 1;
     block_let_go(p);
     place_let_go(p);
-    PyErr_Format(PyExc_ReferenceError, "Dead frame %p:%p", p->place.ret,
-                 p->place.base);
+    /* a body has no return address: 0x0, where %p would give "(nil)" */
+    snprintf(msg, sizeof msg, "Dead frame 0x%lx:0x%lx",
+             (unsigned long)p->place.ret, (unsigned long)p->place.base);
+    PyErr_SetString(PyExc_ReferenceError, msg);
     return NULL;
 }
 
@@ -731,7 +720,6 @@ proxy_ipow(PyObject *self, PyObject *b, PyObject *c)
 static int
 proxy_traverse(PyObject *self, visitproc visit, void *arg)
 {
-    Py_VISIT(PROXY(self)->gen);
     Py_VISIT(PROXY(self)->real);
     return 0;
 }
@@ -739,7 +727,6 @@ proxy_traverse(PyObject *self, visitproc visit, void *arg)
 static int
 proxy_clear(PyObject *self)
 {
-    Py_CLEAR(PROXY(self)->gen);
     Py_CLEAR(PROXY(self)->real);
     return 0;
 }
@@ -766,15 +753,11 @@ proxy_dealloc(PyObject *self)
 static void
 settle(proxy_t *p)
 {
-    if (p->real != NULL || p->dead ||
-        (p->block == NULL && p->gen == NULL && p->gen_block == NULL))
+    if (p->real != NULL || (p->block == NULL && p->body == NULL))
         return; /* holds nothing that waits */
-    if (p->gen_block != NULL && block_real(p->gen_block)) {
-        /* the generator made real: the collector sees it held */
-        p->gen = (PyObject *)LE_COMPACT_POINTER(p->gen_block->head);
-        Py_INCREF(p->gen);
-        le_compact_drop(p->gen_block);
-        p->gen_block = NULL;
+    if (p->dead) {
+        block_let_go(p);
+        return;
     }
     if (p->block != NULL && block_real(p->block)) {
         p->real = (PyObject *)LE_COMPACT_POINTER(p->block->head);
@@ -788,6 +771,19 @@ settle(proxy_t *p)
         block_let_go(p);
         place_let_go(p);
     }
+}
+
+DEFINEFN void
+le_proxy_body_ended(struct le_frame_rec_s *r)
+{
+    proxy_t *p;
+    for (p = proxies; p != NULL; p = p->next)
+        if (p->body == r) {
+            p->body = NULL;
+            /* its block, if it has one, goes at the next use or sweep */
+            if (p->block == NULL || !block_real(p->block))
+                p->dead = 1;
+        }
 }
 
 DEFINEFN void
