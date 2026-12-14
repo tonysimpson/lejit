@@ -672,12 +672,10 @@ psyco_float_cmp(PsycoObject *po, int py_op, vinfo_t *a, vinfo_t *b)
     return cc;
 }
 
-DEFINEFN
-condition_code_t
-psyco_float_is_zero(PsycoObject *po, vinfo_t *vi)
+/* the bits of run-time double 'vi' into REG_TRANSIENT_1 */
+static code_t *
+float_bits(PsycoObject *po, code_t *code, vinfo_t *vi)
 {
-    BEGIN_CODE
-    NEED_CC();
     if (!RUNTIME_REG_IS_NONE(vi) && REG_IS_XMM(RUNTIME_REG(vi)))
         MOVQ_QR_XMM(REG_TRANSIENT_1, XMM_HW(RUNTIME_REG(vi)));
     else if (!RUNTIME_REG_IS_NONE(vi))
@@ -685,10 +683,85 @@ psyco_float_is_zero(PsycoObject *po, vinfo_t *vi)
     else
         MOV_R_O(REG_TRANSIENT_1, REG_X64_RSP,
                 STACK_POS_OFFSET(RUNTIME_STACK(vi)));
+    return code;
+}
+
+DEFINEFN
+condition_code_t
+psyco_float_is_zero(PsycoObject *po, vinfo_t *vi)
+{
+    BEGIN_CODE
+    NEED_CC();
+    code = float_bits(po, code, vi);
     /* the bits shifted out of the sign: zero for +0.0 and -0.0 only */
     ADD_R_R(REG_TRANSIENT_1, REG_TRANSIENT_1);
     END_CODE
     return CC_E;
+}
+
+DEFINEFN
+condition_code_t
+psyco_float_is_normal(PsycoObject *po, vinfo_t *vi)
+{
+    BEGIN_CODE
+    NEED_CC();
+    code = float_bits(po, code, vi);
+    /* the exponent field, 1 to 0x7FE for a normal double */
+    ADD_R_R(REG_TRANSIENT_1, REG_TRANSIENT_1);
+    SHIFT_RIGHT_BY(REG_TRANSIENT_1, 53);
+    SUB_R_I8(REG_TRANSIENT_1, 1);
+    CMP_I32_R(0x7FE, REG_TRANSIENT_1);
+    END_CODE
+    return CC_uL;
+}
+
+DEFINEFN
+condition_code_t
+psyco_float_is_positive_finite(PsycoObject *po, vinfo_t *vi)
+{
+    BEGIN_CODE
+    NEED_CC();
+    code = float_bits(po, code, vi);
+    /* the bits of the doubles above zero and finite are 1 to those of
+       DBL_MAX */
+    SUB_R_I8(REG_TRANSIENT_1, 1);
+    MOV_R_I(REG_TRANSIENT_2, 0x7FEFFFFFFFFFFFFFL);
+    CMP_R_R(REG_TRANSIENT_2, REG_TRANSIENT_1);
+    END_CODE
+    return CC_uL;
+}
+
+DEFINEFN
+vinfo_t *
+psyco_float_sqrt(PsycoObject *po, vinfo_t *a)
+{
+    reg_t rg;
+    int hw_a;
+    BEGIN_CODE
+    NEED_FREE_XMM(rg);
+    code = xmm_operand(po, code, a, &hw_a);
+    /* sqrtsd writes only the low half */
+    XORPD_XMM_XMM(XMM_HW(rg), XMM_HW(rg));
+    SQRTSD_XMM_XMM(XMM_HW(rg), hw_a);
+    END_CODE
+    return new_rtvinfo(po, rg, false, false);
+}
+
+DEFINEFN
+vinfo_t *
+psyco_float_xor_sign(PsycoObject *po, vinfo_t *a, vinfo_t *sign)
+{
+    reg_t rg;
+    BEGIN_CODE
+    NEED_FREE_XMM(rg);
+    code = xmm_load_any(po, code, XMM_HW(rg), a);
+    code = xmm_load_any(po, code, XMM_SCRATCH, sign);
+    MOV_R_I(REG_TRANSIENT_1, (long)0x8000000000000000UL);
+    MOVQ_XMM_QR(XMM_SCRATCH_2, REG_TRANSIENT_1);
+    ANDPD_XMM_XMM(XMM_SCRATCH, XMM_SCRATCH_2);
+    XORPD_XMM_XMM(XMM_HW(rg), XMM_SCRATCH);
+    END_CODE
+    return new_rtvinfo(po, rg, false, false);
 }
 
 DEFINEFN

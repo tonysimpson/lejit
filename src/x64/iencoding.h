@@ -1593,6 +1593,8 @@ bint_cmp_i(PsycoObject *po, int base_py_op, vinfo_t *rt1, long immed2);
 #define MULSD_XMM_XMM(x1, x2) SSE_DIRECT(0xF2, false, 0x59, x1, x2)
 /* @asm: divsd {x1}, {x2} */
 #define DIVSD_XMM_XMM(x1, x2) SSE_DIRECT(0xF2, false, 0x5E, x1, x2)
+/* @asm: sqrtsd {x1}, {x2} */
+#define SQRTSD_XMM_XMM(x1, x2) SSE_DIRECT(0xF2, false, 0x51, x1, x2)
 /* sets ZF, PF and CF as an unsigned compare of x1 with x2; all three
    when either is a NaN. Call NEED_CC first */
 /* @asm: ucomisd {x1}, {x2} */
@@ -2009,6 +2011,19 @@ psyco_float_cmp(PsycoObject *po, int py_op, vinfo_t *a, vinfo_t *b);
 /* the condition that run-time double 'vi' is +0.0 or -0.0 */
 EXTERNFN condition_code_t
 psyco_float_is_zero(PsycoObject *po, vinfo_t *vi);
+/* the condition that run-time double 'vi' is normal: finite, not zero and
+   not subnormal */
+EXTERNFN condition_code_t
+psyco_float_is_normal(PsycoObject *po, vinfo_t *vi);
+/* the condition that run-time double 'vi' is above zero and finite */
+EXTERNFN condition_code_t
+psyco_float_is_positive_finite(PsycoObject *po, vinfo_t *vi);
+/* the square root of a run-time double, as sqrtsd: a NaN for a negative */
+EXTERNFN vinfo_t *
+psyco_float_sqrt(PsycoObject *po, vinfo_t *a);
+/* 'a' with its sign bit flipped where run-time double 'sign' has one */
+EXTERNFN vinfo_t *
+psyco_float_xor_sign(PsycoObject *po, vinfo_t *a, vinfo_t *sign);
 /* the ob_fval of run-time float object 'floatobj': its item, else read
    into an XMM register and kept as its item. No new reference. When the
    XMM registers run out, a double read this way and not used in the

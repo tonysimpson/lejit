@@ -7,7 +7,8 @@
  * ValueError/OverflowError tests).
  * Hand-written here: ceil and floor, which take exact floats only and
  * return an int, as 3.7 does for a float (it has no __floor__ there);
- * other types go to the real function. Functions with no meta (atan2,
+ * other types go to the real function. sqrt is inline (sqrtsd) where its
+ * argument isn't below zero. Functions with no meta (atan2,
  * fmod, hypot, pow, log...) are called.
  * A meta is not registered when the function's ml_flags differ from those
  * expected; lejit._core._unregistered_metas() then lists it.
@@ -88,59 +89,89 @@ cimpl_domain_error(double x, const char *fmt)
     }
 }
 
+/* the meta of a one-argument function on doubles: 'cimpl' is its helper,
+   called with x, a new reference */
+static vinfo_t *
+math_1(PsycoObject *po, vinfo_t *x, void *cimpl)
+{
+    vinfo_array_t *result;
+    vinfo_t *r;
+    result = array_new(1);
+    if (psyco_generic_call(po, cimpl,
+                           CfCommonIntZeroOk | CfNoPython | CfNoBlock, "da", x,
+                           result) == NULL) {
+        array_release(result);
+        vinfo_decref(x, po);
+        return NULL;
+    }
+    r = result->items[0];
+    array_release(result);
+    r = PsycoFloat_FROM_DOUBLE(r);
+    vinfo_decref(x, po);
+    return r;
+}
+
 /* A one-argument function on doubles: math_1's code in a helper, and the
    meta that calls it. An infinite result from a finite argument is an
    OverflowError for the functions that can overflow (cosh, exp, sinh),
    and a domain error for the others: domain_msg is its format, naming
    the argument, or NULL for the plain message. */
-#define MATH_1(func, can_overflow, domain_msg)                             \
-    static int cimpl_math_##func(double x, double *_r)                     \
-    {                                                                      \
-        double r;                                                          \
-        errno = 0;                                                         \
-        r = func(x);                                                       \
-        if (isnan(r) && !isnan(x)) {                                       \
-            cimpl_domain_error(x, domain_msg);                             \
-            return -1;                                                     \
-        }                                                                  \
-        if (isinf(r) && isfinite(x)) {                                     \
-            if (can_overflow)                                              \
-                PyErr_SetString(PyExc_OverflowError,                       \
-                                LE_MSG_MATH_RANGE_ERROR);                  \
-            else                                                           \
-                cimpl_domain_error(x, domain_msg);                         \
-            return -1;                                                     \
-        }                                                                  \
-        if (isfinite(r) && errno && cimpl_is_error(r))                     \
-            return -1;                                                     \
-        *_r = r;                                                           \
-        return 0;                                                          \
-    }                                                                      \
-                                                                           \
-    static vinfo_t *math_##func(PsycoObject *po, vinfo_t *self,            \
-                                vinfo_t *args)                             \
-    {                                                                      \
-        vinfo_array_t *result;                                             \
-        vinfo_t *x;                                                        \
-        vinfo_t *r;                                                        \
-        x = PsycoFloat_AsDouble(po, args);                                 \
-        if (x == NULL) {                                                   \
-            return NULL;                                                   \
-        }                                                                  \
-        result = array_new(1);                                             \
-        if (psyco_generic_call(po, cimpl_math_##func,                      \
-                               CfCommonIntZeroOk | CfNoPython | CfNoBlock, \
-                               "da", x, result) == NULL) {                 \
-            array_release(result);                                         \
-            vinfo_decref(x, po);                                           \
-            return NULL;                                                   \
-        }                                                                  \
-        r = result->items[0];                                              \
-        array_release(result);                                             \
-        r = PsycoFloat_FROM_DOUBLE(r);                                     \
-        vinfo_decref(x, po);                                               \
-        return r;                                                          \
+#define MATH_1_CIMPL(func, can_overflow, domain_msg)      \
+    static int cimpl_math_##func(double x, double *_r)    \
+    {                                                     \
+        double r;                                         \
+        errno = 0;                                        \
+        r = func(x);                                      \
+        if (isnan(r) && !isnan(x)) {                      \
+            cimpl_domain_error(x, domain_msg);            \
+            return -1;                                    \
+        }                                                 \
+        if (isinf(r) && isfinite(x)) {                    \
+            if (can_overflow)                             \
+                PyErr_SetString(PyExc_OverflowError,      \
+                                LE_MSG_MATH_RANGE_ERROR); \
+            else                                          \
+                cimpl_domain_error(x, domain_msg);        \
+            return -1;                                    \
+        }                                                 \
+        if (isfinite(r) && errno && cimpl_is_error(r))    \
+            return -1;                                    \
+        *_r = r;                                          \
+        return 0;                                         \
     }
+#define MATH_1(func, can_overflow, domain_msg)                      \
+    MATH_1_CIMPL(func, can_overflow, domain_msg)                    \
+    static vinfo_t *math_##func(PsycoObject *po, vinfo_t *self,     \
+                                vinfo_t *args)                      \
+    {                                                               \
+        vinfo_t *x = PsycoFloat_AsDouble(po, args);                 \
+        return x != NULL ? math_1(po, x, cimpl_math_##func) : NULL; \
+    }
+
+/* sqrt: sqrtsd, whose answers are libm's, where the argument isn't below
+   zero (a NaN isn't); the helper raises the domain error */
+MATH_1_CIMPL(sqrt, 0, LE_MSG_MATH_DOMAIN_ERROR_SQRT)
+
+static vinfo_t *
+math_sqrt(PsycoObject *po, vinfo_t *self, vinfo_t *args)
+{
+    vinfo_t *x, *zero, *r;
+    condition_code_t cc;
+    x = PsycoFloat_AsDouble(po, args);
+    if (x == NULL)
+        return NULL;
+    if (is_runtime(x->source)) {
+        zero = vinfo_new(CompileTime_New(0)); /* the bits of 0.0 */
+        cc = psyco_float_cmp(po, Py_LT, x, zero);
+        vinfo_decref(zero, po);
+        if (!runtime_condition_f(po, cc)) {
+            r = psyco_float_sqrt(po, x);
+            vinfo_decref(x, po);
+            return r != NULL ? PsycoFloat_FROM_DOUBLE(r) : NULL;
+        }
+    }
+    return math_1(po, x, cimpl_math_sqrt);
+}
 
 MATH_1(acos, 0, LE_MSG_MATH_DOMAIN_ERROR_ACOS)
 MATH_1(asin, 0, LE_MSG_MATH_DOMAIN_ERROR_ASIN)
@@ -151,7 +182,6 @@ MATH_1(exp, 1, NULL)
 MATH_1(fabs, 0, NULL)
 MATH_1(sin, 0, LE_MSG_MATH_DOMAIN_ERROR_SIN)
 MATH_1(sinh, 1, NULL)
-MATH_1(sqrt, 0, LE_MSG_MATH_DOMAIN_ERROR_SQRT)
 MATH_1(tan, 0, LE_MSG_MATH_DOMAIN_ERROR_TAN)
 MATH_1(tanh, 0, NULL)
 

@@ -1,9 +1,12 @@
 /*
  * Virtual floats. Every arithmetic result is a new virtual float whose
  * [iFLOAT_OB_FVAL] holds the double, so 'a + b * c' is never boxed unless it
- * escapes. + - * / are done inline in XMM registers
- * (x64/iencoding.c:psyco_float_op); the rest are C helpers called with
- * CfPure, which fold at compile time when the operands are constants.
+ * escapes. + - * / and compares, with floats or with ints within 2**53 of
+ * zero, are done inline in XMM registers (x64/iencoding.c:psyco_float_op);
+ * ** to a known exponent calls libm's pow directly where float_pow's
+ * special cases can't apply (pow_known_exponent); the rest are C helpers
+ * called with CfPure, which fold at compile time when the operands are
+ * constants.
  *
  * + - * / % unary + - abs and bool follow floatobject.c (below), their
  * double code copied into helpers. The representation (compute functions),
@@ -165,6 +168,25 @@ DEFINEVAR source_virtual_t psyco_computed_float;
 /***************************************************************/
 /*** float objects meta-implementation                       ***/
 
+/* the condition that word 'w' is within 2**53 of zero, where its double
+   is exact */
+static condition_code_t
+word_exact_as_double(PsycoObject *po, vinfo_t *w)
+{
+    vinfo_t *t;
+    condition_code_t cc;
+    if (is_compiletime(w->source)) {
+        unsigned long c = (unsigned long)CompileTime_Get(w->source)->value;
+        return c + (1UL << 53) <= 1UL << 54 ? CC_ALWAYS_TRUE : CC_ALWAYS_FALSE;
+    }
+    t = integer_add_i(po, w, 1L << 53, false);
+    if (t == NULL)
+        return CC_ERROR;
+    cc = integer_cmp_i(po, t, 1L << 54, Py_LE | COMPARE_UNSIGNED);
+    vinfo_decref(t, po);
+    return cc;
+}
+
 static vinfo_t *
 pfloat_richcompare(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op)
 {
@@ -183,23 +205,35 @@ pfloat_richcompare(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op)
         return NULL;
 
     if (PyType_TypeCheck(wtp, &PyLong_Type)) {
-        /* a known int of at most 48 bits is compared as a double, exactly
-           as float_richcompare does (an infinity or a NaN is compared with
-           0.0 there, which gives the same answers) */
-        if (!is_compiletime(a->source) && is_compiletime(w->source)) {
-            PyObject *o = (PyObject *)CompileTime_Get(w->source)->value;
-            if (_PyLong_NumBits(o) <= 48) {
-                double d = PyLong_AsDouble(o);
-                long bits;
-                condition_code_t cc;
-                memcpy(&bits, &d, sizeof(bits));
-                b = vinfo_new(CompileTime_New(bits));
+        /* an int within 2**53 of zero is exact as a double, and compared
+           as one gives float_richcompare's answers (it compares an
+           infinity or a NaN with 0.0, which gives the same) */
+        if (!(is_compiletime(a->source) && is_compiletime(w->source))) {
+            vinfo_t *word;
+            condition_code_t cc;
+            switch (PsycoLong_Word(po, w, &word)) {
+                case 1:
+                    break;
+                case 0:
+                    goto int_in_c;
+                default:
+                    return NULL;
+            }
+            cc = word_exact_as_double(po, word);
+            vinfo_decref(word, po);
+            if (cc == CC_ERROR)
+                return NULL;
+            if (runtime_condition_t(po, cc)) {
+                b = PsycoLong_AsDouble(po, w);
+                if (b == NULL)
+                    return NULL;
                 cc = psyco_float_cmp(po, op, a, b);
                 vinfo_decref(b, po);
                 return PsycoBool_FROM_WORD(psyco_vinfo_condition(po, cc));
             }
         }
-        /* fall back; NULL on MemoryError */
+    int_in_c:
+        /* NULL on MemoryError */
         return psyco_generic_call(po, PyFloat_Type.tp_richcompare,
                                   CfCommonNewRefPyObject | CfPure, "vvl", v, w,
                                   (long)op);
@@ -796,6 +830,61 @@ float_rem(PsycoObject *po, vinfo_t *v, vinfo_t *w)
                        cimpl_float_rem_w, cimpl_float_rem, true, -1);
 }
 
+/* float_pow of run-time double 'a' to known double 'b': where b is finite
+   and not zero, and the result is a normal double, it is libm's pow of a,
+   or of abs(a) where b is whole, negated for an odd b and a negative a, as
+   float_pow computes it. 1 with *x that result; 0 on the path where it
+   isn't, for float_pow to run in C; 2 where b isn't; -1 on error or
+   promotion */
+static int
+pow_known_exponent(PsycoObject *po, vinfo_t *a, vinfo_t *b, vinfo_t **x)
+{
+    double iw;
+    long bits = CompileTime_Get(b->source)->value;
+    bool whole;
+    vinfo_t *base, *r;
+    condition_code_t cc;
+
+    memcpy(&iw, &bits, sizeof(iw));
+    if (!isfinite(iw) || iw == 0.0)
+        return 2;
+    whole = iw == floor(iw);
+    if (whole)
+        base = psyco_float_neg_abs(po, false, a);
+    else {
+        /* a base below zero gives a complex number, one not finite one of
+           float_pow's special cases */
+        cc = psyco_float_is_positive_finite(po, a);
+        if (!runtime_condition_t(po, cc))
+            return 0;
+        vinfo_incref(a);
+        base = a;
+    }
+    if (base == NULL)
+        return -1;
+    r = psyco_generic_call(
+        po, pow, CfPure | CfReturnTypeDouble | CfNoPython | CfNoBlock, "dd",
+        base, b);
+    vinfo_decref(base, po);
+    if (r == NULL)
+        return -1;
+    if (whole && DOUBLE_IS_ODD_INTEGER(iw)) {
+        base = psyco_float_xor_sign(po, r, a);
+        vinfo_decref(r, po);
+        if ((r = base) == NULL)
+            return -1;
+    }
+    /* zero, subnormal, infinite and NaN results come from float_pow's
+       special cases or set errno */
+    cc = psyco_float_is_normal(po, r);
+    if (!runtime_condition_t(po, cc)) {
+        vinfo_decref(r, po);
+        return 0;
+    }
+    *x = r;
+    return 1;
+}
+
 static vinfo_t *
 float_pow(PsycoObject *po, vinfo_t *v, vinfo_t *w, vinfo_t *z)
 {
@@ -835,6 +924,18 @@ float_pow(PsycoObject *po, vinfo_t *v, vinfo_t *w, vinfo_t *z)
         default:
             vinfo_decref(a, po);
             return NULL;
+    }
+    if (is_runtime(a->source) && is_compiletime(b->source)) {
+        int r = pow_known_exponent(po, a, b, &x);
+        if (r != 2) {
+            vinfo_decref(a, po);
+            vinfo_decref(b, po);
+            if (r == 1)
+                return PsycoFloat_FROM_DOUBLE(x);
+            if (r < 0)
+                return NULL;
+            goto in_c;
+        }
     }
     result = array_new(1);
     x = psyco_generic_call(po, cimpl_float_pow,
