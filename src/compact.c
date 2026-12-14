@@ -25,6 +25,7 @@
 #include "compact.h"
 #include "Objects/pobject.h"
 #include "Objects/ptypeobject.h"
+#include "Objects/punicodeobject.h"
 #include "segments.h"
 #include "Python/frames.h"
 #include "Python/frameproxy.h"
@@ -4857,6 +4858,12 @@ compare_in_c(uintptr_t start, bool raw, uintptr_t key, int *eq)
     if ((!raw && word_object(start) == NULL) || b == NULL) {
         /* a block, of a class that compares identity, and they differ */
         *eq = 0;
+        return true;
+    }
+    /* two exact str, as set_lookkey compares them (unicode_eq) */
+    if (!raw && PyUnicode_CheckExact(b) && (a = word_object(start)) != NULL &&
+        PyUnicode_CheckExact(a)) {
+        *eq = le_unicode_eq(a, b);
         return true;
     }
     a = key_object(start, raw);
