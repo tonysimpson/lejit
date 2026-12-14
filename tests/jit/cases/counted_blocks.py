@@ -1,4 +1,5 @@
-# Compact instances freed as their counts reach zero, in CPython's order:
+# Compact instances freed as their counts reach zero, in CPython's order
+# but for the items of one list, whose order isn't promised (unordered):
 # a function's locals at its return, a list's items as it goes, an
 # instance a list and a local both hold, and generators closed between
 # finalisers, and a value borrowed from an instance kept by the block it
@@ -32,6 +33,20 @@ def G2(o):
         yield o
     finally:
         LOG.append(('fin', getattr(o, 'v', None)))
+
+
+def unordered(log):
+    # each run of finalisers in log sorted
+    out, run = [], []
+    for e in log + [None]:
+        if isinstance(e, tuple) and e[0] == 'del':
+            run.append(e)
+            continue
+        out += sorted(run)
+        run = []
+        if e is not None:
+            out.append(e)
+    return out
 
 
 def run(body, *args):
@@ -75,7 +90,8 @@ def slotted_locals_body(n):
 
 
 def slotted_locals(n):
-    return run(slotted_locals_body, n)
+    r, out, found, late = run(slotted_locals_body, n)
+    return r, unordered(out), found, late
 
 
 def held_twice_body(n):
@@ -104,7 +120,8 @@ def gen_closed_body(n):
 
 
 def gen_closed(n):
-    return run(gen_closed_body, n)
+    r, out, found, late = run(gen_closed_body, n)
+    return r, unordered(out), found, late
 
 
 def borrowed_kept_body(n):

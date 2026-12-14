@@ -131,7 +131,8 @@ def finalisers(n):
     out.append(list(LOG))
     LOG.clear()
     out.append(len(list(held('c', n))))
-    out.append(list(LOG))
+    # a dropped list's finalisers run in no promised order
+    out.append(sorted(LOG))
     return out
 
 

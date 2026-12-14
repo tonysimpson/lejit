@@ -2980,38 +2980,48 @@ real_block_release(le_compact_t *c)
 #endif
 }
 
-/* a block being freed, and the next of its parts to look at: in its
-   fixed part, 'left' are the object slots not yet looked at (le_layout_t
-   'refs'); in its variable part ('var'), item i, counted from the end
-   where its type lets go of parts last to first */
-typedef struct {
-    le_compact_t *c;
-    uint32_t left;
-    bool var;
-    Py_ssize_t i;
-} freeing_t;
+/* whether letting go of the last reference to an object of type t runs
+   no Python and reaches nothing else: its dealloc frees only its own
+   memory */
+static inline bool
+plain_type(PyTypeObject *t)
+{
+    return t == &PyFloat_Type || t == &PyLong_Type || t == &PyUnicode_Type ||
+           t == &PyBytes_Type;
+}
+
+/* reference o, which a block being freed held, let go of now where that
+   runs no Python (another holds it too, or its type is plain), else kept
+   to drop once the free is done */
+static inline void
+drop_ref(PyObject *o)
+{
+    if (Py_REFCNT(o) > 1 || plain_type(Py_TYPE(o)))
+        Py_DECREF(o);
+    else
+        early_ref(o);
+}
 
 /* block b, made real, at count zero, freed, its real object let go of
-   later (early_ref). Checked builds keep it, poisoned, to catch a late
-   use. */
+   (drop_ref). Checked builds keep it, poisoned, to catch a late use. */
 static void
 real_gone(le_compact_t *b)
 {
     PyObject *o = (PyObject *)LE_COMPACT_POINTER(b->head);
     real_block_release(b);
     if (o != NULL)
-        early_ref(o);
+        drop_ref(o);
 }
 
 /* what free_block does with object word w that a block it frees held:
-   its reference kept to drop, or its block's count taken down; the block,
-   where that freed it and its parts are to be looked at next, else NULL */
+   its reference let go of, or its block's count taken down; the block,
+   where that freed it and its parts are to be looked at, else NULL */
 static inline le_compact_t *
 let_go(uintptr_t w)
 {
     le_compact_t *child;
     if (!(w & LE_COMPACT_TAG)) {
-        early_ref((PyObject *)w);
+        drop_ref((PyObject *)w);
         return NULL;
     }
     child = (le_compact_t *)(w - LE_COMPACT_TAG);
@@ -3026,107 +3036,70 @@ let_go(uintptr_t w)
     return child;
 }
 
-/* free_block's blocks part way through, kept from one free to the next:
-   free_block runs no Python, so never runs inside itself */
-static freeing_t *freeing;
-static size_t freeing_cap;
-
 /* Block c of this thread, at count zero, freed, with each block it alone
-   held, in the order CPython's deallocs would take them: its parts in
-   turn, last to first where its type's dealloc goes so (a list's and a
-   tuple's items), a block's before the part after it. The references they
-   held are kept to drop (early_ref), as is a block laid out by its own
-   code, closed as its last reference goes. Only the parts that may hold a
-   reference are looked at: the fixed part's object slots, from the
-   layout's mask of them, and a variable part of objects. */
+   held, in no promised order. Each block is looked at once, whole: its
+   references that run no Python as they go are let go of at once
+   (drop_ref), the others kept to drop after the free, as is a block laid
+   out by its own code, closed as its last reference goes. Only the parts
+   that may hold a reference are looked at: the fixed part's object slots,
+   from the layout's mask of them, and a variable part of objects. The
+   blocks still to look at are chained through their count words, as no
+   Python runs until the free is done, and each count is 0 again before
+   its block is looked at. */
 static void
 free_block(le_compact_t *c)
 {
-    size_t n = 0;
-    le_compact_t *b = c, *child;
-    le_layout_t *l = LAYOUT_OF(b);
-    uint32_t left = l->refs;
-    bool var = false;
-    Py_ssize_t i = 0;
-    size_t queued = early_nrefs;
+    le_compact_t *b = c, *child, *pending = NULL;
     LE_VERIFY(le_verify_free(c, "free"));
     for (;;) {
+        le_layout_t *l = LAYOUT_OF(b);
+        const le_storage_t *st = l->storage;
+        uint32_t left = l->refs;
         if (l->ops != NULL) {
             /* closed as its last reference goes, then freed */
             close_later(b);
             goto next;
         }
-        if (!var && left == l->refs) {
-            /* first here: weakrefs to it are cleared, and their
-               callbacks run, before it lets go of anything (weak_free);
-               at once where none has a callback and no Python could run
-               before, as nothing is kept to drop yet */
-            if (weak_listed(b)) {
-                if (queued != early_nrefs ||
-                    !weak_clear((le_compact_t *)b->id)) {
-                    close_later(b);
-                    goto next;
-                }
-            }
-            if (l->storage == &weakref_storage)
-                weakref_unlink(b);
+        /* weakrefs to it cleared before it lets go of anything; where
+           one has a callback, it is freed after the callbacks run
+           (weak_free) */
+        if (weak_listed(b) && !weak_clear((le_compact_t *)b->id)) {
+            close_later(b);
+            goto next;
         }
-        child = NULL;
-        while (!var && left != 0) {
-            int s = l->storage->backwards ? 31 - __builtin_clz(left)
-                                          : __builtin_ctz(left);
+        if (st == &weakref_storage)
+            weakref_unlink(b);
+        while (left != 0) {
+            int s = __builtin_ctz(left);
             uintptr_t w = b->slots[s];
-            left &= ~((uint32_t)1 << s);
-            if (w != 0 && (child = let_go(w)) != NULL)
-                break;
-        }
-        if (child == NULL && l->var_refs) {
-            le_run_t run;
-            var = true;
-            var_run(b, l, &run);
-            while (i < run.n) {
-                uintptr_t w =
-                    run.words[(l->storage->backwards ? run.n - 1 - i : i) *
-                              run.stride];
-                i++;
-                if (w != 0 && (child = let_go(w)) != NULL)
-                    break;
+            left &= left - 1;
+            if (w != 0 && (child = let_go(w)) != NULL) {
+                child->meta = (uintptr_t)pending;
+                pending = child;
             }
         }
-        if (child != NULL) {
-            /* into the child, as CPython's dealloc of this part would */
-            if (n == freeing_cap) {
-                size_t cap = freeing_cap * 2 + 32;
-                freeing_t *more = realloc(freeing, cap * sizeof(*more));
-                if (more == NULL) {
-                    child->meta = 1; /* out of memory: kept for good */
-                    continue;
+        if (st->var != LE_VAR_NONE) {
+            if (l->var_refs) {
+                le_run_t run;
+                Py_ssize_t i;
+                var_run(b, l, &run);
+                for (i = 0; i < run.n; i++) {
+                    uintptr_t w = run.words[i * run.stride];
+                    if (w != 0 && (child = let_go(w)) != NULL) {
+                        child->meta = (uintptr_t)pending;
+                        pending = child;
+                    }
                 }
-                freeing = more;
-                freeing_cap = cap;
             }
-            freeing[n].c = b;
-            freeing[n].left = left;
-            freeing[n].var = var;
-            freeing[n++].i = i;
-            b = child;
-            l = LAYOUT_OF(b);
-            left = l->refs;
-            var = false;
-            i = 0;
-            continue;
+            var_release(b, l);
         }
-        var_release(b, l);
         block_release(b, l);
     next:
-        if (n == 0)
+        if (pending == NULL)
             break;
-        n--;
-        b = freeing[n].c;
-        left = freeing[n].left;
-        var = freeing[n].var;
-        i = freeing[n].i;
-        l = LAYOUT_OF(b);
+        b = pending;
+        pending = (le_compact_t *)b->meta;
+        b->meta = 0;
     }
 }
 
@@ -3149,7 +3122,7 @@ close_own(le_compact_t *c, le_layout_t *l)
 }
 
 static void
-free_holding(le_compact_t *c, le_layout_t *l);
+free_holding(le_compact_t *c);
 
 /* block c, not made real, held by the free as it died with weakrefs
    (close_later): their callbacks run (weak_close), then it is freed */
@@ -3161,28 +3134,17 @@ weak_free(le_compact_t *c)
                            : Py_FatalError("lejit: a block taken as its "
                                            "weakref callbacks ran"));
     c->meta = 0;
-    free_holding(c, LAYOUT_OF(c));
+    free_holding(c);
 }
 
-/* le_block_dealloc of block c, of layout l, which holds something or has
-   weakrefs: what it alone held freed with it, then the references kept
-   let go */
+/* le_block_dealloc of block c, which holds something or has weakrefs:
+   what it alone held freed with it, then the references kept let go */
 static void __attribute__((noinline))
-free_holding(le_compact_t *c, le_layout_t *l)
+free_holding(le_compact_t *c)
 {
     size_t i, base = early_nrefs;
-    if (l->ops == NULL && l->refs == 0 && !l->var_refs && !weak_listed(c)) {
-        /* holding only its variable part's arrays (a list of raw items) */
-        LE_VERIFY(le_verify_free(c, "free"));
-        var_release(c, l);
-        block_release(c, l);
-        return;
-    }
-    if (l->ops != NULL)
-        close_later(c);
-    else
-        free_block(c);
-    /* in the order taken; a nested free takes its own, above */
+    free_block(c);
+    /* a nested free takes its own, above */
     for (i = base; i < early_nrefs; i++) {
         uintptr_t o = (uintptr_t)early_refs[i];
         if (o & LE_COMPACT_TAG) {
@@ -3219,7 +3181,7 @@ le_block_dealloc(le_compact_t *c)
     }
     l = LAYOUT_OF(c);
     if (l->raw == 0 || weak_listed(c)) {
-        free_holding(c, l);
+        free_holding(c);
         return;
     }
     /* holding nothing: no walk, nothing to let go */
