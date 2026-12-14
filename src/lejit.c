@@ -206,6 +206,15 @@ le_code_extra_free(le_code_extra_t *x)
 }
 
 DEFINEFN void
+le_code_globals_freed(PyObject *globals)
+{
+    le_code_extra_t *x;
+    for (x = le_code_extras; x != NULL; x = x->next)
+        if (x->entry_globals == globals)
+            x->entry_globals = NULL;
+}
+
+DEFINEFN void
 le_code_extra_freed(le_code_extra_t *x, le_piece_t *p)
 {
     CodeBufferObject *entry = (CodeBufferObject *)x->entry_point;

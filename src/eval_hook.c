@@ -443,6 +443,10 @@ le_code_to_run(PyThreadState *tstate, PyCodeObject *co, PyObject *globals,
                 x->entry_point = entry_point;
                 x->entry_globals = globals;
                 x->entry_builtins = builtins;
+#if LE_HAS_DICT_WATCHERS
+                /* its freeing is seen (lejit.c:le_code_globals_freed) */
+                le_dict_watch((PyDictObject *)globals);
+#endif
                 x->frameless =
                     entry_point != Py_None ? frameless_suits(co) : 0;
             }
