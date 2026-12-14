@@ -387,17 +387,26 @@ DEFINEFN
 vinfo_t *
 PsycoLong_AsDouble(PsycoObject *po, vinfo_t *v)
 {
-    /* a virtual int's word converts directly; (double)long rounds to
-       nearest even, as PyLong_AsDouble does */
-    if (PsycoLong_IsVirtual(v)) {
-        vinfo_t *word = v->array->items[iLONG_VALUE];
-        if (is_runtime(word->source))
-            return psyco_float_from_word(po, word);
-        return psyco_generic_call(po, cimpl_fp_from_long,
-                                  CfPure | CfReturnTypeDouble, "v", word);
+    /* an int that fits in a word converts directly; (double)long rounds
+       to nearest even, as PyLong_AsDouble does */
+    vinfo_t *word, *x;
+    switch (PsycoLong_Word(po, v, &word)) {
+        case 1:
+            break;
+        case 0:
+            return psyco_generic_call(po, PyLong_AsDouble,
+                                      CfPyErrCheck | CfReturnTypeDouble, "v",
+                                      v);
+        default:
+            return NULL;
     }
-    return psyco_generic_call(po, PyLong_AsDouble,
-                              CfPyErrCheck | CfReturnTypeDouble, "v", v);
+    if (is_runtime(word->source))
+        x = psyco_float_from_word(po, word);
+    else
+        x = psyco_generic_call(po, cimpl_fp_from_long,
+                               CfPure | CfReturnTypeDouble, "v", word);
+    vinfo_decref(word, po);
+    return x;
 }
 
 DEFINEFN
@@ -824,6 +833,19 @@ long_invert(PsycoObject *po, vinfo_t *v)
 static vinfo_t *
 long_pow(PsycoObject *po, vinfo_t *v, vinfo_t *w, vinfo_t *x)
 {
+    /* an int to the power of 2 is its square, as an int */
+    if (psyco_knowntobe(x, (long)Py_None) && is_compiletime(w->source)) {
+        PyObject *exponent = (PyObject *)CompileTime_Get(w->source)->value;
+        int overflow;
+        if (PyLong_CheckExact(exponent) &&
+            PyLong_AsLongAndOverflow(exponent, &overflow) == 2) {
+            PyTypeObject *tp = Psyco_NeedType(po, v);
+            if (tp == NULL)
+                return NULL;
+            if ((tp->tp_flags & Py_TPFLAGS_LONG_SUBCLASS) != 0)
+                return long_mul(po, v, v);
+        }
+    }
     return psyco_generic_call(po, PyLong_Type.tp_as_number->nb_power,
                               CfCommonCheckNotImplemented, "vvv", v, w, x);
 }
