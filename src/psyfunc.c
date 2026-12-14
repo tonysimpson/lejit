@@ -1866,13 +1866,15 @@ instance_spared(vinfo_t *v)
            PsycoUnicode_IsChar(v);
 }
 
-/* a virtual range too, which an inlined body shares as it is, so its
-   identity holds; a call that isn't inlined makes it real below */
+/* a virtual range or sequence iterator too, which an inlined body shares
+   as it is, so its identity holds; a call that isn't inlined makes it
+   real below */
 static bool
 tuple_or_instance_spared(vinfo_t *v)
 {
     vinfo_t *words[3];
-    return tuple_spared(v) || instance_spared(v) || PsycoRange_Words(v, words);
+    return tuple_spared(v) || instance_spared(v) ||
+           PsycoRange_Words(v, words) || PsycoSeqIter_IsVirtual(v);
 }
 
 /* what a pending generator's arguments keep: what an inlined call's do,

@@ -611,11 +611,26 @@ generic:
 DEFINEVAR getiterfunc psyco_slot_tp_iter;
 static PyObject *iter_name;
 
+/* __iter__'s step: inlined into GET_ITER, PyObject_GetIter's check that
+   it returned an iterator, for self's type (saved), which
+   PsycoObject_CallIterSlot makes otherwise */
+static vinfo_t *
+iter_step(PsycoObject *po, vinfo_t *r, long no, vinfo_t **saved, bool inlined)
+{
+    (void)no;
+    if (!inlined)
+        return r;
+    return PsycoObject_IterResult(
+        po, (PyTypeObject *)CompileTime_Get(saved[0]->source)->value, r);
+}
+
 static vinfo_t *
 pslot_tp_iter(PsycoObject *po, vinfo_t *self)
 {
     PyTypeObject *ts = Psyco_KnownType(self);
     PyObject *m = NULL;
+    struct inline_step_s step;
+    vinfo_t *r;
     if (ts == NULL || po->pr.class_unchecked)
         goto generic;
     switch (special_method(po, ts, &ts->tp_iter, iter_name, &m)) {
@@ -626,8 +641,18 @@ pslot_tp_iter(PsycoObject *po, vinfo_t *self)
         default:
             goto generic;
     }
-    if (m != NULL)
-        return call_special(po, m, self, NULL);
+    if (m == NULL)
+        goto generic;
+    step.fn = iter_step;
+    step.no = 0;
+    step.nsaved = 1;
+    step.saved[0] = fixed_value((long)ts);
+    r = psyco_call_with_step(
+        po, m, self, NULL, 0, &step,
+        po->pr.inline_op == (const void *)PsycoObject_GetIter &&
+            po->pr.inline_a == self);
+    vinfo_decref(step.saved[0], po);
+    return r;
 generic:
     return psyco_generic_call(po, psyco_slot_tp_iter, CfCommonNewRefPyObject,
                               "v", self);
