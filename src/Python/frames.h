@@ -289,6 +289,16 @@ le_record_level_vlocals(le_call_record_t *r, vinfo_array_t *thawed, int level,
    unbound, or a virtual value not computable here */
 EXTERNFN PyObject *
 le_record_value(le_call_record_t *r, vinfo_t *vi, char *base);
+/* A shared virtual instance or shaped dict 'v' read from a record whose
+   data is 'data', whose identity word at 'w' is still empty: built
+   (in *out, NULL with an exception if that fails) from the innermost
+   compiled frame of this thread that holds it, which has every write the
+   frames made into it, and true; false inside that build, which the
+   caller makes from 'v' itself. Where the build fills the word while
+   frames wait in their calls (a proxy's use, a gc lister), every frame
+   holding it is handed to ceval, to go on with the object. */
+EXTERNFN bool
+le_shared_elsewhere(void *w, vinfo_t *v, char *data, PyObject **out);
 /* the 'i'th of level 'level''s localsplus (locals, cells, frees, stack),
    as le_record_value */
 EXTERNFN PyObject *
@@ -574,24 +584,20 @@ le_handoff_returned(long *sp, long *saved, long k);
 /* where a call's return address is replaced by it (x64/iprocessor.c) */
 EXTERNVAR code_t *le_handoff_stub;
 
-/* The holder switch (frames.c): the block 'c' (compact.h:le_compact_t),
-   a generator's, has been made real, and every compiled frame waiting in a
-   call holding it goes on after it in code compiled for that, through
-   le_switch_stub, which calls le_switch_returned as le_handoff_stub calls
-   le_handoff_returned. */
+/* A generator's block 'c' (compact.h:le_compact_t) has been made real:
+   every compiled frame waiting in a call holding it is handed to ceval
+   there (frames.c), but the one of frame base 'maker' (or NULL) that made
+   it real and checks its blocks itself */
 EXTERNFN void
-le_holders_switch(void *c);
-EXTERNFN le_handoff_return_t
-le_switch_returned(long *sp, long *saved, long k);
-EXTERNVAR code_t *le_switch_stub;
+le_holders_hand_off(void *c, char *maker);
 /* A compile from run time for the frame of frame base 'base' (a stub's,
    a respawn's, a return site's), open from le_compile_begin to
-   le_compile_end, 'c' on the compiling thread's stack: whether a holder
-   switch reached the frame meanwhile, or a hand-off, for which the code
-   is compiled again, to go on to where ceval takes the frame over. */
+   le_compile_end, 'c' on the compiling thread's stack: whether a hand-off
+   reached the frame meanwhile, for which the code is compiled again, to
+   go on to where ceval takes the frame over. */
 typedef struct le_compiling_s {
     char *base;
-    bool switched, handed_off, outer_handoff;
+    bool handed_off, outer_handoff;
     struct le_compiling_s *next, *outer;
 } le_compiling_t;
 EXTERNFN void

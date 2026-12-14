@@ -607,6 +607,18 @@ PsycoInstance_MakeCompact(PsycoObject *po, vinfo_array_t *a);
 EXTERNFN int
 PsycoInstance_MakeCompactBut(PsycoObject *po, vinfo_array_t *a,
                              vinfo_t *const *spared, int nspared);
+/* Before a call that may run Python: what 'a' holds, at any depth, its
+   virtual instances and shaped dicts left as they are: LE_CROSSING_COMPACT
+   if a compact instance, which the frame checks after the call
+   (PsycoInstance_AfterCall), and LE_CROSSING_VIRTUAL if a virtual instance
+   or shaped dict. A frame read gets those from the call's record
+   (Python/frames.c:le_record_value), a shared one from the innermost frame
+   holding it (le_shared_elsewhere), and anything that needs them real
+   hands the frames holding them to ceval (psyco_frames_compact_real). */
+#define LE_CROSSING_COMPACT 1
+#define LE_CROSSING_VIRTUAL 2
+EXTERNFN int
+PsycoInstance_Crossing(PsycoObject *po, vinfo_array_t *a);
 /* Virtual instances passed into a compiled call that isn't inlined, as
    their fields and an identity word (pobject.c:iINST_WORD); shaped dicts
    too, as their values and a word (pdictobject.c:iDICT_WORD), which
@@ -631,6 +643,9 @@ PsycoInstance_MakeCompactBut(PsycoObject *po, vinfo_array_t *a,
    on an error. */
 EXTERNFN bool
 PsycoInstance_IsShared(vinfo_t *v);
+/* the address of shared v's identity word, or NULL for one not shared */
+EXTERNFN vinfo_t *
+PsycoInstance_SharedWord(vinfo_t *v);
 EXTERNFN bool
 PsycoInstance_Shareable(vinfo_t *v);
 EXTERNFN void
@@ -707,8 +722,10 @@ PsycoInstance_HasCompact(vinfo_t *v);
 /* PsycoInstance_AfterCall: after a call that may run Python, made with
    compact instances in the frame and in 'args' (or NULL), each that the
    call made real is made real in the frame, its class forgotten; false
-   on an error. A generator's block is checked only in code a holder
-   switch compiled (pycheader.h: holders_switched). PsycoInstance_AfterPause:
+   on an error. A generator's block is checked only in code a hand-off's
+   replay compiled (pycheader.h: handing_off), as making one real hands
+   its holders to ceval (Python/frames.c:le_holders_hand_off).
+   PsycoInstance_AfterPause:
    the same after a body's resume, generators' blocks included. */
 EXTERNFN bool
 PsycoInstance_AfterCall(PsycoObject *po, vinfo_array_t *args);
@@ -717,9 +734,17 @@ PsycoInstance_AfterPause(PsycoObject *po);
 EXTERNFN int
 le_instance_fill(PyObject *obj, Py_ssize_t s, PyObject *value);
 /* whether le_instance_fill puts an instance of tp's attributes into a
-   dict, which CPython makes at the first, rather than into its values */
+   dict, which CPython makes at the first, rather than into its values or
+   members. le_instance_in_members: whether it puts them into the members
+   __slots__ gave the class, which keep no order. le_instance_members: how
+   many of its first slots are members __slots__ gave it, where it has a
+   dict too. */
 EXTERNFN bool
 le_instance_fills_dict(PyTypeObject *tp);
+EXTERNFN bool
+le_instance_in_members(PyTypeObject *tp);
+EXTERNFN int
+le_instance_members(PyTypeObject *tp);
 /* At a return of v: every virtual instance in v made compact, as a
    call's arguments are (PsycoInstance_MakeCompact), so that a compiled
    caller is given the blocks; 1, 0 or -1 likewise. */

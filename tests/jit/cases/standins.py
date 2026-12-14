@@ -304,6 +304,26 @@ def keyword_escapes(n):
     return out
 
 
+def kinds(i):
+    return (range(i, i + 3), [0, i], (0, 0, i), iter([0, 0, i]), range(0))
+
+
+def held_twice(n):
+    """any() and all() of a map or filter over iterables of several
+    kinds: past its loop head's cap, the standin's dead argument tuple is
+    made real, which makes the map real as the builtin's object while the
+    loop still holds it through a value of its own"""
+    out = []
+    for i in range(n):
+        for s in kinds(i):
+            out.append(any(map(abs, s)))
+        for s in kinds(i):
+            out.append(all(map(abs, s)))
+        for s in kinds(i):
+            out.append(any(filter(None, s)))
+    return out
+
+
 CASES = [
     ('results', [(30,)], {}),
     ('errors', [(30,)], {}),
@@ -313,4 +333,5 @@ CASES = [
     ('more_escapes', [(30,)], {}),
     ('keywords', [(30,)], {}),
     ('keyword_escapes', [(30,)], {}),
+    ('held_twice', [(30,)], {}),
 ]

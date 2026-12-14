@@ -45,7 +45,8 @@ stored into, sliced and unpacked (comprehension_list), returned compact
 kept raw, appended to, stored into and walked; or a list of tuples of an
 int and an instance, unpacked (tuple_list), or walked backwards by reversed()
 (reversed_list), and such a tuple stored in an
-instance's slot and read back (tuple_slot); or a set of ints added to,
+instance's slot and read back (tuple_slot); or characters of a str or bytes scanned, indexed and compared
+(char_scan, char_index, bytes_scan); or a set of ints added to,
 tested and iterated (int_set), or made with set(), as list(), dict()
 and tuple() make theirs, each as its empty display does
 (empty_constructors), or of the id()s of instances in a list,
@@ -62,10 +63,16 @@ instances passed to an inlined body whose branches meet again
 by an __init__ that calls super().__init__() up to object's
 (super_init), by a frozen dataclass (frozen_dataclass), by a class with a
 __new__ of its own (own_new) and by a class method calling
-super(C, cls).__new__(cls) (new_in_classmethod); or strings built by
-+, f-strings, str(), % and str.format and only measured and compared
-(built_measured), made once a pass where C reads them (built_escapes,
-which EXPECT allows one allocation a pass), or grown by += (grown).
+super(C, cls).__new__(cls) (new_in_classmethod); or instances of a class
+with __slots__ made by a class call (slots_point), linked and walked
+(slots_tree), made by object.__new__ with members left unset, read by
+getattr() and hasattr() and deleted (slots_unset), and made by a class
+method of a class whose metaclass is abc.ABCMeta (abc_classmethod); or a
+slice and a strip searched by startswith, endswith, find, rfind, count and
+`in` (str_search); or strings built by +, f-strings, str(), % and
+str.format and only measured and compared (built_measured), made once a
+pass where C reads them (built_escapes, which EXPECT allows one
+allocation a pass), or grown by += (grown).
 Counts the object
 allocator's allocations outside compiles (testing.c:le_allocs_begin), and
 blocks made real, after the loops are warm. That is speed, not a result:
@@ -74,6 +81,7 @@ a loop that allocates is listed, and only a crash fails.
     python3.X tests/jit/stays_virtual.py [-v]
 """
 import ctypes, dataclasses, importlib.machinery, os, sys
+from fractions import Fraction
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..')
 sys.path.insert(0, ROOT)
 import lejit
@@ -861,6 +869,22 @@ class Checked:
         object.__setattr__(self, name, value)
 
 
+def str_search(n):
+    # startswith, endswith, find, rfind, count and 'in' on a slice and a
+    # strip, searched without making them real; results as words
+    s = 'key = value; other = thing'
+    c = 0
+    for i in range(n):
+        v = s[i % 4:]
+        w = v.strip('k ')
+        if v.startswith('ey') or w.endswith(('ing', 'x')):
+            c += 1
+        if '=' in v:
+            c += v.find('=') + v.rfind('e', 1, -1) + w.count('e')
+        c += w.find('val', 2) + v.count('th')
+    return c
+
+
 def setattr_hook(n):
     c = 0
     for i in range(n):
@@ -978,7 +1002,120 @@ def grown(n):
     return len(s)
 
 
-LOOPS = [fast_class, point, contains_hash, id_compare, id_compact_tree, for_generator, sum_generator, instance_consumers, max_list_generator, instance_loops,
+class SlotPoint:
+    __slots__ = ('x', 'y')
+
+    def __init__(self, x, y):
+        self.x = x
+        self.y = y
+
+
+def slots_point(n):
+    a = 0
+    for i in range(n):
+        p = SlotPoint(i, 2)
+        p.y += 1
+        a += p.x + p.y
+    return a
+
+
+
+class SlotOpen(SlotPoint):
+    """members and a dict"""
+
+
+def slots_mixed(n):
+    a = 0
+    for i in range(n):
+        p = SlotOpen(i, 2)
+        p.z = i
+        p.y += p.z
+        a += p.x + p.y
+    return a
+
+class SlotNode:
+    __slots__ = ('value', 'next')
+
+    def __init__(self, value, next):
+        self.value = value
+        self.next = next
+
+
+def slots_tree(n):
+    a = 0
+    for i in range(n):
+        head = None
+        for k in range(4):
+            head = SlotNode(k, head)
+        while head is not None:
+            a += head.value
+            head = head.next
+    return a
+
+
+def slots_unset(n):
+    a = 0
+    for i in range(n):
+        p = object.__new__(SlotPoint)
+        p.x = i
+        a += getattr(p, 'y', 1) + hasattr(p, 'y')
+        p.y = 2
+        del p.x
+        a += p.y + getattr(p, 'x', 3)
+    return a
+
+
+def abc_classmethod(n):
+    a = 0
+    for i in range(n):
+        a += Fraction._from_coprime_ints(i, 3)._numerator
+    return a
+
+
+
+TEXT_WIDE = 'the year 1984 began early, é€😀 ' * 2
+TEXT_ASCII = 'the year 1984 began early ' * 2
+TEXT_BYTES = b'the year 1984 began early ' * 2
+SEPARATORS = frozenset(' ,.;')
+
+
+def char_scan(n):
+    t = 0
+    for i in range(n):
+        for ch in TEXT_ASCII:
+            if ch == 'a' or '0' <= ch <= '9' or ch in SEPARATORS:
+                t += 1
+        for ch in TEXT_WIDE:
+            if ch in 'aeiou€' or ord(ch) > 1000:
+                t += 1
+    return t
+
+
+def char_index(n):
+    t = 0
+    s = TEXT_WIDE
+    for i in range(n):
+        j = 0
+        while j < len(s):
+            c = s[j]
+            if c == 'e' or c == '😀':
+                t += ord(c)
+            j += 1
+        t += chr(97 + i % 26) == 'q'
+    return t
+
+
+def bytes_scan(n):
+    t = 0
+    for i in range(n):
+        for x in TEXT_BYTES:
+            if x == 97 or x in b' ,.':
+                t += 1
+        t += TEXT_BYTES[i % 10] + (TEXT_BYTES == b'the')
+    return t
+
+
+LOOPS = [char_scan, char_index, bytes_scan, fast_class, point, contains_hash, id_compare, id_compact_tree, for_generator, sum_generator, instance_consumers, max_list_generator, instance_loops,
          zip_generators,
          enumerate_generator, map_generator, yield_from, try_generator,
          called_in_generator, zip_mixed, zip_genexpr, enumerate_genexpr,
@@ -992,7 +1129,8 @@ LOOPS = [fast_class, point, contains_hash, id_compare, id_compact_tree, for_gene
          with_block,
          hasattr_block, del_block, setattr_hook, instance_set, hashed_set,
          class_read, super_init, frozen_dataclass, own_new, new_in_classmethod,
-         built_measured, built_escapes, grown]
+         slots_point, slots_mixed, slots_tree, slots_unset, abc_classmethod,
+         str_search, built_measured, built_escapes, grown]
 # loops that make a block real each pass for now: not checked for it
 MAKE_REAL = {branched_init}
 # loops that allocate this many objects a pass, and no more

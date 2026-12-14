@@ -26,6 +26,7 @@
 #include "../pycodegen.h"
 #include "../codemanager.h"
 #include "pboolobject.h"
+#include "pexcobject.h"
 #include "pdictobject.h"
 #include "pfloatobject.h"
 #include "pfuncobject.h"
@@ -362,9 +363,16 @@ vinfo_t *
 PsycoObject_IsTrue(PsycoObject *po, vinfo_t *vi)
 {
     PyTypeObject *tp;
-    tp = (PyTypeObject *)Psyco_NeedType(po, vi);
-    if (tp == NULL)
-        return NULL;
+    /* a value of many types at this site is tested by CPython's call */
+    switch (Psyco_NeedTypeMega(po, vi, &tp)) {
+        case 1:
+            break;
+        case 0:
+            return psyco_generic_call(po, PyObject_IsTrue, CfCommonInquiry,
+                                      "v", vi);
+        default:
+            return NULL;
+    }
     /* XXX tony: Need some way to check Py_True/Py_False quickly */
     /* XXX tony: Should make sure result is 0 or 1 like cPython */
     if (tp == Py_None->ob_type)
@@ -636,6 +644,16 @@ PsycoObject_GetAttr(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name)
     /* a heap type's tp_getattro can change (a new __getattr__), and a respawn
        replays this with the type as it is then: so don't test it here, before
        generic_getattr's guard, but after it */
+    /* a class whose metaclass is a heap type whose load is type's */
+    if (r > 0 && (tp->tp_flags & Py_TPFLAGS_HEAPTYPE) &&
+        is_compiletime(o->source) && PyType_IsSubtype(tp, &PyType_Type) &&
+        (((PyTypeObject *)CompileTime_Get(o->source)->value)->tp_flags &
+         Py_TPFLAGS_HEAPTYPE)) {
+        bool type_load = tp->tp_getattro == PyType_Type.tp_getattro;
+        LE_LOG_READ(po, type_load, 0);
+        if (type_load)
+            return class_getattr(po, o, attr_name);
+    }
     if (r > 0 && ((tp->tp_flags & Py_TPFLAGS_HEAPTYPE) ||
                   tp->tp_getattro == PyObject_GenericGetAttr))
         return generic_getattr(po, o, attr_name, PyObject_GetAttr);
@@ -679,8 +697,10 @@ PsycoObject_LookupAttr(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name)
         v = psyco_generic_call(po, cimpl_lookup_attr,
                                CfReturnTypePtr | CfNewRef | CfPyErrCheckNull,
                                "vv", o, attr_name);
-    /* an AttributeError from a descriptor or a property's getter */
-    if (v == NULL && PycException_Occurred(po) && PycException_IsPython(po)) {
+    /* an AttributeError from a descriptor or a property's getter (a hook
+       inlined gives its own, LE_INLINE_CONT_ABSENT) */
+    if (v == NULL && PycException_Occurred(po) && PycException_IsPython(po) &&
+        !PycException_Is(po, &EInline)) {
         r = runtime_NON_NULL_t(po,
                                PycException_Matches(po, PyExc_AttributeError));
         if (r != true)
@@ -844,6 +864,117 @@ has_managed_values(PyTypeObject *tp)
 #else
     return false;
 #endif
+}
+
+/* whether instances of tp have a dict, or values in its place */
+static bool
+instance_has_dict(PyTypeObject *tp)
+{
+#ifdef Py_TPFLAGS_MANAGED_DICT
+    if (tp->tp_flags & Py_TPFLAGS_MANAGED_DICT)
+        return true;
+#endif
+    return tp->tp_dictoffset != 0;
+}
+
+/* the most attributes a virtual or compact instance has */
+#define INST_SLOTS_MAX 16 /* the order packs a slot in 4 bits */
+
+/* The members __slots__ gave heap class tp and its bases: into 'defs',
+   base classes' first, which is their order in the object; their number,
+   or -1 where a class in its MRO but object is a static type, or there is
+   a member that isn't an object one, more than INST_SLOTS_MAX, or two of
+   one name. They are the first slots of its layout. A member is the slot
+   of the attribute only where the class's lookup of its name finds its
+   descriptor (member_slot). */
+static int
+class_members(PyTypeObject *tp, PyMemberDef **defs)
+{
+    PyObject *mro = tp->tp_mro;
+    Py_ssize_t i;
+    int n = 0, k;
+    if (!(tp->tp_flags & Py_TPFLAGS_HEAPTYPE) || tp->tp_itemsize != 0 ||
+        mro == NULL || !PyTuple_Check(mro))
+        return -1;
+    for (i = PyTuple_GET_SIZE(mro) - 1; i >= 0; i--) {
+        PyTypeObject *b = (PyTypeObject *)PyTuple_GET_ITEM(mro, i);
+        PyMemberDef *m;
+        if (b == &PyBaseObject_Type)
+            continue;
+        if (!PyType_Check(b) || !(b->tp_flags & Py_TPFLAGS_HEAPTYPE))
+            return -1;
+        for (m = b->tp_members; m != NULL && m->name != NULL; m++) {
+            /* __weaklistoffset__ and __dictoffset__, where listed */
+            if (m->flags & READONLY)
+                continue;
+            if (m->type != T_OBJECT_EX || n == INST_SLOTS_MAX ||
+                m->offset < (Py_ssize_t)sizeof(PyObject) ||
+                m->offset + (Py_ssize_t)sizeof(PyObject *) >
+                    tp->tp_basicsize ||
+                (n > 0 && m->offset <= defs[n - 1]->offset))
+                return -1;
+#ifdef Py_RELATIVE_OFFSET
+            if (m->flags & Py_RELATIVE_OFFSET)
+                return -1;
+#endif
+            for (k = 0; k < n; k++)
+                if (strcmp(defs[k]->name, m->name) == 0)
+                    return -1;
+            defs[n++] = m;
+        }
+    }
+    return n;
+}
+
+/* whether heap class tp's instances have no members: nothing but the
+   object, its dict and its weak references */
+static bool
+no_members(PyTypeObject *tp)
+{
+    Py_ssize_t size = sizeof(PyObject);
+    if (tp->tp_dictoffset > 0)
+        size += sizeof(PyObject *);
+    if (tp->tp_weaklistoffset > 0)
+        size += sizeof(PyObject *);
+    return tp->tp_basicsize == size;
+}
+
+/* the number of members that are the first slots of heap class tp's
+   layout (class_members), into 'defs' */
+static int
+layout_members(PyTypeObject *tp, PyMemberDef **defs)
+{
+    int n;
+    if (no_members(tp))
+        return 0;
+    n = class_members(tp, defs);
+    return n > 0 ? n : 0;
+}
+
+/* whether heap class tp's instances keep their attributes in members
+   alone */
+static bool
+members_alone(PyTypeObject *tp)
+{
+    PyMemberDef *defs[INST_SLOTS_MAX];
+    return !instance_has_dict(tp) && class_members(tp, defs) >= 0;
+}
+
+/* the slot of class tp's attribute whose descriptor the class's lookup
+   found, 'descr', where that is one of its members (class_members), else
+   -1 */
+static int
+member_slot(PyTypeObject *tp, PyObject *descr)
+{
+    PyMemberDef *defs[INST_SLOTS_MAX];
+    int s, n;
+    if (descr == NULL || Py_TYPE(descr) != &PyMemberDescr_Type)
+        return -1;
+    n = class_members(tp, defs);
+    for (s = 0; s < n; s++)
+        if (defs[s] == ((PyMemberDescrObject *)descr)->d_member)
+            return s;
+    return -1;
 }
 
 static le_dictkeys_t *
@@ -1091,7 +1222,6 @@ static source_virtual_t psyco_computed_instance;
 #define iINST_WORD (iOB_TYPE + 6)
 #define iINST_WRITTEN (iOB_TYPE + 7)
 #define iINST_SLOTS (iOB_TYPE + 8)
-#define INST_SLOTS_MAX 16 /* the order packs a slot in 4 bits */
 #define iCOMPACT_TAKEN (iCOMPACT_LENDER + 1)
 #define INST_SLOT(v, s) ((v)->array->items[iINST_SLOTS + (s)])
 #define NW_INSTANCES 4
@@ -1205,6 +1335,13 @@ shared_word(vinfo_t *v)
     return v->array->items[shared_parts(v, &first)];
 }
 
+DEFINEFN
+vinfo_t *
+PsycoInstance_SharedWord(vinfo_t *v)
+{
+    return PsycoInstance_IsShared(v) ? shared_word(v) : NULL;
+}
+
 /* how many fields shared v has */
 static int
 shared_nfields(vinfo_t *v)
@@ -1286,6 +1423,9 @@ instance_set_order(PsycoObject *po, vinfo_t *v, const int *slots, int n)
         if (i > 0 && slots[i] < slots[i - 1])
             ascending = false;
     }
+    /* members keep no order */
+    if (!instance_has_dict(instance_type(v)))
+        ascending = true;
     vinfo_setitem(po, v, iINST_ORDER,
                   vinfo_new(CompileTime_NewSk(
                       sk_new(ascending ? 0 : (long)packed, SkFlagFixed))));
@@ -2232,12 +2372,21 @@ error_context(PsycoObject *po, vinfo_t *r, void *generic, vinfo_t *obj,
     return r;
 }
 
-/* a hook's result as the attribute instruction's */
+/* a hook's result as the attribute instruction's; inlined into hasattr
+   ('no' 1), True, unless it is the False saved for an AttributeError
+   (LE_INLINE_CONT_ABSENT) */
 static vinfo_t *
 hook_result_step(PsycoObject *po, vinfo_t *r, long no, vinfo_t **saved,
                  bool inlined)
 {
-    return r;
+    vinfo_t *one, *b;
+    if (!inlined || !no || r == saved[0])
+        return r;
+    vinfo_decref(r, po);
+    one = psyco_vi_One();
+    b = PsycoBool_FromLong(po, one);
+    vinfo_decref(one, po);
+    return b;
 }
 
 /* The call of the Python hook 'f' with 'obj' and 'n' more arguments, the
@@ -2253,10 +2402,26 @@ call_hook(PsycoObject *po, PyObject *f, vinfo_t *obj, vinfo_t **args, int n,
     bool load = op == (const void *)PsycoObject_GetAttr;
     bool inline_ok = po->pr.inline_op == op && po->pr.inline_a == obj &&
                      (!load || po->pr.inline_b == args[0]);
-    vinfo_t *r;
+    vinfo_t *r, *made = NULL;
     step.fn = hook_result_step;
     step.no = 0;
     step.nsaved = 0;
+    /* hasattr's or getattr's with a default (PsycoObject_LookupAttrHook):
+       the name, then the default, NULL for hasattr's False */
+    if (op == (const void *)PsycoObject_LookupAttr) {
+        inline_ok = po->pr.inline_op == op && po->pr.inline_a == obj &&
+                    po->pr.inline_b == args[0];
+        if (inline_ok && (po->pr.inline_tail & LE_INLINE_CONT_ABSENT)) {
+            step.no = po->pr.inline_dflt == NULL;
+            step.nsaved = 1;
+            if (step.no) {
+                vinfo_t *zero = psyco_vi_Zero();
+                made = PsycoBool_FromLong(po, zero);
+                vinfo_decref(zero, po);
+            }
+            step.saved[0] = step.no ? made : po->pr.inline_dflt;
+        }
+    }
     if (inline_ok && context && LE_HAS_GETATTR_SETS_ERROR_CONTEXT &&
         po->pr.inline_tail != 0) {
         po->pr.inline_tail |= LE_INLINE_CONT_ATTR_ERROR;
@@ -2266,8 +2431,12 @@ call_hook(PsycoObject *po, PyObject *f, vinfo_t *obj, vinfo_t **args, int n,
     }
     r = psyco_call_with_step(po, f, obj, args, n, &step, inline_ok);
     po->pr.inline_tail &= ~LE_INLINE_CONT_ATTR_ERROR;
+    vinfo_xdecref(made, po);
     return r;
 }
+
+static PyMemberDef *
+slot_member(PyTypeObject *tp, PyObject *descr);
 
 /* 'generic' is the function the compiled code calls when the type has
    changed: PyObject_GetAttr from PsycoObject_GetAttr, because the change
@@ -2418,6 +2587,63 @@ generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
     else if (descr != NULL)
         f = Py_TYPE(descr)->tp_descr_get;
 
+    /* a member __slots__ gave the class: a virtual instance's is known, a
+       compact one's read in place; an unset one is CPython's load, for its
+       error (hasattr's lookup: none). One whose class keeps its attributes
+       in members alone has nothing else of its own. */
+    if ((PsycoInstance_IsVirtual(obj) || PsycoInstance_IsCompact(obj)) &&
+        (member_slot(tp, descr) >= 0 || !instance_has_dict(tp))) {
+        int s = member_slot(tp, descr);
+        if (s < 0)
+            goto class_attribute;
+        if (PsycoInstance_IsVirtual(obj)) {
+            r = instance_present(po, obj, s);
+            if (r < 0)
+                return NULL;
+            v = r ? INST_SLOT(obj, s) : COMPACT_UNSET;
+            if (r)
+                vinfo_incref(v);
+        }
+        else {
+            le_layout_t *l;
+            r = PsycoCompact_Check(po, obj, &l);
+            if (r < 0)
+                return NULL;
+            v = r > 0 && s < l->nslots ? PsycoBlock_GetSlot(po, obj, l, s)
+                                       : COMPACT_REAL;
+            if (v == NULL)
+                return NULL;
+        }
+        if (v == COMPACT_UNSET) {
+            if (lookup)
+                return psyco_vi_Zero();
+            goto generic;
+        }
+        if (v != COMPACT_REAL)
+            return v;
+    }
+    /* hasattr's lookup of a member __slots__ made: none where unset,
+       with no AttributeError made and dropped */
+    if (lookup && f != NULL) {
+        PyMemberDef *l = slot_member(tp, descr);
+        if (l != NULL && l->type == T_OBJECT_EX && l->flags == 0) {
+            v = psyco_get_field_offset(po, obj, FMUT(DEF_ARRAY(PyObject *, 0)),
+                                       l->offset);
+            if (v == NULL)
+                return NULL;
+            cc = integer_non_null(po, v);
+            if (cc == CC_ERROR) {
+                vinfo_decref(v, po);
+                return NULL;
+            }
+            if (runtime_condition_f(po, INVERT_CC(cc))) {
+                vinfo_decref(v, po);
+                return psyco_vi_Zero();
+            }
+            need_reference(po, v);
+            return v;
+        }
+    }
     if (f != NULL && PyDescr_IsData(descr))
         return Psyco_META3(po, f, CfCommonNewRefPyObject, "lvl", descr, obj,
                            tp);
@@ -2538,12 +2764,19 @@ class_attribute:
         if (r > 0 && f != NULL && PyFunction_Check(f))
             return error_context(
                 po,
-                call_hook(po, f, obj, &vname, 1, PsycoObject_GetAttr,
+                call_hook(po, f, obj, &vname, 1,
+                          lookup ? (const void *)PsycoObject_LookupAttr
+                                 : (const void *)PsycoObject_GetAttr,
                           generic == (void *)PyObject_GetAttr),
                 generic, obj, vname);
     }
     else if (lookup)
         return psyco_vi_Zero();
+    /* PyObject_GetAttr's AttributeError, made only if something looks */
+    else if (generic == (void *)PyObject_GetAttr && vget == NULL) {
+        PsycoException_RaiseAttr(po, obj, vname);
+        return NULL;
+    }
 generic:
     if (vget != NULL)
         vinfo_decref(vget, po);
@@ -2554,20 +2787,23 @@ error:
     return NULL;
 }
 
-/* A load from a heap class whose metaclass is type, as type_getattro
-   does it.
+/* A load from a heap class whose metaclass is type, or a heap metaclass
+   whose load is type's (abc.ABCMeta), as type_getattro does it.
    A data descriptor of type itself (static, so looked up now) is
    CPython's load; type's other attributes come only after the class's
-   own. Else the class's attribute, compiled under a guard of the class as
-   generic_getattr's, whose kind (class_load_kind) is the attribute with
-   bit 1 set, so loads from instances and from classes keep guards of
-   their own: a function, a C slot's wrapper or an attribute that isn't a
-   descriptor is the constant; a static or class method's __get__ is called
-   with no instance; anything else, or no attribute, is CPython's load. An
-   instance of a heap type may have or gain a __get__ (in its class, or by
-   a new __class__) that the guard doesn't see: compiled code checks its
-   type's tp_descr_get is NULL, and is CPython's load if not, so that the
-   kind doesn't depend on it. */
+   own. A heap metaclass's attribute is looked up behind a guard of its
+   own (Psyco_TypeLookup), keyed by the class's guard: a data descriptor,
+   or one whose type is a heap type, which may gain __set__, is CPython's
+   load; its other attributes come only after the class's own. Else the class's
+   attribute, compiled under a guard of the class as generic_getattr's, whose
+   kind (class_load_kind) is the attribute with bit 1 set, so loads from
+   instances and from classes keep guards of their own: a function, a C slot's
+   wrapper or an attribute that isn't a descriptor is the constant; a static or
+   class method's __get__ is called with no instance; anything else, or no
+   attribute, is CPython's load. An instance of a heap type may have or gain a
+   __get__ (in its class, or by a new __class__) that the guard doesn't see:
+   compiled code checks its type's tp_descr_get is NULL, and is CPython's load
+   if not, so that the kind doesn't depend on it. */
 #define CLASS_KIND(descr) ((PyObject *)((uintptr_t)(descr) | 2))
 static PyObject *
 class_load_kind(PyTypeObject *cls, PyObject *name)
@@ -2633,6 +2869,28 @@ class_getattr(PsycoObject *po, vinfo_t *vcls, vinfo_t *vname)
     }
     if (descr == LOAD_GENERIC)
         goto generic;
+    if (Py_TYPE(cls) != &PyType_Type) {
+        PyTypeObject *meta = Py_TYPE(cls), *mtp;
+        PyObject *mdescr;
+        int r = Psyco_TypeLookup(
+            po, meta,
+            (char *)load_guard(cls, name, CLASS_KIND(descr), true) + 1, name,
+            &mdescr);
+        if (r < 0)
+            return NULL;
+        if (r == 0) {
+            if (psyco_generic_call(po, cimpl_type_lookup_changed,
+                                   CfNoReturnValue | CfNoPython | CfNoBlock,
+                                   "lll", (long)meta, (long)name,
+                                   (long)mdescr) == NULL)
+                return NULL;
+            goto generic;
+        }
+        mtp = mdescr != NULL ? Py_TYPE(mdescr) : NULL;
+        if (mtp != NULL && ((mtp->tp_flags & Py_TPFLAGS_HEAPTYPE) ||
+                            mtp->tp_descr_set != NULL))
+            goto generic;
+    }
     le_piece_pin(descr); /* held while the compiled code lives */
     dtp = Py_TYPE(descr);
     if (dtp->tp_flags & Py_TPFLAGS_HEAPTYPE) {
@@ -2682,8 +2940,10 @@ cimpl_instance_dict_set(PyObject *obj, PyObject *name, PyObject *value)
     PyTypeObject *tp = Py_TYPE(obj);
     PyObject **dictptr = (PyObject **)((char *)obj + tp->tp_dictoffset);
     /* values with no dict: CPython's own store (the type has no data
-       descriptor for the name) */
-    if (has_managed_values(tp))
+       descriptor for the name); members alone, or members and a managed
+       dict with no values, too */
+    if (has_managed_values(tp) || !instance_has_dict(tp) ||
+        (tp->tp_dictoffset < 0 && !no_members(tp)))
         return PyObject_GenericSetAttr(obj, name, value);
 #if LE_HAS_OBJECTDICT_SETITEM_LINKABLE && LE_HAS_OBJECTDICT_SETITEM_OBJECT
     /* a missing name's error is CPython's own, which names the type */
@@ -3349,7 +3609,8 @@ store_kind(PyTypeObject *tp, PyObject *name, bool generic_only)
     if (setattro == PyObject_GenericSetAttr && slot_member(tp, descr) != NULL)
         return SLOT_KIND(descr);
     if (setattro != PyObject_GenericSetAttr ||
-        (tp->tp_dictoffset <= 0 && !has_managed_values(tp)) ||
+        (tp->tp_dictoffset <= 0 && !has_managed_values(tp) &&
+         !(tp->tp_dictoffset < 0 && !no_members(tp))) ||
         le_type_dict(tp) == NULL)
         return setattro;
     if (descr != NULL && ((Py_TYPE(descr)->tp_flags & Py_TPFLAGS_HEAPTYPE) ||
@@ -3647,15 +3908,33 @@ class_keys_have(PsycoObject *po, vinfo_t *o, PyObject *name)
    the class gains names. Where instances keep values (has_managed_values)
    the layout is the class keys, which CPython grows the same way and
    never replaces; elsewhere it is LeJIT's own list of names, kept per
-   class. */
+   class. The members __slots__ gave its instances come first, which never
+   change (layout_members): the slot of a name in the class keys is its
+   index past them. A member is never found by its name, as a name in the
+   dict may be the same, but where the class's descriptor is its
+   (member_slot); where the instances keep their attributes in members
+   alone, their names are the layout. */
 static le_addrmap_t own_layouts; /* class -> list of names */
 
 static PyObject *
 own_layout(PyTypeObject *tp)
 {
     PyObject **rec = psyco_record(&own_layouts, tp);
-    if (*rec == NULL && (*rec = PyList_New(0)) == NULL)
-        OUT_OF_MEMORY();
+    PyMemberDef *defs[INST_SLOTS_MAX];
+    int i, n;
+    if (*rec == NULL) {
+        if ((*rec = PyList_New(0)) == NULL)
+            OUT_OF_MEMORY();
+        n = layout_members(tp, defs);
+    }
+    else
+        n = 0;
+    for (i = 0; i < n; i++) {
+        PyObject *name = PyUnicode_InternFromString(defs[i]->name);
+        if (name == NULL || PyList_Append(*rec, name) < 0)
+            OUT_OF_MEMORY();
+        Py_DECREF(name);
+    }
     return *rec;
 }
 
@@ -3665,13 +3944,27 @@ static int
 layout_find(PyTypeObject *tp, PyObject *name)
 {
     PyObject *names;
+    PyMemberDef *defs[INST_SLOTS_MAX];
+    const char *utf8;
     Py_ssize_t i;
+    int n = layout_members(tp, defs);
+    if (!instance_has_dict(tp)) {
+        utf8 = PyUnicode_AsUTF8(name);
+        if (utf8 == NULL) {
+            PyErr_Clear();
+            return -1;
+        }
+        for (i = 0; i < n; i++)
+            if (strcmp(defs[i]->name, utf8) == 0)
+                return (int)i;
+        return -1;
+    }
     if (has_managed_values(tp)) {
         i = class_keys_index(class_keys(tp), name);
-        return i < INST_SLOTS_MAX ? (int)i : -1;
+        return i >= 0 && i + n < INST_SLOTS_MAX ? (int)i + n : -1;
     }
     names = psyco_record_find(&own_layouts, tp);
-    for (i = 0; names != NULL && i < PyList_GET_SIZE(names); i++) {
+    for (i = n; names != NULL && i < PyList_GET_SIZE(names); i++) {
         PyObject *f = PyList_GET_ITEM(names, i);
         if (f == name || le_unicode_eq(f, name))
             return (int)i;
@@ -3683,8 +3976,10 @@ layout_find(PyTypeObject *tp, PyObject *name)
 static PyObject *
 layout_name(PyTypeObject *tp, int s)
 {
-    if (has_managed_values(tp))
-        return *le_dict_key_slot(class_keys(tp), s);
+    PyMemberDef *defs[INST_SLOTS_MAX];
+    int n = layout_members(tp, defs);
+    if (s >= n && has_managed_values(tp))
+        return *le_dict_key_slot(class_keys(tp), s - n);
     return PyList_GET_ITEM(own_layout(tp), s);
 }
 
@@ -3696,7 +3991,7 @@ layout_slot(PyTypeObject *tp, PyObject *name)
 {
     PyObject *names;
     int s = layout_find(tp, name);
-    if (s >= 0 || has_managed_values(tp))
+    if (s >= 0 || has_managed_values(tp) || !instance_has_dict(tp))
         return s;
     names = own_layout(tp);
     if (PyList_GET_SIZE(names) >= INST_SLOTS_MAX)
@@ -3714,29 +4009,31 @@ static int
 layout_count(PyTypeObject *tp)
 {
     PyObject *names;
-    Py_ssize_t n;
-    if (has_managed_values(tp))
-        n = class_keys(tp)->dk_nentries;
-    else {
-        names = psyco_record_find(&own_layouts, tp);
-        n = names != NULL ? PyList_GET_SIZE(names) : 0;
-    }
+    PyMemberDef *defs[INST_SLOTS_MAX];
+    Py_ssize_t n = layout_members(tp, defs);
+    if (!instance_has_dict(tp))
+        ;
+    else if (has_managed_values(tp))
+        n += class_keys(tp)->dk_nentries;
+    else if ((names = psyco_record_find(&own_layouts, tp)) != NULL)
+        n = PyList_GET_SIZE(names);
     return n < INST_ROOM ? (int)n : INST_ROOM;
 }
 
 /* The slots an instance block of class tp is made with, 'nset' or more:
    one for each name the class has, ROOM_SPARE more for names it learns
-   later (le_layout_store), and the word pymalloc's 16-byte rounding would
-   leave free. A block given a name it has no slot for is made real. */
+   later (le_layout_store) where it can learn any (not one whose names are
+   its members), and the word pymalloc's 16-byte rounding would leave
+   free. A block given a name it has no slot for is made real. */
 #define ROOM_SPARE 2
 
 static int
 class_room(PyTypeObject *tp, int nset)
 {
-    int n = layout_count(tp);
+    int n = layout_count(tp), spare = instance_has_dict(tp) ? ROOM_SPARE : 0;
     if (n < nset)
         n = nset;
-    n += ROOM_SPARE + (3 + n + ROOM_SPARE) % 2;
+    n += spare + (3 + n + spare) % 2;
     return n < INST_ROOM ? n : INST_ROOM;
 }
 
@@ -4039,6 +4336,15 @@ PsycoInstance_AttrNames(PsycoObject *po, vinfo_t *v, PyObject **names)
     }
     else
         return 0;
+    /* those in its dict: not members */
+    if (instance_has_dict(tp)) {
+        PyMemberDef *defs[INST_SLOTS_MAX];
+        int k = 0, m = layout_members(tp, defs);
+        for (s = 0; s < n; s++)
+            if (slots[s] >= m)
+                slots[k++] = slots[s];
+        n = k;
+    }
     *names = PyTuple_New(n);
     if (*names == NULL)
         OUT_OF_MEMORY();
@@ -4108,7 +4414,9 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
     attr_guard_t *guard;
     vinfo_t *vd, *vv, *r;
     condition_code_t cc;
-    int slot = -1; /* a virtual instance's, where it takes the value */
+    int slot = -1;   /* a virtual instance's, where it takes the value */
+    int member = -1; /* the slot of a member the store is into, or -1 */
+    bool own;  /* into the instance's own storage: its dict or a member */
     bool hook; /* __setattr__ or __delattr__, called with them as they are */
     enable_version_tag(tp);
     seen.kind = store_kind(tp, name, generic_only);
@@ -4119,9 +4427,14 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
     descr = seen.descr;
     hook = !generic_only && psyco_slot_tp_setattro != NULL &&
            kind == (void *)psyco_slot_tp_setattro;
+    /* a member __slots__ gave the class is the instance's slot, as a name
+       in its dict would be */
+    if (kind == SLOT_KIND(descr) &&
+        (PsycoInstance_IsVirtual(obj) || PsycoInstance_IsCompact(obj)))
+        member = member_slot(tp, descr);
+    own = kind == (void *)cimpl_instance_dict_set || member >= 0;
     /* a compact instance's slot stores a constant tuple in its form */
-    if (v != NULL && kind == (void *)cimpl_instance_dict_set &&
-        PsycoInstance_IsCompact(obj)) {
+    if (v != NULL && own && PsycoInstance_IsCompact(obj)) {
         vinfo_t *form = PsycoTuple_StoredForm(v);
         bool ok = true;
         if (form != v)
@@ -4135,14 +4448,14 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
        frame's fields, for its return to give back; any other makes it
        compact through its word first */
     if (PsycoInstance_IsShared(obj) &&
-        !(v != NULL && kind == (void *)cimpl_instance_dict_set &&
-          !PsycoInstance_IsVirtual(v) && shared_writes_at(po, obj, name)) &&
+        !(v != NULL && own && !PsycoInstance_IsVirtual(v) &&
+          shared_writes_at(po, obj, name)) &&
         !instance_compact(po, obj))
         return false;
     /* before the guard is chosen, as generic_getattr's: taken back; or,
        one whose home has no slot for the name, written back, to be stored
        into as a compact one is */
-    if (v != NULL && kind == (void *)cimpl_instance_dict_set) {
+    if (v != NULL && own) {
         if (PsycoInstance_IsCompact(obj) && !take_back_at(po, obj, name))
             return false;
         if (PsycoInstance_IsVirtual(obj) && instance_home(obj) != NULL) {
@@ -4156,16 +4469,23 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
     /* a value holding the virtual instance it is stored into is made real
        first, and the instance with it: CPython made the holder first, as a
        rule, and its collector finalises a dead cycle in the order made */
-    if (v != NULL && kind == (void *)cimpl_instance_dict_set &&
-        PsycoInstance_IsVirtual(obj) && vinfo_would_be_recursive(obj, v) &&
-        !compute_vinfo(v, po))
+    if (v != NULL && own && PsycoInstance_IsVirtual(obj) &&
+        vinfo_would_be_recursive(obj, v) && !compute_vinfo(v, po))
         return false;
     /* a virtual instance takes the value where its dict would; a deletion
        of an attribute it has unsets it, and of one it hasn't is CPython's,
        for its error */
     if (PsycoInstance_IsVirtual(obj)) {
-        if (kind != (void *)cimpl_instance_dict_set)
+        if (!own)
             slot = -1;
+        else if (member >= 0) {
+            int present = v == NULL ? instance_present(po, obj, member) : 1;
+            slot = present < 0 ? -2
+                   : present == 0 ||
+                           (v != NULL && vinfo_would_be_recursive(obj, v))
+                       ? -1
+                       : member;
+        }
         else if (v != NULL)
             slot = instance_takes(po, obj, name, v);
         else
@@ -4181,11 +4501,13 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
     if (PsycoInstance_IsCompact(obj)) {
         le_layout_t *l;
         slot = -1;
-        if (kind == (void *)cimpl_instance_dict_set) {
+        if (own) {
             int known = compact_layout(po, obj, &l);
             if (known < 0)
                 return false;
-            if (known > 0) {
+            if (known > 0 && member >= 0)
+                slot = member < l->nslots ? member : -1;
+            else if (known > 0) {
                 vinfo_t *vname, *vs;
                 if (v != NULL)
                     compact_learns(po, l, name);
@@ -4196,6 +4518,8 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
                     return false;
                 slot = (int)CompileTime_Get(vs->source)->value;
                 vinfo_decref(vs, po);
+            }
+            if (known > 0) {
                 /* a deletion is of a slot set */
                 if (v == NULL && slot >= 0 && !LE_SLOT_SET(l, slot))
                     slot = -1;
@@ -4310,6 +4634,9 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
             goto dict_set;
         return inline_store(po, obj, tp, v, store_cache(tp, name), false);
     }
+    /* a managed dict with no values (members first, 3.13+): CPython's */
+    if (tp->tp_dictoffset < 0 && !no_members(tp))
+        goto dict_set;
     if (v != NULL && keys_inline(po, tp))
         return inline_store(po, obj, tp, v, store_cache(tp, name), false);
     if (v != NULL) {
@@ -4354,8 +4681,10 @@ dict_set:
 static PyTypeObject *plain_class;
 
 /* The facts about class tp that a virtual instance of it relies on
-   (Psyco_TemplateGuard): its instances are laid out as a plain class's
-   and freed by its dealloc, as is every class in its MRO but object, so
+   (Psyco_TemplateGuard): its instances are laid out as a plain class's,
+   or keep their attributes in the members __slots__ gave them alone
+   (class_members), and are freed by its dealloc, as is every class in its
+   MRO but object, so
    making one real is the allocation and its attributes, and dropping one
    unmade runs no other C; attribute access is the generic one, which
    compiled loads and stores do, or __getattr__, __getattribute__,
@@ -4377,14 +4706,38 @@ PsycoInstance_TemplateOk(PyTypeObject *tp)
                                  | Py_TPFLAGS_MANAGED_WEAKREF
 #endif
                                  | Py_TPFLAGS_HAVE_GC;
+    /* where members come first, a __weakref__ slot may be left out, and
+       their dict has no values in the object (3.13+) */
+    const unsigned long optional = 0
+#ifdef Py_TPFLAGS_MANAGED_WEAKREF
+                                   | Py_TPFLAGS_MANAGED_WEAKREF
+#endif
+#ifdef Py_TPFLAGS_INLINE_VALUES
+                                   | Py_TPFLAGS_INLINE_VALUES
+#endif
+        ;
     PyTypeObject *p = plain_class;
+    PyMemberDef *defs[INST_SLOTS_MAX];
     Py_ssize_t i;
+    bool plain, members;
     if (p == NULL || !(tp->tp_flags & Py_TPFLAGS_HEAPTYPE) ||
-        (tp->tp_flags & Py_TPFLAGS_IS_ABSTRACT) ||
-        tp->tp_basicsize != p->tp_basicsize || tp->tp_itemsize != 0 ||
-        tp->tp_dictoffset != p->tp_dictoffset ||
-        tp->tp_weaklistoffset != p->tp_weaklistoffset ||
-        (tp->tp_flags & layout) != (p->tp_flags & layout) ||
+        tp->tp_dealloc != p->tp_dealloc)
+        return false;
+    plain = instance_has_dict(tp) && no_members(tp);
+    members = !plain && class_members(tp, defs) >= 0;
+    if ((tp->tp_flags & Py_TPFLAGS_IS_ABSTRACT) || tp->tp_itemsize != 0 ||
+        (plain && (tp->tp_basicsize != p->tp_basicsize ||
+                   tp->tp_dictoffset != p->tp_dictoffset ||
+                   tp->tp_weaklistoffset != p->tp_weaklistoffset ||
+                   (tp->tp_flags & layout) != (p->tp_flags & layout))) ||
+        (!plain && !members) ||
+        (members && !instance_has_dict(tp) &&
+         (tp->tp_flags & layout & ~optional) != Py_TPFLAGS_HAVE_GC) ||
+        /* members and a dict where a plain class has it */
+        (members && instance_has_dict(tp) &&
+         ((tp->tp_flags & layout & ~optional) !=
+              (p->tp_flags & layout & ~optional) ||
+          (tp->tp_dictoffset < 0) != (p->tp_dictoffset < 0))) ||
         tp->tp_alloc != p->tp_alloc || tp->tp_free != p->tp_free ||
         (tp->tp_getattro != PyObject_GenericGetAttr &&
          tp->tp_getattro != psyco_slot_tp_getattr_hook &&
@@ -4392,7 +4745,7 @@ PsycoInstance_TemplateOk(PyTypeObject *tp)
         (tp->tp_setattro != PyObject_GenericSetAttr &&
          tp->tp_setattro != psyco_slot_tp_setattro) ||
         tp->tp_finalize != NULL || tp->tp_del != NULL ||
-        !(tp->tp_dictoffset > 0 || has_managed_values(tp)) ||
+        !(members || tp->tp_dictoffset > 0 || has_managed_values(tp)) ||
         tp->tp_mro == NULL || !PyTuple_Check(tp->tp_mro))
         return false;
     for (i = 0; i < PyTuple_GET_SIZE(tp->tp_mro); i++) {
@@ -4436,10 +4789,21 @@ PsycoInstance_New(PsycoObject *po, PyTypeObject *tp, psyco_template_t *t,
    virtual instance, whose guard found the class gave no data descriptor
    for the name */
 static bool
-instance_store_made(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp,
-                    PyObject *name, vinfo_t *v)
+instance_store_made(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, int s,
+                    vinfo_t *v)
 {
-    if (has_managed_values(tp) || keys_inline(po, tp))
+    PyMemberDef *defs[INST_SLOTS_MAX];
+    PyObject *name;
+    if (s < layout_members(tp, defs)) {
+        /* its member, which holds nothing yet */
+        if (!psyco_put_field_offset(po, obj, SLOT_object, defs[s]->offset, v))
+            return false;
+        consume_reference(po, v);
+        return true;
+    }
+    name = layout_name(tp, s);
+    if (has_managed_values(tp) ||
+        ((tp->tp_dictoffset > 0 || no_members(tp)) && keys_inline(po, tp)))
         return inline_store(po, obj, tp, v, store_cache(tp, name), true);
     return psyco_generic_call(po, cimpl_instance_dict_set,
                               CfCommonIntZeroOk | CfNoPython, "vlv", obj,
@@ -4448,9 +4812,12 @@ instance_store_made(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp,
 
 /* the store of a value that may be NULL: none then */
 static int
-cimpl_instance_store_present(PyObject *obj, PyObject *name, PyObject *value)
+cimpl_instance_store_present(PyObject *obj, long s, PyObject *value)
 {
-    return value != NULL ? cimpl_instance_dict_set(obj, name, value) : 0;
+    if (value == NULL)
+        return 0;
+    Py_INCREF(value);
+    return le_instance_fill(obj, s, value);
 }
 
 /* made real: the allocation type_call made, then the attributes in the
@@ -4477,14 +4844,13 @@ compute_instance(PsycoObject *po, vinfo_t *v)
         return false;
     for (i = 0; i < n; i++) {
         vinfo_t *f = INST_SLOT(v, slots[i]);
-        PyObject *name = layout_name(tp, slots[i]);
         bool ok = compute_vinfo(f, po);
         if (ok && is_maybe_null(f->source))
             ok = psyco_generic_call(po, cimpl_instance_store_present,
                                     CfCommonIntZeroOk | CfNoPython, "vlv",
-                                    newobj, (long)name, f) != NULL;
+                                    newobj, (long)slots[i], f) != NULL;
         else if (ok)
-            ok = instance_store_made(po, newobj, tp, name, f);
+            ok = instance_store_made(po, newobj, tp, slots[i], f);
         if (!ok) {
             vinfo_decref(newobj, po);
             return false;
@@ -4508,9 +4874,11 @@ DEFINEVAR bool psyco_record_homes = false;
    ceval, which goes on with that object; a home made real before is
    given as it is. Otherwise the frame goes on compiled and fills its home
    itself, so the reader is given a copy. A shared one (iINST_WORD) is its
-   word's block where it has one, made real; else, while the frame is
-   handed to ceval, it is made in a new block its word takes, as a home
-   is, so every frame of the call goes on with that object. */
+   word's block where it has one, made real; else it is built from the
+   innermost frame that holds it, which has every write made into it
+   (Python/frames.c:le_shared_elsewhere), and, while the frame is handed
+   to ceval, made in a new block its word takes, as a home is, so every
+   frame of the call goes on with that object. */
 static PyObject *
 direct_compute_instance(vinfo_t *v, char *data)
 {
@@ -4522,6 +4890,8 @@ direct_compute_instance(vinfo_t *v, char *data)
         le_compact_t **w = (le_compact_t **)direct_read_vinfo(word, data);
         if (*w != NULL)
             return le_compact_real(*w);
+        if (le_shared_elsewhere(w, v, data, &obj))
+            return obj;
         if (psyco_record_homes) {
             unsigned char kinds[INST_ROOM];
             le_layout_t *empty;
@@ -5171,18 +5541,32 @@ static vinfo_t *
 block_value(PsycoObject *po, vinfo_t *block, vinfo_t *lender, bool taken);
 
 /* Shared virtual instance v, after the call, the block a frame of the
-   call made through its word at stack depth 'word', with the word's
-   count: compact, its layout and class read from the block's head, so
-   that a slot access in a later instruction promotes the layout, and an
-   instance dropped after the call costs no more than its block's count;
-   in this instruction one that needs its layout is made real instead
-   (iCOMPACT_TAKEN). Real where C code made the block real. Its class
-   is the one it had, as word_real's. False on an error. */
+   call made through its word: compact, its layout and class read from
+   the block's head, so that a slot access in a later instruction promotes
+   the layout, and an instance dropped after the call costs no more than
+   its block's count; in this instruction one that needs its layout is
+   made real instead (iCOMPACT_TAKEN). Where this frame pushed the word at
+   stack depth 'word', v takes the word's count; where it passed v on
+   ('word' -1), the frame that pushed it keeps that, and v counts the
+   block once more. Real where C code made the block real. Its class is
+   the one it had, as word_real's. False on an error. */
 static bool
 word_compact(PsycoObject *po, vinfo_t *v, int word)
 {
-    vinfo_t *taken = block_value(
-        po, vinfo_new(RunTime_NewStack(word, false, false)), NULL, true);
+    vinfo_t *taken;
+    if (word >= 0)
+        taken = block_value(
+            po, vinfo_new(RunTime_NewStack(word, false, false)), NULL, true);
+    else {
+        /* a count of its own, which block_value takes as the word's */
+        vinfo_t *block =
+            psyco_get_field_offset(po, shared_word(v), COMPACT_word, 0);
+        if (block == NULL)
+            return false;
+        PsycoCompact_Count(po, block);
+        block->source = remove_rtref(block->source);
+        taken = block_value(po, block, NULL, true);
+    }
     PyTypeObject *tp = instance_type(v);
     bool dict = PsycoDict_IsShaped(v);
     int i;
@@ -5551,7 +5935,8 @@ PsycoCompact_Settle(PsycoObject *po, vinfo_t *v)
    real object is a new reference; the block's, where the frame owned
    one, goes as the block's word is let go. Making it real lets go of the
    links of every block made real with it, so borrowed blocks are owned
-   first. */
+   first. The frame's other values of a standin's class are then checked
+   (standin_holders_check). */
 static bool
 compact_real(PsycoObject *po, vinfo_t *v);
 
@@ -5559,7 +5944,25 @@ static bool
 gens_walk(PsycoObject *po, vinfo_array_t *a, int depth);
 
 static bool
+standin_holders_check(PsycoObject *po, vinfo_array_t *a, int depth,
+                      vinfo_array_t **seen);
+
+/* compact_real without that check, for walks that check every holder */
+static bool
+compact_made_real(PsycoObject *po, vinfo_t *v);
+
+static bool
 compact_real(PsycoObject *po, vinfo_t *v)
+{
+    vinfo_array_t *seen = NullArray;
+    bool ok = compact_made_real(po, v) &&
+              standin_holders_check(po, &po->vlocals, 0, &seen);
+    array_release(seen);
+    return ok;
+}
+
+static bool
+compact_made_real(PsycoObject *po, vinfo_t *v)
 {
     PyTypeObject *tp = compact_type(v);
     vinfo_t *r;
@@ -5567,12 +5970,11 @@ compact_real(PsycoObject *po, vinfo_t *v)
        its __init__ hadn't run (compact.c:standin_real) */
     if (tp != NULL && le_standin_builtin((PyObject *)tp) != NULL)
         tp = NULL;
-    bool own = compact_own_layout(v);
     if (!PsycoCompact_OwnBorrowed(po, NULL))
         return false;
     /* noted, as it may run a standin's __real__ (its own or a part's),
        whose return walks the frames */
-    r = psyco_generic_call(po, le_compact_real,
+    r = psyco_generic_call(po, le_compact_real_held,
                            CfCommonNewRefPyObject | CfNoPython | CfWalks, "v",
                            v->array->items[iCOMPACT_BLOCK]);
     if (r == NULL)
@@ -5585,9 +5987,11 @@ compact_real(PsycoObject *po, vinfo_t *v)
             po, v, iOB_TYPE,
             vinfo_new(CompileTime_NewSk(sk_new((long)tp, SkFlagPyObj))));
     }
-    /* a generator's block it reached was made real with it, which nothing
-       tests for at the generator's steps */
-    return own || gens_walk(po, &po->vlocals, 0);
+    /* a generator's block it reached was made real with it, or the block
+       itself held in another place, which nothing tests for at the
+       generator's steps; nor is this frame handed off for it as a holder
+       (genreal.c:le_compact_real_held) */
+    return gens_walk(po, &po->vlocals, 0);
 }
 
 static bool
@@ -5813,6 +6217,44 @@ PsycoObject_Is(PsycoObject *po, vinfo_t *a, vinfo_t *b)
     /* a link or None is tested here: each path then knows which it is */
     if (!PsycoCompact_LinkResolve(po, a) || !PsycoCompact_LinkResolve(po, b))
         return CC_ERROR;
+    if (read_raw(b) && !read_raw(a)) {
+        vinfo_t *t = a;
+        a = b;
+        b = t;
+    }
+    /* a constant stored raw is read back raw: compared with the constant,
+       by value too, whether the slot was made compact yet or not */
+    if (read_raw(a) && is_compiletime(b->source) && !psyco_known_NULL(b)) {
+        PyObject *k = (PyObject *)CompileTime_Get(b->source)->value;
+        if (a->source == VirtualTime_New(&psyco_computed_long) &&
+            Py_TYPE(k) == &PyLong_Type) {
+            int overflow;
+            long value = PyLong_AsLongAndOverflow(k, &overflow);
+            if (overflow) {
+                PyErr_Clear();
+                return CC_ALWAYS_FALSE;
+            }
+            return integer_cmp_i(po, a->array->items[iLONG_VALUE], value,
+                                 Py_EQ);
+        }
+        if (a->source == VirtualTime_New(&psyco_computed_float) &&
+            Py_TYPE(k) == &PyFloat_Type) {
+            double d = PyFloat_AS_DOUBLE(k);
+            long bits;
+            vinfo_t *vk;
+            memcpy(&bits, &d, sizeof(bits));
+            vk = vinfo_new(CompileTime_New(bits));
+            r = psyco_generic_call(po, cimpl_same_double,
+                                   CfPure | CfReturnTypeInt | CfNoPython, "dd",
+                                   a->array->items[iFLOAT_OB_FVAL], vk);
+            vinfo_decref(vk, po);
+            if (r == NULL)
+                return CC_ERROR;
+            cc = integer_non_null(po, r);
+            vinfo_decref(r, po);
+            return cc;
+        }
+    }
     if (read_raw(a) && read_raw(b)) {
         if (a->source != b->source)
             return CC_ALWAYS_FALSE;
@@ -5938,6 +6380,35 @@ int
 PsycoInstance_MakeCompact(PsycoObject *po, vinfo_array_t *a)
 {
     return PsycoInstance_MakeCompactBut(po, a, NULL, 0);
+}
+
+/* PsycoInstance_Crossing's walk of 'a': what it holds, in *found */
+static void
+crossing_walk(vinfo_array_t *a, int depth, int *found)
+{
+    int i;
+    for (i = 0; i < a->count; i++) {
+        vinfo_t *v = a->items[i];
+        if (v == NULL)
+            continue;
+        if (PsycoInstance_IsVirtual(v) || PsycoDict_IsShaped(v))
+            *found |= LE_CROSSING_VIRTUAL;
+        if (PsycoInstance_IsCompact(v))
+            *found |= LE_CROSSING_COMPACT;
+        else if (v->array != NullArray && depth < NESTED_WEIGHT_END)
+            crossing_walk(v->array, depth + 1, found);
+    }
+}
+
+DEFINEFN
+int
+PsycoInstance_Crossing(PsycoObject *po, vinfo_array_t *a)
+{
+    int found = 0;
+    crossing_walk(a, 0, &found);
+    if (found)
+        po->pr.instances = 1;
+    return found;
 }
 
 DEFINEFN
@@ -6110,13 +6581,10 @@ PsycoInstance_Take(PsycoObject *po, vinfo_t *v, int word, long saved,
     }
     vinfo_decref(w, po);
     if (runtime_condition_f(po, cc)) {
-        /* a frame of the call made it compact. Where this frame pushed
-           the word, v takes the block with the word's count; else the
-           frame that pushed it holds the count, and v is made real */
-        if (word >= 0)
-            return word_compact(po, v, word);
-        holder_drop(po, v, saved);
-        return word_real(po, v);
+        /* a frame of the call made it compact: v takes the block */
+        if (word < 0)
+            holder_drop(po, v, saved);
+        return word_compact(po, v, word);
     }
     /* the fields the call wrote, as they were when it returned */
     for (s = 0; written != NULL && s < written->array->count; s++) {
@@ -6212,7 +6680,7 @@ gen_made_real(PsycoObject *po, vinfo_t *v)
             : compact_head_tagged(po, v);
     if (cc == CC_ERROR)
         return false;
-    return !runtime_condition_f(po, cc) || compact_real(po, v);
+    return !runtime_condition_f(po, cc) || compact_made_real(po, v);
 }
 
 /* gen_made_real for each generator's block in 'a' */
@@ -6286,7 +6754,60 @@ after_call_walk(PsycoObject *po, vinfo_array_t *a, int depth,
         cc = compact_reread(po, v);
         if (cc == CC_ERROR)
             return false;
-        if (runtime_condition_f(po, cc) && !compact_real(po, v))
+        if (runtime_condition_f(po, cc) && !compact_made_real(po, v))
+            return false;
+    }
+    return true;
+}
+
+/* the class of compact instance v as its layout, last checked, says, or
+   as known; NULL where neither is known */
+static PyTypeObject *
+compact_class(vinfo_t *v)
+{
+    vinfo_t *vl = v->array->items[iCOMPACT_LAYOUT];
+    if (is_compiletime(vl->source))
+        return ((le_layout_t *)CompileTime_Get(vl->source)->value)->tp;
+    return compact_type(v);
+}
+
+/* After a block is made real here, each other compact instance of a
+   standin's class in 'a' has its head checked, and is made real if its
+   block was: a standin's block is made real as the builtin's object, so
+   its class doesn't stay. The block made real may be one of them, held
+   through a value of its own where a merge point's state didn't share
+   them, or hold one. Others keep their class made real and are checked at
+   their next slot access (compact_check_head). */
+static bool
+standin_holders_check(PsycoObject *po, vinfo_array_t *a, int depth,
+                      vinfo_array_t **seen)
+{
+    int i;
+    for (i = 0; i < a->count; i++) {
+        vinfo_t *v = a->items[i];
+        PyTypeObject *tp;
+        condition_code_t cc;
+        if (v == NULL)
+            continue;
+        if (!PsycoInstance_IsCompact(v)) {
+            if (v->array != NullArray && depth < NESTED_WEIGHT_END &&
+                !standin_holders_check(po, v->array, depth + 1, seen))
+                return false;
+            continue;
+        }
+        tp = compact_class(v);
+        if (tp == NULL || le_standin_builtin((PyObject *)tp) == NULL ||
+            seen_before(seen, v))
+            continue;
+        cc = compact_moved(po, v);
+        if (cc == CC_ERROR)
+            return false;
+        if (!runtime_condition_f(po, cc))
+            continue;
+        cc = compact_reread(po, v);
+        if (cc == CC_ERROR)
+            return false;
+        if (runtime_condition_f(po, cc) && !compact_made_real(po, v))
             return false;
     }
     return true;
@@ -6306,16 +6827,13 @@ DEFINEFN
 bool
 PsycoInstance_AfterCall(PsycoObject *po, vinfo_array_t *args)
 {
-    bool gens = po->pr.holders_switched;
-    po->pr.holders_switched = 0;
-    return after_call(po, args, gens);
+    return after_call(po, args, po->pr.handing_off != 0);
 }
 
 DEFINEFN
 bool
 PsycoInstance_AfterPause(PsycoObject *po)
 {
-    po->pr.holders_switched = 0;
     return after_call(po, NULL, true);
 }
 
@@ -8051,8 +8569,18 @@ static int
 taken_attributes(PyObject *o, PyTypeObject *tp, int *slots, PyObject **values)
 {
     PyObject **dictptr = NULL, *name, *value;
+    PyMemberDef *defs[INST_SLOTS_MAX];
     Py_ssize_t pos = 0;
-    int n = 0;
+    int n = 0, m, nmembers = layout_members(tp, defs);
+    for (m = 0; m < nmembers; m++) {
+        value = *(PyObject **)((char *)o + defs[m]->offset);
+        if (value != NULL) {
+            slots[n] = m;
+            values[n++] = value;
+        }
+    }
+    if (!instance_has_dict(tp))
+        return n;
 #if LE_MANAGED_VALUES
     PyObject **vals = has_managed_values(tp) ? instance_values(o) : NULL;
     if (vals != NULL) {
@@ -8077,9 +8605,9 @@ taken_attributes(PyObject *o, PyTypeObject *tp, int *slots, PyObject **values)
 #endif
             if (vals[ix] == NULL)
                 continue;
-            if (ix >= LE_LAYOUT_SLOTS_MAX)
+            if (ix + nmembers >= LE_LAYOUT_SLOTS_MAX)
                 return -1;
-            slots[n] = ix;
+            slots[n] = ix + nmembers;
             values[n++] = vals[ix];
         }
         return n;
@@ -8286,8 +8814,23 @@ instance_fill_dict(PyObject *obj, Py_ssize_t s, PyObject *value)
 }
 
 DEFINEFN bool
+le_instance_in_members(PyTypeObject *tp)
+{
+    return members_alone(tp);
+}
+
+DEFINEFN int
+le_instance_members(PyTypeObject *tp)
+{
+    PyMemberDef *defs[INST_SLOTS_MAX];
+    return layout_members(tp, defs);
+}
+
+DEFINEFN bool
 le_instance_fills_dict(PyTypeObject *tp)
 {
+    if (!instance_has_dict(tp))
+        return false;
 #if LE_MANAGED_VALUES
     return !has_managed_values(tp);
 #else
@@ -8296,20 +8839,44 @@ le_instance_fills_dict(PyTypeObject *tp)
 #endif
 }
 
-DEFINEFN int
-le_instance_fill(PyObject *obj, Py_ssize_t s, PyObject *value)
+/* le_instance_fill of slot s past the m members, which come first */
+static inline int
+instance_fill_rest(PyObject *obj, Py_ssize_t s, Py_ssize_t m, PyObject *value)
 {
 #if LE_MANAGED_VALUES
     if (has_managed_values(Py_TYPE(obj))) {
         PyObject **values = instance_values(obj);
         if (values != NULL) {
-            values[s] = value;
-            values_add_order(values, s);
+            values[s - m] = value;
+            values_add_order(values, s - m);
             return 0;
         }
     }
+#else
+    (void)m;
 #endif
     return instance_fill_dict(obj, s, value);
+}
+
+/* le_instance_fill where the class has members: apart, so that a plain
+   class's fill stays small */
+static int __attribute__((noinline, cold))
+member_fill(PyObject *obj, Py_ssize_t s, PyObject *value)
+{
+    PyMemberDef *defs[INST_SLOTS_MAX];
+    int m = layout_members(Py_TYPE(obj), defs);
+    if (s >= m)
+        return instance_fill_rest(obj, s, m, value);
+    *(PyObject **)((char *)obj + defs[s]->offset) = value;
+    return 0;
+}
+
+DEFINEFN int
+le_instance_fill(PyObject *obj, Py_ssize_t s, PyObject *value)
+{
+    if (!no_members(Py_TYPE(obj)))
+        return member_fill(obj, s, value);
+    return instance_fill_rest(obj, s, 0, value);
 }
 
 /* The loop-head rule: what keeps growing from one pass to the next leaves
@@ -8919,12 +9486,23 @@ try_rich_compare(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op)
     richcmpfunc fw;
     vinfo_t *res;
 
-    vtp = (PyTypeObject *)Psyco_NeedType(po, v);
-    if (vtp == NULL)
-        return NULL;
-    wtp = (PyTypeObject *)Psyco_NeedType(po, w);
-    if (wtp == NULL)
-        return NULL;
+    /* an operand of many types at this site is compared by CPython's call */
+    switch (Psyco_NeedTypeMega(po, v, &vtp)) {
+        case 1:
+            break;
+        case 0:
+            goto changed;
+        default:
+            return NULL;
+    }
+    switch (Psyco_NeedTypeMega(po, w, &wtp)) {
+        case 1:
+            break;
+        case 0:
+            goto changed;
+        default:
+            return NULL;
+    }
     if (Psyco_TypesStale(po, vtp, wtp)) /* min(a, b, c)'s second compare */
         goto changed;
     switch (Psyco_TypeSlot(po, vtp, &vtp->tp_richcompare, (void **)&fv)) {
@@ -8990,7 +9568,8 @@ try_rich_compare(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op)
     }
     return psyco_vi_NotImplemented();
 
-changed: /* a heap type's slot is not what was compiled, or may not be */
+changed: /* a heap type's slot is not what was compiled, or may not be, or
+            an operand is megamorphic */
     return psyco_generic_call(po, PyObject_RichCompare, CfCommonNewRefPyObject,
                               "vvl", v, w, (long)op);
 }

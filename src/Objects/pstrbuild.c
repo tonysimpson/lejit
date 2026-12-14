@@ -38,8 +38,17 @@
 
 /* A part is a tag word and its words: PART_STR the object; PART_VIEW the
    root, start and length; PART_INT the int; PART_WORD an int's value;
-   PART_BUF a buffer (or str) and the length of the string in it. */
-enum { PART_STR, PART_VIEW, PART_INT, PART_WORD, PART_BUF, PART_DIGITS };
+   PART_BUF a buffer (or str) and the length of the string in it;
+   PART_CHAR a character's code point, below 256. */
+enum {
+    PART_STR,
+    PART_VIEW,
+    PART_INT,
+    PART_WORD,
+    PART_BUF,
+    PART_DIGITS,
+    PART_CHAR
+};
 #define PART_KIND 7
 #define PART_WHOLE 8   /* the part may be the result itself */
 #define PART_FORMAT 16 /* on the first: a format's result (unicode_result) */
@@ -50,8 +59,10 @@ typedef struct {
     PyObject *obj;
     Py_ssize_t start, len;
     long word;
-    const char *digits; /* PART_DIGITS: len ASCII digits */
-    PyObject *made;     /* an int's str, made for its digits */
+    /* PART_DIGITS: len characters below 256, an int's digits or a
+       character (word its code point) */
+    const unsigned char *digits;
+    PyObject *made; /* an int's str, made for its digits */
     char buf[24];
 } part_t;
 
@@ -85,6 +96,13 @@ parts_parse(long n, const long *w, part_t *p)
                 p->obj = (PyObject *)*w++;
                 p->len = *w++;
                 break;
+            case PART_CHAR:
+                p->word = *w++;
+                p->buf[0] = (char)p->word;
+                p->digits = (const unsigned char *)p->buf;
+                p->len = 1;
+                p->tag = PART_DIGITS;
+                break;
         }
     }
 }
@@ -109,7 +127,7 @@ int_digits(part_t *p)
             /* below int_max_str_digits (PsycoUnicode_DecimalPart) */
             if ((p->made = PyObject_Str(p->obj)) == NULL)
                 return -1;
-            p->digits = (const char *)PyUnicode_1BYTE_DATA(p->made);
+            p->digits = PyUnicode_1BYTE_DATA(p->made);
             p->len = PyUnicode_GET_LENGTH(p->made);
             p->tag = PART_DIGITS;
             return 0;
@@ -124,7 +142,7 @@ int_digits(part_t *p)
         while ((u /= 10) != 0);
         if (p->word < 0)
             *--d = '-';
-        p->digits = d;
+        p->digits = (const unsigned char *)d;
         p->len = end - d;
         p->tag = PART_DIGITS;
     }
@@ -183,6 +201,10 @@ str_parts_load(part_t *p, long n, Py_ssize_t *total, Py_UCS4 *maxchar,
                 q->len = PyUnicode_GET_LENGTH(q->obj);
                 if (maxchar != NULL && q->len > 0 && kind_max(q->obj) > m)
                     m = kind_max(q->obj);
+                break;
+            case PART_DIGITS: /* a character */
+                if (maxchar != NULL && (Py_UCS4)q->word > m)
+                    m = (Py_UCS4)q->word;
                 break;
             case PART_VIEW:
             case PART_BUF:
@@ -338,6 +360,24 @@ str_build_simple(long n, const long *w, PyObject **res)
     return 1;
 }
 
+/* the result where 'sole' is the one part not empty and may be it: the
+   str itself, or a character's cached str (what the character is made
+   as); NULL otherwise */
+static PyObject *
+sole_result(part_t *sole)
+{
+    PyObject *r = NULL;
+    if (sole != NULL && sole->whole) {
+        if (sole->tag == PART_STR) {
+            r = sole->obj;
+            Py_INCREF(r);
+        }
+        else if (sole->tag == PART_DIGITS)
+            r = PyUnicode_FromOrdinal((int)sole->word);
+    }
+    return r;
+}
+
 static PyObject *
 cimpl_str_build(long n, const long *w)
 {
@@ -350,11 +390,8 @@ cimpl_str_build(long n, const long *w)
     parts_parse(n, w, p);
     if (str_parts_load(p, n, &sz, &maxchar, &sole) < 0)
         goto done;
-    if (sole != NULL && sole->tag == PART_STR && sole->whole) {
-        res = sole->obj;
-        Py_INCREF(res);
+    if ((res = sole_result(sole)) != NULL)
         goto done;
-    }
     res = PyUnicode_New(sz, maxchar);
     if (res != NULL && sz > 0)
         str_parts_write(res, 0, p, n);
@@ -474,9 +511,10 @@ cimpl_bytes_build(long n, const long *w)
     }
     if (n > 0 && p[0].format && sz == 1) {
         for (i = 0; p[i].len == 0; i++);
-        res = PyBytes_FromStringAndSize(
-            p[i].tag == PART_STR ? PyBytes_AS_STRING(p[i].obj) : p[i].digits,
-            1);
+        res = PyBytes_FromStringAndSize(p[i].tag == PART_STR
+                                            ? PyBytes_AS_STRING(p[i].obj)
+                                            : (const char *)p[i].digits,
+                                        1);
         goto done;
     }
     res = PyBytes_FromStringAndSize(NULL, sz);
@@ -484,10 +522,10 @@ cimpl_bytes_build(long n, const long *w)
         goto done;
     d = PyBytes_AS_STRING(res);
     for (i = 0; i < n; i++) {
-        memcpy(
-            d,
-            p[i].tag == PART_STR ? PyBytes_AS_STRING(p[i].obj) : p[i].digits,
-            p[i].len);
+        memcpy(d,
+               p[i].tag == PART_STR ? PyBytes_AS_STRING(p[i].obj)
+                                    : (const char *)p[i].digits,
+               p[i].len);
         d += p[i].len;
     }
 done:
@@ -589,9 +627,7 @@ cimpl_strbuf_append(PyObject *a, Py_ssize_t alen, long n, const long *w,
         strbuf_out.len = alen;
         goto done;
     }
-    if (alen == 0 && sole != NULL && sole->tag == PART_STR && sole->whole) {
-        res = sole->obj;
-        Py_INCREF(res);
+    if (alen == 0 && (res = sole_result(sole)) != NULL) {
         strbuf_out.len = sz;
         goto done;
     }
@@ -788,6 +824,10 @@ part_words(vinfo_t *p, bool whole, long format, vinfo_array_t **a, int *nw)
             tag = PART_INT;
             w[k++] = x;
         }
+    }
+    else if (PsycoUnicode_IsChar(p)) {
+        tag = PART_CHAR | (whole ? PART_WHOLE : 0);
+        w[k++] = PsycoUnicode_SmallCharCode(p);
     }
     else if (is_strbuf(p)) {
         tag = PART_BUF;
@@ -1054,6 +1094,12 @@ parts_add_held(PsycoObject *po, parts_t *P, vinfo_t *v, int mode,
              (is_view(v) || is_decimal(v) || is_strbuf(v))) {
         if (mode != MODE_CONCAT || v->refcount <= alone)
             return parts_push(po, P, v, false);
+    }
+    else if (tp == &PyUnicode_Type && PsycoUnicode_SmallCharCode(v) != NULL) {
+        /* in a concatenation it may be the result, which is the cached
+           str the character is made as */
+        if (mode != MODE_CONCAT || v->refcount <= alone)
+            return parts_push(po, P, v, mode == MODE_CONCAT);
     }
     if (is_virtualtime(v->source) && !compute_vinfo(v, po))
         return -1;

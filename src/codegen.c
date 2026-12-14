@@ -234,6 +234,10 @@ generic_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
     if (po->pr.pieces && !(flags & CfNoPython) &&
         !PsycoList_ForcePieces(po, NULL))
         return NULL;
+    /* Python may read the thread's handled exception */
+    if (po->pr.handled && !(flags & CfNoPython) &&
+        !PsycoException_MakeHandled(po))
+        return NULL;
 
     for (count = 0; arguments[count]; count++) {
         long arg;
@@ -320,19 +324,20 @@ generic_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
         argtags[count] = tag;
     }
     /* The arguments are made real above, with what they reach. The
-       frame's other instances stay compact across the call, counted, as
-       across a compiled call (PsycoInstance_MakeCompact): no real object
-       refers to one, so the call can reach them only through the call's
-       record (pobject.c:direct_compute_compact), which makes them
-       real, and the frame takes that up at its next head check. What the
-       frame borrows is owned first, as the call may drop its lender. */
+       frame's other instances stay as they are across the call, virtual or
+       compact, as across a compiled call (PsycoInstance_Crossing): no real
+       object refers to one, so the call can reach them only through the
+       call's record (pobject.c:direct_compute_compact,
+       direct_compute_instance); a block made real there is taken up at
+       the frame's next head check. What the frame borrows is owned first,
+       as the call may drop its lender. */
     if (po->pr.instances && !(flags & CfNoPython)) {
-        int held = PsycoInstance_MakeCompact(po, &po->vlocals);
-        if (held < 0 || !PsycoCompact_OwnBorrowed(po, NULL))
+        int held = PsycoInstance_Crossing(po, &po->vlocals);
+        if (!PsycoCompact_OwnBorrowed(po, NULL))
             return NULL;
         if (!held)
             po->pr.instances = 0;
-        held_compact = held > 0;
+        held_compact = (held & LE_CROSSING_COMPACT) != 0;
     }
     vresult = VINFO_FRESH;
     if (flags & CfPure) {

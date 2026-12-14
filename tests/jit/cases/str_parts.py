@@ -338,6 +338,24 @@ def values_from_calls(a, n):
     return out
 
 
+def chars(s, n):
+    # characters of s (small below 256 when s is 1-byte) as parts
+    out = []
+    for i in range(n):
+        c = s[i % len(s)]
+        d = s[-1]
+        e = ''
+        out.append((c + d, 'x' + c + 'y', ''.join([c, d, c]), f'{c}{i}{d}',
+                    (e + c) is c, (c + e) is c, ''.join([c]) is c,
+                    ('' + c) is ('' + c), len(c + d + c), c + d == s[:2]))
+    t = ''
+    for ch in s:
+        t += ch
+        t += '.'
+    out.append(t)
+    return out
+
+
 def compares(a, i):
     out = []
     for k in range(i):
@@ -379,5 +397,6 @@ CASES = [
     ('bytes_errors', [(b'a',)], {}),
     ('items', [('ab', 12), ('', 3)], {}),
     ('values_from_calls', [('ab', 3), ('', 2), ('Ω', 2)], {}),
+    ('chars', [('héllo', 7), ('abc', 4), ('aΩ😀', 5), ('\xff\x00', 3)], {}),
     ('compares', [('ab', 5), ('', 3)], {}),
 ]

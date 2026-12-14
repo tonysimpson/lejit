@@ -67,6 +67,7 @@
 #include "../Objects/ptupleobject.h"
 #include "../Objects/ptypeobject.h"
 #include "../Objects/psliceobject.h"
+#include "../Objects/pexcobject.h"
 #include "../Objects/punicodeobject.h"
 #include "../Objects/pstrbuild.h"
 #include "../Objects/pconvert.h"
@@ -1088,6 +1089,374 @@ cimpl_with_exit_exc_self(PyObject *exit_func, PyObject *self, PyObject *value)
 }
 #endif
 
+/*****************************************************************/
+/***   Handled exceptions kept virtual                         ***/
+
+/* A handler that catches a virtual exception (pexcobject.h) leaves the
+   thread's handled exception as it was. Where ceval's handler saves the
+   handled exception it replaces, the stack holds a marker of the virtual
+   one instead, and whatever may read the thread's handled exception first
+   makes it real and handled there (PsycoException_MakeHandled), the marker
+   becoming the saved one: a call that may run Python, an exception raised
+   for real, a yield, a merge point, a handler of a real exception. A
+   marker popped while virtual changed nothing. Before 3.11, where ceval
+   saves three items, the marker is the saved value, and the saved type
+   and traceback either side of it are None until then. */
+static source_virtual_t psyco_handled;
+
+static bool
+handled_is(vinfo_t *v)
+{
+    return v != NULL && v->source == VirtualTime_New(&psyco_handled);
+}
+
+/* the marker of the virtual exception 'inst', caught with the traceback
+   'tb' (NULL for none) */
+static vinfo_t *
+handled_marker(PsycoObject *po, vinfo_t *inst, vinfo_t *tb)
+{
+    vinfo_t *m = vinfo_new(VirtualTime_New(&psyco_handled));
+    m->array = array_new(2);
+    vinfo_incref(inst);
+    m->array->items[0] = inst;
+    if (tb != NULL)
+        vinfo_incref(tb);
+    m->array->items[1] = tb;
+    po->pr.handled = 1;
+    return m;
+}
+
+#if !LE_HAS_EXCEPTION_TABLE
+/* the made exception 'value' becomes the handled one, with the traceback
+   'tb' (NULL for none), and the one it replaces is returned in target[]
+   as cimpl_push_exc_info's first three */
+static void
+cimpl_push_exc_made(PyObject *value, PyObject *tb, PyObject *target[])
+{
+    PyThreadState *tstate = PyThreadState_GET();
+    PyObject *otype, *ovalue, *otb;
+    PyObject *type = (PyObject *)Py_TYPE(value);
+    le_exc_info_get(tstate, &otype, &ovalue, &otb);
+    target[0] = otb ? otb : Py_None;
+    target[1] = ovalue ? ovalue : Py_None;
+    target[2] = otype ? otype : Py_None;
+    if (otb == NULL)
+        Py_INCREF(Py_None);
+    if (ovalue == NULL)
+        Py_INCREF(Py_None);
+    if (otype == NULL)
+        Py_INCREF(Py_None);
+    Py_INCREF(type);
+    Py_INCREF(value);
+    Py_XINCREF(tb);
+    le_exc_info_put(tstate, type, value, tb);
+}
+#endif
+
+/* the marker at a->items[i] made real and handled */
+static bool
+handled_resolve(PsycoObject *po, vinfo_array_t *a, int i)
+{
+    vinfo_t *m = a->items[i];
+    vinfo_t *inst = m->array->items[0];
+    vinfo_t *old;
+    if (!compute_vinfo(inst, po))
+        return false;
+#if LE_HAS_EXCEPTION_TABLE
+    {
+        vinfo_t *vts = le_tstate_load(po);
+        if (vts == NULL)
+            return false;
+        old = psyco_generic_call(po, cimpl_push_exc_value,
+                                 CfCommonNewRefPyObject | CfNoPython, "vv",
+                                 vts, inst);
+        vinfo_decref(vts, po);
+        if (old == NULL)
+            return false;
+    }
+#else
+    {
+        vinfo_t *tb = m->array->items[1];
+        vinfo_t *zero = psyco_vi_Zero();
+        vinfo_array_t *saved = array_new(3);
+        bool ok = psyco_generic_call(po, cimpl_push_exc_made,
+                                     CfNoReturnValue | CfNoPython, "vvA", inst,
+                                     tb != NULL ? tb : zero, saved) != NULL;
+        vinfo_decref(zero, po);
+        if (!ok) {
+            array_release(saved);
+            return false;
+        }
+        /* the saved type and traceback, either side */
+        psyco_assert(i > 0 && i + 1 < a->count &&
+                     psyco_knowntobe(a->items[i - 1], (long)Py_None) &&
+                     psyco_knowntobe(a->items[i + 1], (long)Py_None));
+        vinfo_decref(a->items[i - 1], po);
+        a->items[i - 1] = saved->items[0];
+        vinfo_decref(a->items[i + 1], po);
+        a->items[i + 1] = saved->items[2];
+        old = saved->items[1];
+        array_release(saved);
+    }
+#endif
+    vinfo_array_shrink(po, m, 0);
+    vinfo_move(po, m, old);
+    return true;
+}
+
+/* the markers of a level's locals from 'base' (its parents' first, which
+   are outer): made real, or the innermost one in *innermost */
+static bool
+handled_walk(PsycoObject *po, vinfo_array_t *a, int base, vinfo_t **innermost)
+{
+    vinfo_t *up = a->count > base + INDEX_LOC_INLINING
+                      ? a->items[base + INDEX_LOC_INLINING]
+                      : NULL;
+    int i;
+    if (up != NULL && up->source == VirtualTime_New(&EInline) &&
+        !handled_walk(po, up->array, TOTAL_LOC_INLINE, innermost))
+        return false;
+    for (i = base + INDEX_LOC_LOCALS_PLUS; i < a->count; i++)
+        if (handled_is(a->items[i])) {
+            if (innermost != NULL)
+                *innermost = a->items[i];
+            else if (!handled_resolve(po, a, i))
+                return false;
+        }
+    return true;
+}
+
+DEFINEFN
+bool
+PsycoException_MakeHandled(PsycoObject *po)
+{
+    if (!po->pr.handled)
+        return true;
+    po->pr.handled = 0;
+    return handled_walk(po, &po->vlocals, 0, NULL);
+}
+
+/* whether releasing 'v' may free an object whose finaliser runs Python:
+   its last holder, a run-time reference of a type whose dealloc may run
+   Python, or a virtual one holding such */
+static bool
+frees_finaliser(vinfo_t *v, int depth)
+{
+    int i;
+    if (v == NULL || v->refcount != 1 || depth > 4)
+        return false;
+    if (is_runtime(v->source))
+        return has_rtref(v->source) &&
+               psyco_dealloc_may_run_python(Psyco_KnownType(v));
+    for (i = 0; i < v->array->count; i++)
+        if (frees_finaliser(v->array->items[i], depth + 1))
+            return true;
+    return false;
+}
+
+/* whether the instruction 'in' may free an object with a finaliser, which
+   may read the thread's handled exception: an item the handler pushed,
+   or a local it stores over or deletes */
+static bool
+drops_finaliser(PsycoObject *po, le_instr_t in)
+{
+    vinfo_t **stack = po->vlocals.items + po->pr.stack_base;
+    int i;
+    for (i = po->pr.stack_level - 1; i >= 0 && !handled_is(stack[i]); i--)
+        if (frees_finaliser(stack[i], 0))
+            return true;
+    switch (in.op) {
+        case STORE_FAST:
+        case DELETE_FAST:
+            return frees_finaliser(LOC_LOCALS_PLUS[in.arg], 0);
+        case STORE_FAST_LOAD_FAST:
+            return frees_finaliser(LOC_LOCALS_PLUS[in.arg >> 4], 0);
+        case STORE_FAST_STORE_FAST:
+            return frees_finaliser(LOC_LOCALS_PLUS[in.arg >> 4], 0) ||
+                   frees_finaliser(LOC_LOCALS_PLUS[in.arg & 15], 0);
+        default:
+            return false;
+    }
+}
+
+/* the exception of the innermost marker, or NULL for none (borrowed) */
+static vinfo_t *
+handled_innermost(PsycoObject *po)
+{
+    vinfo_t *m = NULL;
+    if (!po->pr.handled)
+        return NULL;
+    handled_walk(po, &po->vlocals, 0, &m);
+    if (m == NULL) {
+        po->pr.handled = 0;
+        return NULL;
+    }
+    return m->array->items[0];
+}
+
+/* a marker made real by anything that computes it */
+static bool
+compute_handled(PsycoObject *po, vinfo_t *v)
+{
+    po->pr.handled = 1;
+    if (!PsycoException_MakeHandled(po))
+        return false;
+    /* only stacks hold markers */
+    psyco_assert(!handled_is(v));
+    return true;
+}
+
+/* This frame's handled exception is about to change: the virtual
+   exceptions raised with the thread's handled exception as their context,
+   on its stack or 'also', take it now */
+static bool
+pin_contexts(PsycoObject *po, vinfo_t *also)
+{
+    vinfo_t **stack = po->vlocals.items + po->pr.stack_base;
+    vinfo_t *now = NULL;
+    int i;
+    for (i = -1; i < po->pr.stack_level; i++) {
+        vinfo_t *v = i < 0 ? also : stack[i];
+        vinfo_t *c;
+        if (!PsycoException_IsVirtual(v))
+            continue;
+        c = PsycoException_Item(v, iEXC_CONTEXT);
+        if (c == NULL || !psyco_knowntobe(c, LE_EXC_CONTEXT_NOW))
+            continue;
+        if (now == NULL) {
+            now = psyco_generic_call(
+                po, cimpl_handled_now,
+                CfCommonNewRefPyObjectNoError | CfNoPython | CfNoBlock, "");
+            if (now == NULL)
+                return false;
+        }
+        vinfo_incref(now);
+        PsycoException_SetItem(po, v, iEXC_CONTEXT, now);
+    }
+    vinfo_xdecref(now, po);
+    return true;
+}
+
+/* RAISE_VARARGS of 'w', from 'cause' (NULL for none), where w is a virtual
+   exception or a class whose instance may be: raised as a pseudo-exception
+   holding the instance, whose context is the innermost handled exception
+   if virtual, else the thread's. 1 if so; 0 to raise it at run time; -1
+   on error. */
+static int
+raise_virtual(PsycoObject *po, vinfo_t *w, vinfo_t *cause)
+{
+    vinfo_t *inst;
+    if (cause != NULL && !psyco_knowntobe(cause, (long)Py_None) &&
+        !PsycoException_IsVirtual(cause))
+        return 0;
+    if (PsycoException_IsVirtual(w)) {
+        inst = w;
+        vinfo_incref(inst);
+    }
+    else if (is_compiletime(w->source) &&
+             PyExceptionClass_Check(
+                 (PyObject *)CompileTime_Get(w->source)->value)) {
+        vinfo_t *args;
+        int plain = PsycoException_Plain(
+            po, (PyTypeObject *)CompileTime_Get(w->source)->value);
+        if (plain <= 0)
+            return plain;
+        args = PsycoTuple_New(0, NULL);
+        inst = PsycoException_New(po, w, args);
+        vinfo_decref(args, po);
+    }
+    else
+        return 0;
+    if (cause != NULL) {
+        vinfo_incref(cause);
+        PsycoException_SetItem(po, inst, iEXC_CAUSE, cause);
+    }
+    PsycoException_Raise(po, inst);
+    return 1;
+}
+
+DEFINEFN
+void
+PsycoException_Raise(PsycoObject *po, vinfo_t *inst)
+{
+    vinfo_t *context, *tb;
+    context = handled_innermost(po);
+    if (context != NULL)
+        vinfo_incref(context);
+    else
+        context = vinfo_new(CompileTime_New(LE_EXC_CONTEXT_NOW));
+    PsycoException_SetItem(po, inst, iEXC_CONTEXT, context);
+    tb = PsycoException_Item(inst, iEXC_TRACEBACK);
+    if (tb != NULL)
+        vinfo_incref(tb);
+    vinfo_incref(PsycoException_Item(inst, iOB_TYPE));
+    PycException_Restore(po, PsycoException_Item(inst, iOB_TYPE), inst, tb);
+}
+
+DEFINEFN
+void
+PsycoException_RaiseNew(PsycoObject *po, PyObject *type, vinfo_t *arg)
+{
+    vinfo_t *vtype = vinfo_new(CompileTime_New((long)type));
+    vinfo_t *args = PsycoTuple_New(arg != NULL ? 1 : 0, &arg);
+    vinfo_t *inst = PsycoException_New(po, vtype, args);
+    vinfo_decref(args, po);
+    vinfo_decref(vtype, po);
+    PsycoException_Raise(po, inst);
+}
+
+/* a virtual exception of a builtin class not yet an instance, as
+   PyErr_SetObject leaves it (a value of None, a tuple of the arguments
+   or the one argument), made a virtual instance where the class allows;
+   the exception made then is the one normalising would make */
+static void
+pseudo_instance(PsycoObject *po)
+{
+    PyTypeObject *tp;
+    vinfo_t *val = po->pr.val, *args, *inst;
+    if (!PycException_IsPython(po) || PycException_Is(po, &ERtPython) ||
+        PsycoException_IsVirtual(val) || po->pr.tb != NULL ||
+        !is_compiletime(po->pr.exc->source))
+        return;
+    tp = (PyTypeObject *)CompileTime_Get(po->pr.exc->source)->value;
+    if (!PyExceptionClass_Check((PyObject *)tp) ||
+        (tp->tp_flags & Py_TPFLAGS_HEAPTYPE) ||
+        PsycoException_Plain(po, tp) <= 0)
+        return;
+    if (val == NULL || psyco_knowntobe(val, (long)Py_None))
+        args = PsycoTuple_New(0, NULL);
+    else if (Psyco_KnownType(val) == &PyTuple_Type) {
+        args = val;
+        vinfo_incref(args);
+    }
+    else if (Psyco_KnownType(val) != NULL &&
+             !PyType_IsSubtype(Psyco_KnownType(val),
+                               (PyTypeObject *)PyExc_BaseException))
+        args = PsycoTuple_New(1, &val);
+    else
+        return;
+    inst = PsycoException_New(po, po->pr.exc, args);
+    vinfo_decref(args, po);
+    /* raised where the pseudo-exception was */
+    clear_pseudo_exception(po);
+    PsycoException_Raise(po, inst);
+}
+
+/* a virtual exception made, raised with no context chaining: its
+   context is set as it is made */
+static void
+cimpl_raise_made(PyObject *value, PyObject *tb)
+{
+    PyObject *type = (PyObject *)Py_TYPE(value);
+    if (tb == NULL)
+        tb = PyException_GetTraceback(value);
+    else
+        Py_INCREF(tb);
+    Py_INCREF(type);
+    Py_INCREF(value);
+    PyErr_Restore(type, value, tb);
+}
+
 /* fetch a Python exception set at run-time (that is, a ERtPython) and turn
    into a pseudo-exception. This is a no-op if !PycException_Is(po,
    &ERtPython). */
@@ -1192,9 +1561,10 @@ cimpl_rt_traceback_held(PyFrameObject *held, PyCodeObject *code,
 }
 
 /* the entry for frame object 'f' made for a virtual exception, not set
-   on the current one: a new reference, or NULL */
+   on the current one, on 'sofar', the entries it has (else the current
+   exception's): a new reference, or NULL */
 static PyObject *
-vt_traceback_of(PyThreadState *tstate, PyFrameObject *f)
+vt_traceback_of(PyThreadState *tstate, PyFrameObject *f, PyObject *sofar)
 {
     /* PyTraceBack_Here() is the only API that makes a traceback object, so
        the entry is made on the current exception's and taken off it */
@@ -1202,7 +1572,9 @@ vt_traceback_of(PyThreadState *tstate, PyFrameObject *f)
     PyObject *newtb;
     if (LE_FAIL(LE_FAIL_TRACEBACK))
         return PyErr_NoMemory();
-    oldtb = le_exc_traceback(tstate); /* might be NULL */
+    oldtb = sofar != NULL && sofar != Py_None
+                ? sofar
+                : le_exc_traceback(tstate); /* might be NULL */
     Py_XINCREF(oldtb);
     if (oldtb != NULL && PyTraceBack_Check(oldtb))
         psyco_frame_link_callee(((PyTracebackObject *)oldtb)->tb_frame, f);
@@ -1213,19 +1585,25 @@ vt_traceback_of(PyThreadState *tstate, PyFrameObject *f)
     Py_XDECREF(oldtb);
     return newtb;
 #endif
-    if (PyTraceBack_Here(f)) {
-        Py_XDECREF(oldtb);
-        return NULL;
+    {
+        /* the entry is made on oldtb as the current exception's, which
+           then gets its own back */
+        PyObject *current = le_exc_traceback(tstate); /* its reference */
+        le_exc_put_traceback(tstate, oldtb); /* consumes the reference */
+        if (PyTraceBack_Here(f)) {
+            Py_XDECREF(le_exc_traceback(tstate));
+            le_exc_put_traceback(tstate, current);
+            return NULL;
+        }
+        newtb = le_exc_traceback(tstate); /* extracts the reference */
+        le_exc_put_traceback(tstate, current);
     }
-    /* the new traceback is now the current exception's */
-    newtb = le_exc_traceback(tstate);    /* extracts the reference */
-    le_exc_put_traceback(tstate, oldtb); /* consumes the reference */
     return newtb;
 }
 
 static PyObject *
-cimpl_vt_traceback(PyCodeObject *code, PyObject *globals, int lasti,
-                   int lineno)
+cimpl_vt_traceback(PyObject *sofar, PyCodeObject *code, PyObject *globals,
+                   int lasti, int lineno)
 {
     PyThreadState *tstate = PyThreadState_GET();
     PyObject *tb;
@@ -1233,7 +1611,7 @@ cimpl_vt_traceback(PyCodeObject *code, PyObject *globals, int lasti,
         cimpl_new_frame(LE_CALL_SLOT(), code, globals, lasti, lineno);
     if (f == NULL)
         return NULL;
-    tb = vt_traceback_of(tstate, f);
+    tb = vt_traceback_of(tstate, f, sofar);
     Py_DECREF(f);
     return tb;
 }
@@ -1242,8 +1620,9 @@ cimpl_vt_traceback(PyCodeObject *code, PyObject *globals, int lasti,
    the entry's frame is it, with a reference for compiled code where it
    was made now (frame_held_set) */
 static PyObject *
-cimpl_vt_traceback_held(PyFrameObject *held, PyCodeObject *code,
-                        PyObject *globals, int lasti, int lineno)
+cimpl_vt_traceback_held(PyObject *sofar, PyFrameObject *held,
+                        PyCodeObject *code, PyObject *globals, int lasti,
+                        int lineno)
 {
     PyThreadState *tstate = PyThreadState_GET();
     PyObject *tb;
@@ -1251,7 +1630,7 @@ cimpl_vt_traceback_held(PyFrameObject *held, PyCodeObject *code,
         frame_handed(LE_CALL_SLOT(), held, code, globals, lasti, lineno);
     if (f == NULL)
         return NULL;
-    tb = vt_traceback_of(tstate, f);
+    tb = vt_traceback_of(tstate, f, sofar);
     if (tb == NULL && held == NULL)
         Py_DECREF(f);
     return tb;
@@ -1826,6 +2205,23 @@ level_stop_gives(PsycoObject *po)
     return level_tail_has(po, LE_INLINE_CONT_STOP);
 }
 
+/* whether the parent of the level being left drops the exception being
+   raised, known now: a StopIteration where 'stop' (FOR_ITER's, next()'s
+   with a default, UNPACK_SEQUENCE's), an AttributeError where 'absent'
+   (hasattr's, getattr's with a default) */
+static bool
+level_drops(PsycoObject *po, bool stop, bool absent)
+{
+    PyObject *t;
+    if ((!stop && !absent) || !PycException_IsPython(po) ||
+        PycException_Is(po, &ERtPython) || !is_compiletime(po->pr.exc->source))
+        return false;
+    t = (PyObject *)CompileTime_Get(po->pr.exc->source)->value;
+    return PyExceptionClass_Check(t) &&
+           PyErr_GivenExceptionMatches(
+               t, stop ? PyExc_StopIteration : PyExc_AttributeError);
+}
+
 /* ceval's _PyErr_Restore of three stack items: they become the
    exception, raised again with no traceback entry (exception_unwind), its
    locals put in the traceback's frame as END_FINALLY's are */
@@ -1985,6 +2381,138 @@ PsycoTraceBack_Here(PsycoObject *po, int pos)
     traceback_at(po, le_place(le_code(po->pr.co), pos));
 }
 
+/* The entry of a virtual exception at 'lasti' on 'sofar', its entries so
+   far (NULL for none), made now: a new reference to the run-time
+   traceback, or NULL out of memory, the MemoryError replacing it. The
+   level whose entry it is must be the one being compiled: its frame
+   object is the one it holds, or held from now on. */
+static vinfo_t *
+vt_entry_make(PsycoObject *po, vinfo_t *sofar, int lasti, int lineno)
+{
+    vinfo_t *zero = psyco_vi_Zero(), *held = NULL, *tb;
+    /* making the entry reads no handled exception */
+    char handled = po->pr.handled;
+    if (sofar == NULL)
+        sofar = zero;
+    po->pr.handled = 0;
+    if (!frame_holds(po))
+        tb = psyco_generic_call(po, cimpl_vt_traceback, CfCommonNewRefPyObject,
+                                "vlvll", sofar, (long)po->pr.co, LOC_GLOBALS,
+                                (long)lasti, (long)lineno);
+    else {
+        held = frame_held(po);
+        tb = psyco_generic_call(po, cimpl_vt_traceback_held,
+                                CfCommonNewRefPyObject, "vvlvll", sofar, held,
+                                (long)po->pr.co, LOC_GLOBALS, (long)lasti,
+                                (long)lineno);
+        /* the entry's frame, whose reference compiled code has */
+        if (tb != NULL && !frame_held_known(po)) {
+            vinfo_t *f = psyco_get_field(po, tb, TRACEBACK_frame);
+            if (f != NULL) {
+                f->source = add_rtref(f->source);
+                frame_held_set(po, f, false);
+            }
+        }
+        vinfo_decref(held, po);
+    }
+    po->pr.handled = handled;
+    vinfo_decref(zero, po);
+    return tb;
+}
+
+/* A virtual exception's traceback entry, made only when the exception is
+   (vt_entry_make): the entries so far, NULL for none, the code and the
+   place, fixed, as making it reads them. The level it is the entry of is
+   the one being compiled whenever one is computed: the entries of a level
+   are made as an exception leaves it (unwind_inlined) and before a call
+   is inlined into it (PsycoException_MakeEntries). */
+#define iTBE_NEXT 1
+#define iTBE_CODE 2
+#define iTBE_LASTI 3
+#define iTBE_LINENO 4
+#define TBE_TOTAL 5
+
+static source_virtual_t psyco_computed_tbentry;
+
+static bool
+compute_tbentry(PsycoObject *po, vinfo_t *v)
+{
+    vinfo_t **items = v->array->items, *tb;
+    psyco_assert(CompileTime_Get(items[iTBE_CODE]->source)->value ==
+                 (long)po->pr.co);
+    tb =
+        vt_entry_make(po, items[iTBE_NEXT],
+                      (int)CompileTime_Get(items[iTBE_LASTI]->source)->value,
+                      (int)CompileTime_Get(items[iTBE_LINENO]->source)->value);
+    if (tb == NULL)
+        return false;
+    /* the fields read from it go with it */
+    vinfo_array_shrink(po, v, 0);
+    v->array = tb->array;
+    tb->array = NullArray;
+    vinfo_move(po, v, tb);
+    return true;
+}
+
+static bool
+tbentry_is(vinfo_t *v)
+{
+    return v != NULL && v->source == VirtualTime_New(&psyco_computed_tbentry);
+}
+
+static vinfo_t *
+fixed_const(long value)
+{
+    return vinfo_new(CompileTime_NewSk(sk_new(value, SkFlagFixed)));
+}
+
+/* the entries of virtual exception 'x' and of its context and cause made */
+static bool
+chain_entries_made(PsycoObject *po, vinfo_t *x, int depth)
+{
+    vinfo_t *t;
+    if (!PsycoException_IsVirtual(x) || depth > 100)
+        return true;
+    t = PsycoException_Item(x, iEXC_TRACEBACK);
+    if (tbentry_is(t) && !compute_vinfo(t, po))
+        return false;
+    return chain_entries_made(po, PsycoException_Item(x, iEXC_CONTEXT),
+                              depth + 1) &&
+           chain_entries_made(po, PsycoException_Item(x, iEXC_CAUSE),
+                              depth + 1);
+}
+
+/* the entries of the virtual exceptions this level holds made, as the
+   level is left or a call inlined into it: those on its stack, handled or
+   not, and 'val' with 'tb', an exception being raised (NULL for none) */
+static bool
+entries_made(PsycoObject *po, vinfo_t *val, vinfo_t *tb)
+{
+    vinfo_t **stack = po->vlocals.items + po->pr.stack_base;
+    int i;
+    if (tbentry_is(tb) && !compute_vinfo(tb, po))
+        return false;
+    if (!chain_entries_made(po, val, 0))
+        return false;
+    for (i = 0; i < po->pr.stack_level; i++) {
+        vinfo_t *x = stack[i];
+        if (tbentry_is(x) && !compute_vinfo(x, po))
+            return false;
+        if (handled_is(x))
+            x = x->array->items[0];
+        if (!chain_entries_made(po, x, 0))
+            return false;
+    }
+    return true;
+}
+
+DEFINEFN
+bool
+PsycoException_MakeEntries(PsycoObject *po)
+{
+    return entries_made(po, NULL, NULL);
+}
+
 /* record a traceback entry for the current virtual Python exception, at
    'lasti' */
 static void
@@ -1997,51 +2525,38 @@ traceback_at(PsycoObject *po, int lasti)
         return;
     lineno = PyCode_Addr2Line(po->pr.co, lasti);
 
+    if (!PycException_Is(po, &ERtPython)) {
+        /* We only have a virtual-time exception (not set in Python), so
+           its entry is virtual too, made when the exception is */
+        vinfo_t *e = vinfo_new(VirtualTime_New(&psyco_computed_tbentry));
+        e->array = array_new(TBE_TOTAL);
+        e->array->items[iOB_TYPE] = fixed_const((long)&PyTraceBack_Type);
+        e->array->items[iTBE_NEXT] = po->pr.tb;
+        e->array->items[iTBE_CODE] = fixed_const((long)po->pr.co);
+        e->array->items[iTBE_LASTI] = fixed_const(lasti);
+        e->array->items[iTBE_LINENO] = fixed_const(lineno);
+        po->pr.tb = e;
+        return;
+    }
     if (!frame_holds(po)) {
-        if (PycException_Is(po, &ERtPython))
-            /* Python exception is actually set at run-time */
-            psyco_generic_call(po, cimpl_rt_traceback, CfNoReturnValue, "lvll",
-                               (long)po->pr.co, LOC_GLOBALS, (long)lasti,
-                               (long)lineno);
-        else {
-            /* We only have a virtual-time exception (not set in Python),
-               so we build po->pr.tb without actually setting it either. Out
-               of memory, the MemoryError replaces it. */
-            vinfo_t *tb = psyco_generic_call(
-                po, cimpl_vt_traceback, CfCommonNewRefPyObject, "lvll",
-                (long)po->pr.co, LOC_GLOBALS, (long)lasti, (long)lineno);
-            vinfo_xdecref(po->pr.tb, po);
-            po->pr.tb = tb;
-        }
+        /* Python exception is actually set at run-time */
+        psyco_generic_call(po, cimpl_rt_traceback, CfNoReturnValue, "lvll",
+                           (long)po->pr.co, LOC_GLOBALS, (long)lasti,
+                           (long)lineno);
         return;
     }
     held = frame_held(po);
-    if (PycException_Is(po, &ERtPython) && frame_held_known(po))
+    if (frame_held_known(po))
         psyco_generic_call(po, cimpl_rt_traceback_held, CfNoReturnValue,
                            "vlvll", held, (long)po->pr.co, LOC_GLOBALS,
                            (long)lasti, (long)lineno);
-    else if (PycException_Is(po, &ERtPython)) {
+    else {
         /* NULL only out of memory, with none held before */
         vinfo_t *f = psyco_generic_call(
             po, cimpl_rt_traceback_held, CfReturnTypePtr | CfNewRef, "vlvll",
             held, (long)po->pr.co, LOC_GLOBALS, (long)lasti, (long)lineno);
         if (f != NULL)
             frame_held_set(po, f, true);
-    }
-    else {
-        vinfo_t *tb = psyco_generic_call(
-            po, cimpl_vt_traceback_held, CfCommonNewRefPyObject, "vlvll", held,
-            (long)po->pr.co, LOC_GLOBALS, (long)lasti, (long)lineno);
-        vinfo_xdecref(po->pr.tb, po);
-        po->pr.tb = tb;
-        /* the entry's frame, whose reference compiled code has */
-        if (tb != NULL && !frame_held_known(po)) {
-            vinfo_t *f = psyco_get_field(po, tb, TRACEBACK_frame);
-            if (f != NULL) {
-                f->source = add_rtref(f->source);
-                frame_held_set(po, f, false);
-            }
-        }
     }
     vinfo_decref(held, po);
 }
@@ -2129,6 +2644,9 @@ psyco_pycompiler_init(void)
         Py_FatalError("lejit: no names for the compiler");
     load_global_miss_glue = psyco_aligned_call_glue(cimpl_load_global_miss);
     module_attr_miss_glue = psyco_aligned_call_glue(cimpl_module_attr_miss);
+
+    INIT_SVIRTUAL_NOCALL(psyco_handled, compute_handled, 0);
+    INIT_SVIRTUAL_NOCALL(psyco_computed_tbentry, compute_tbentry, 0);
 
     psyco_skZero.refcount1_flags = SkFlagFixed;
     psyco_skZero.value = (long)0;
@@ -2368,8 +2886,13 @@ unwind_except_handler(PsycoObject *po, le_block_t *b, bool unwind)
     POP(type);
     POP(value);
     POP(tb);
-    psyco_generic_call(po, cimpl_pop_exc_info, CfNoReturnValue, "vvv", type,
-                       value, tb);
+    /* a marker still virtual: the thread's never changed */
+    if (!handled_is(value) &&
+        pin_contexts(po, PycException_Occurred(po) && PycException_IsPython(po)
+                             ? po->pr.val
+                             : NULL))
+        psyco_generic_call(po, cimpl_pop_exc_info, CfNoReturnValue, "vvv",
+                           type, value, tb);
     vinfo_decref(tb, po);
     vinfo_decref(value, po);
     vinfo_decref(type, po);
@@ -3025,6 +3548,20 @@ load_global_cached(PsycoObject *po, PyObject *name, vinfo_t **result)
     builtins = (PyObject *)CompileTime_Get(LOC_BUILTINS->source)->value;
     if (!PyDict_CheckExact(globals) || !PyDict_CheckExact(builtins))
         return true;
+    /* a standin's globals and builtins are its module's own, set as LeJIT
+       starts and never changed: their values are constants, unguarded */
+    if (le_standin_code(po->pr.co)) {
+        PyObject *value = PyDict_GetItem(globals, name);
+        if (value == NULL)
+            value = PyDict_GetItem(builtins, name);
+        if (value != NULL) {
+            le_piece_pin(value);
+            Py_INCREF(value);
+            *result =
+                vinfo_new(CompileTime_NewSk(sk_new((long)value, SkFlagPyObj)));
+            return true;
+        }
+    }
     return load_cached(po, globals, builtins, NULL, name, result);
 }
 
@@ -4449,10 +4986,16 @@ static condition_code_t
 exc_matches(PsycoObject *po, vinfo_t *exc, vinfo_t *cls)
 {
     condition_code_t cc;
-    vinfo_t *x = psyco_generic_call(
-        po, PyErr_GivenExceptionMatches,
-        CfReturnTypeInt | CfNotNegative | CfNoPython | CfNoBlock, "vv", exc,
-        cls);
+    vinfo_t *x;
+    /* a virtual exception's class matches as it would, known now where
+       the classes are */
+    if (PsycoException_IsVirtual(exc))
+        exc = PsycoException_Item(exc, iOB_TYPE);
+    x = psyco_generic_call(po, PyErr_GivenExceptionMatches,
+                           CfReturnTypeInt | CfNotNegative | CfNoPython |
+                               CfNoBlock |
+                               (is_compiletime(exc->source) ? CfPure : 0),
+                           "vv", exc, cls);
     if (x == NULL)
         return CC_ERROR;
     cc = integer_non_null(po, x);
@@ -5160,6 +5703,18 @@ static vinfo_t *
 with_exit_exc(PsycoObject *po, PyObject *f, vinfo_t *self, vinfo_t *value)
 {
     vinfo_t *exc, *tb, *r = NULL;
+    if (PsycoException_IsVirtual(value)) {
+        /* its class, and the traceback it was caught with */
+        exc = PsycoException_Item(value, iOB_TYPE);
+        tb = PsycoException_Item(value, iEXC_TRACEBACK);
+        if (tb == NULL)
+            tb = psyco_vi_None();
+        else
+            vinfo_incref(tb);
+        r = with_exit_call(po, f, self, exc, value, tb);
+        vinfo_decref(tb, po);
+        return r;
+    }
     exc = psyco_generic_call(
         po, cimpl_exc_type,
         CfCommonNewRefPyObjectNoError | CfNoPython | CfNoBlock, "v", value);
@@ -5648,6 +6203,20 @@ compute_and_raise_exception(PsycoObject *po)
            compute and raise the exception now. */
         char args[4];
         args[3] = 0;
+        /* the thread's handled exception first, which the exception's
+           context may be */
+        if (!PsycoException_MakeHandled(po))
+            return false;
+        if (PsycoException_IsVirtual(po->pr.val)) {
+            /* made with its context: raised as it is */
+            if ((po->pr.tb != NULL && !compute_vinfo(po->pr.tb, po)) ||
+                !compute_vinfo(po->pr.val, po))
+                return false;
+            return psyco_generic_call(
+                       po, cimpl_raise_made, CfNoReturnValue | CfNoPython,
+                       po->pr.tb != NULL ? "vv" : "vl", po->pr.val,
+                       po->pr.tb != NULL ? (long)po->pr.tb : 0L) != NULL;
+        }
         /* given to C: real first, so each reference given is an object's */
         if ((po->pr.tb != NULL && !compute_vinfo(po->pr.tb, po)) ||
             (po->pr.val != NULL && !compute_vinfo(po->pr.val, po)) ||
@@ -5824,6 +6393,12 @@ exit_function(PsycoObject *po)
     extra_assert(!po->pr.inline_depth);
     (void)last;
 
+    /* a virtual exception's entries made while the frame holds its frame
+       object */
+    if (!returning && PycException_Occurred(po) && PycException_IsPython(po) &&
+        !PycException_Is(po, &ERtPython) &&
+        !entries_made(po, po->pr.val, po->pr.tb))
+        return NULL;
     if (mode == GENEXPR_DIRECT && !direct_body_ended(po))
         return NULL;
     if (body) {
@@ -6700,12 +7275,28 @@ psyco_generator_mode(PsycoObject *po)
 
 /* whether ceval can be given 'v', which compiled code holds: not a
    pseudo exception, nor an iterator or a generator compiled into its loop
-   that only compiled code can go on with */
+   that only compiled code can go on with, nor a virtual value holding one
+   (to 'depth' levels in, as far as any is looked for) */
+static bool
+value_parts_go_interpreted(vinfo_t *v, int depth)
+{
+    int i;
+    if (is_pseudo_exception_tuple(v) ||
+        (PsycoInlineGen_Check(v) && PsycoInlineGen_Place(v) < 0))
+        return false;
+    if (!is_virtualtime(v->source) || depth == 0)
+        return true;
+    for (i = 0; i < v->array->count; i++)
+        if (v->array->items[i] != NULL &&
+            !value_parts_go_interpreted(v->array->items[i], depth - 1))
+            return false;
+    return true;
+}
+
 static bool
 value_goes_interpreted(vinfo_t *v)
 {
-    return !(is_pseudo_exception_tuple(v) ||
-             (PsycoInlineGen_Check(v) && PsycoInlineGen_Place(v) < 0));
+    return value_parts_go_interpreted(v, 8);
 }
 
 DEFINEFN
@@ -6818,6 +7409,9 @@ resume_in_ceval(PsycoObject *po, int next_instr, int *unwound)
     int nstack = STACK_LEVEL();
     vinfo_t *st, *result;
 
+    /* ceval goes on with the thread's handled exception */
+    if (!PsycoException_MakeHandled(po))
+        return 0;
     st = resume_state(po, nstack,
                       psyco_generator_mode(po) == GENEXPR_DIRECT
                           ? RESUME_FRAME_OBJECT
@@ -8537,6 +9131,11 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
                     goto fine;
                 }
             }
+            for (i = oparg; i > 0; i--)
+                if (!PsycoDict_KeyTypesKnown(po, NTOP(2 * i)))
+                    break;
+            if (i > 0)
+                break;
             map = PsycoDict_NewTable(po, oparg);
             if (map != NULL) {
                 for (i = oparg; i > 0; i--)
@@ -10466,8 +11065,20 @@ static void
 reraise_top(PsycoObject *po, int pos)
 {
     vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
-    psyco_generic_call(po, cimpl_reraise_value, CfPyErrAlways | CfNoPython,
-                       "v", TOP());
+    if (PsycoException_IsVirtual(TOP())) {
+        /* virtual, it stays so, with the traceback it was caught with */
+        vinfo_t *inst = TOP();
+        vinfo_t *tb = PsycoException_Item(inst, iEXC_TRACEBACK);
+        vinfo_incref(inst);
+        if (tb != NULL)
+            vinfo_incref(tb);
+        vinfo_incref(PsycoException_Item(inst, iOB_TYPE));
+        PycException_Restore(po, PsycoException_Item(inst, iOB_TYPE), inst,
+                             tb);
+    }
+    else
+        psyco_generic_call(po, cimpl_reraise_value, CfPyErrAlways | CfNoPython,
+                           "v", TOP());
     reraise_place(po, pos);
 }
 #endif
@@ -10669,6 +11280,12 @@ compile_blocks_and_exceptions(PsycoObject *po, int opcode, int oparg,
 
         case RAISE_VARARGS:
             /* 3.x: 0 reraise, 1 raise exc, 2 raise exc from cause */
+            if (oparg == 1 || oparg == 2) {
+                /* an exception that may stay virtual */
+                if (raise_virtual(po, NTOP(oparg),
+                                  oparg == 2 ? NTOP(1) : NULL) != 0)
+                    break;
+            }
             v = w = x = psyco_vi_Zero(); /* NULL; one reference, shared */
             switch (oparg) {
                 case 2:
@@ -10720,7 +11337,15 @@ compile_blocks_and_exceptions(PsycoObject *po, int opcode, int oparg,
 #if LE_HAS_EXCEPTION_TABLE
         /* the handled exception PUSH_EXC_INFO saved is put back */
         case POP_EXCEPT: {
-            vinfo_t *vts = le_tstate_load(po);
+            vinfo_t *vts;
+            if (handled_is(TOP())) {
+                /* still virtual: the thread's never changed */
+                POP_DECREF();
+                goto fine;
+            }
+            if (!pin_contexts(po, NULL))
+                break;
+            vts = le_tstate_load(po);
             if (vts == NULL)
                 break;
             x = psyco_generic_call(po, cimpl_pop_exc_value, CfNoReturnValue,
@@ -10735,6 +11360,17 @@ compile_blocks_and_exceptions(PsycoObject *po, int opcode, int oparg,
         /* the exception caught becomes the handled one; the one it
            replaces goes under it */
         case PUSH_EXC_INFO:
+            if (PsycoException_IsVirtual(TOP())) {
+                /* the thread's handled exception left as it is */
+                x = handled_marker(po, TOP(), NULL);
+                POP(v);
+                PUSH(x);
+                PUSH(v);
+                goto fine;
+            }
+            /* under it, those still virtual are handled first */
+            if (!PsycoException_MakeHandled(po))
+                break;
             v = le_tstate_load(po);
             if (v == NULL)
                 break;
@@ -11612,6 +12248,13 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             po->pr.inline_op = NULL;
             po->pr.number_at = 0;
 
+            /* a yield leaves the frame: its handled exception made real */
+            if (po->pr.handled &&
+                (opcode == YIELD_VALUE || opcode == YIELD_FROM ||
+                 opcode == SEND) &&
+                !PsycoException_MakeHandled(po))
+                break;
+
             /* Main switch on opcode */
 
             /* !!IMPORTANT!!
@@ -11681,6 +12324,13 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 if (!resume_if_tracing(po, next_instr, &unwound))
                     break;
             }
+            /* no handled exception stays virtual into a merge point, nor
+               into a free that may run a finaliser */
+            if (po->pr.handled &&
+                (mp->bytecode_position == next_instr ||
+                 drops_finaliser(po, le_instr(bytecode, next_instr))) &&
+                !PsycoException_MakeHandled(po))
+                break;
             /* no pieces list lives on where code could change its sources,
                nor into a snapshot */
             if (po->pr.pieces &&
@@ -11825,6 +12475,18 @@ psyco_pycompiler_mainloop(PsycoObject *po)
 
         /* At this point, we got a real pseudo-exception. */
 
+        /* a builtin exception set virtually becomes a virtual instance */
+        pseudo_instance(po);
+
+        /* one raised for real while a handled exception is still virtual:
+           fetched, so that it is raised again with that one as its
+           context once that is the thread's */
+        if (PycException_Is(po, &ERtPython) && handled_innermost(po) != NULL) {
+            PycException_Fetch(po);
+            if (!PsycoException_MakeHandled(po))
+                break;
+        }
+
         /* a body's frame is its own, whose entry is made as any other */
         if (thrown_in == LE_THROWN_UNSTARTED) {
             int lasti = le_code_unstarted_lasti(po->pr.co);
@@ -11879,6 +12541,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             bool ends_loop = level_ends_loop(po);
             bool ends_unpack = level_ends_unpack(po);
             bool stop_gives = level_stop_gives(po);
+            bool absent_gives = level_tail_has(po, LE_INLINE_CONT_ABSENT);
             bool attr_error = level_tail_has(po, LE_INLINE_CONT_ATTR_ERROR);
             if (PycException_Is(po, &EYield)) {
                 /* it yielded: its frame is kept in the loop's generator,
@@ -11923,6 +12586,13 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 need_reference(po, value);
                 continue;
             }
+            /* a virtual exception's entries in the level made while it is
+               the one compiled, unless the parent drops it unseen */
+            if (!returned &&
+                !level_drops(po, ends_loop || ends_unpack || stop_gives,
+                             absent_gives) &&
+                !entries_made(po, po->pr.val, po->pr.tb))
+                break;
             /* its locals go in order, each block with its own last holder
                (exit_function) */
             if (po->pr.instances && !PsycoCompact_OwnBorrowed(po, NULL))
@@ -11941,7 +12611,8 @@ psyco_pycompiler_mainloop(PsycoObject *po)
 #if LE_HAS_BREAKER_AFTER_BACK_JUMP
             handler_at = -1;
 #endif
-            if ((!returned && !stop_gives && !attr_error) || gen) {
+            if ((!returned && !stop_gives && !absent_gives && !attr_error) ||
+                gen) {
                 vinfo_decref(cont, po);
                 cont = NULL;
             }
@@ -12014,11 +12685,15 @@ psyco_pycompiler_mainloop(PsycoObject *po)
 
             /* a StopIteration from next()'s __next__ gives the default
                as the call's result, adding no traceback entry */
-            if (stop_gives && !returned) {
+            /* the same for an AttributeError from hasattr's or getattr's
+               __getattr__, which gives False or the default */
+            if ((stop_gives || absent_gives) && !returned) {
                 int stop =
                     PycException_IsPython(po)
-                        ? runtime_NON_NULL_t(po, PycException_Matches(
-                                                     po, PyExc_StopIteration))
+                        ? runtime_NON_NULL_t(
+                              po, PycException_Matches(
+                                      po, stop_gives ? PyExc_StopIteration
+                                                     : PyExc_AttributeError))
                         : 0;
                 if (stop < 0) {
                     vinfo_decref(cont, po);
@@ -12039,8 +12714,12 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             if (PycException_IsPython(po) && unpacked_so_far(po) != NULL)
                 unpack_failed(po, 0, NULL);
 
-            /* stack unwind goes on in the parent frame */
-            if (PycException_IsPython(po) && compute_and_raise_exception(po)) {
+            /* stack unwind goes on in the parent frame: a virtual
+               exception stays so, with its entry for the parent */
+            if (PsycoException_IsVirtual(po->pr.val) && !gen && cont == NULL)
+                PsycoTraceBack_Here(po, po->pr.next_instr);
+            else if (PycException_IsPython(po) &&
+                     compute_and_raise_exception(po)) {
                 /* force the exception to be recorded on inner frame
                    before we can record its traceback on the parent frame */
                 clear_pseudo_exception(po);
@@ -12105,6 +12784,25 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 SAVE_NEXT_INSTR(next_instr);
                 po->pr.resume_pending = 1;
             }
+            else if (found && PsycoException_IsVirtual(po->pr.val)) {
+                /* a virtual exception is caught as it is, with its
+                   traceback so far */
+                int next_instr;
+                vinfo_t *inst = po->pr.val;
+                po->pr.val = NULL;
+                if (po->pr.tb != NULL) {
+                    PsycoException_SetItem(po, inst, iEXC_TRACEBACK,
+                                           po->pr.tb);
+                    po->pr.tb = NULL;
+                }
+                clear_pseudo_exception(po);
+                while (STACK_LEVEL() > h.depth) POP_DECREF();
+                if (h.lasti)
+                    PUSH(offset_int(lasti));
+                PUSH(inst);
+                JUMPTO(h.handler);
+                SAVE_NEXT_INSTR(next_instr);
+            }
             else if (found) {
                 int next_instr;
                 vinfo_t *v, *vts;
@@ -12155,9 +12853,11 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             if (b->b_type == EXCEPT_HANDLER) {
                 /* leaving an except clause by any (pseudo) exception; a
                    virtual one is raised first, while the exception handled
-                   here is still its context */
+                   here is still its context, or a virtual instance takes
+                   it as its context (unwind_except_handler) */
                 if (PycException_IsPython(po) &&
-                    !PycException_Is(po, &ERtPython)) {
+                    !PycException_Is(po, &ERtPython) &&
+                    !PsycoException_IsVirtual(po->pr.val)) {
                     if (!compute_and_raise_exception(po))
                         break;
                     clear_pseudo_exception(po);
@@ -12190,6 +12890,34 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 int next_instr, i, handler = b->b_handler;
                 vinfo_array_t *array;
                 vinfo_t *ok;
+                if (PsycoException_IsVirtual(po->pr.val) &&
+                    !psyco_handler_awaits(po->pr.co, handler)) {
+                    /* a virtual exception is caught as it is, the thread's
+                       handled exception unchanged: its six items with a
+                       marker for the saved ones */
+                    vinfo_t *inst = po->pr.val;
+                    vinfo_t *tb = po->pr.tb;
+                    vinfo_t *type = PsycoException_Item(inst, iOB_TYPE);
+                    po->pr.val = NULL;
+                    po->pr.tb = NULL;
+                    vinfo_incref(type);
+                    if (tb != NULL) {
+                        vinfo_incref(tb);
+                        PsycoException_SetItem(po, inst, iEXC_TRACEBACK, tb);
+                    }
+                    clear_pseudo_exception(po);
+                    block_setup(po, EXCEPT_HANDLER, -1,
+                                STACK_LEVEL()); /* reuses *b */
+                    PUSH(psyco_vi_None());
+                    PUSH(handled_marker(po, inst, tb));
+                    PUSH(psyco_vi_None());
+                    PUSH(tb != NULL ? tb : psyco_vi_None());
+                    PUSH(inst);
+                    PUSH(type);
+                    JUMPTO(handler);
+                    SAVE_NEXT_INSTR(next_instr);
+                    break;
+                }
                 if (!compute_and_raise_exception(po))
                     break;
                 clear_pseudo_exception(po);

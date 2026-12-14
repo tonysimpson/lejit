@@ -7,12 +7,14 @@ from not_inlined import not_inlined
 
 
 def where_called(x):
-    # run by map, from C: the frames out of it
+    # run by map, from C: the frames out of it. The locals as text: a
+    # compiled frame's virtual and compact values are proxies, which refuse
+    # to be read once the frame has moved on.
     f = sys._getframe(1)
     back = f.f_back
     return (x, f.f_code.co_name, f.f_lineno - f.f_code.co_firstlineno,
             back.f_code.co_name,
-            sorted((k, v) for k, v in back.f_locals.items()
+            sorted((k, repr(v)) for k, v in back.f_locals.items()
                    if not callable(v)))
 
 

@@ -862,6 +862,7 @@ fpo_unfreeze(FrozenPsycoObject *fpo)
     po->pr.next_instr = fpo->fz_next_instr;
     pyc_data_build(po, psyco_get_merge_points(po->pr.co));
     po->pr.pieces = 1;
+    po->pr.handled = 1;
     po->pr.instances = 1;
     psyco_assert_coherent(po);
     return po;
@@ -2143,9 +2144,7 @@ replay_flags_take(PsycoObject *po, long k)
         return k;
     if (k & LE_RESPAWN_HANDOFF)
         handing_off(po);
-    if (k & LE_RESPAWN_SWITCH)
-        po->pr.holders_switched = 1;
-    return k & ~(LE_RESPAWN_HANDOFF | LE_RESPAWN_SWITCH);
+    return k & ~LE_RESPAWN_HANDOFF;
 }
 
 DEFINEFN int
@@ -2401,23 +2400,33 @@ le_return_site_enter(le_return_site_t *site, long k, long *saved)
     long value = saved[LE_RETURN_PARTS];
     le_compiling_t c;
     code_t *r;
-    int flags = 0;
     le_compile_begin(&c, cf[0]);
-    r = site_enter(site, k, saved);
-    /* a holder switch or a hand-off reached the frame while its code
-       compiled: the code compiled for it instead, for the value as
-       site_enter left it, an object where it made one */
-    if (c.switched || c.handed_off) {
+    /* a paused body handed off where ceval can't go on from its yield
+       (Python/frames.c:gen_hand_off), resumed: the code after it as a
+       replay compiles it, for nothing else */
+    if (k & LE_RESPAWN_HANDOFF) {
+        PyObject *et, *ev, *etb;
+        PyErr_Fetch(&et, &ev, &etb);
+        r = psyco_replay_compile((le_call_record_t *)(site + 1),
+                                 k & ~LE_RESPAWN_HANDOFF, LE_RESPAWN_HANDOFF);
+        PyErr_Restore(et, ev, etb);
+        c.handed_off = false;
+    }
+    else
+        r = site_enter(site, k, saved);
+    /* a hand-off reached the frame while its code compiled: the code
+       compiled for it instead, for the value as site_enter left it, an
+       object where it made one */
+    if (c.handed_off) {
         PyObject *et, *ev, *etb;
         PyErr_Fetch(&et, &ev, &etb);
         do {
-            flags |= (c.switched ? LE_RESPAWN_SWITCH : 0) |
-                     (c.handed_off ? LE_RESPAWN_HANDOFF : 0);
-            c.switched = c.handed_off = false;
+            c.handed_off = false;
             r = psyco_replay_compile(
                 (le_call_record_t *)(site + 1),
-                saved[LE_RETURN_PARTS] != value ? LE_RETURN_MERGED : k, flags);
-        } while (c.switched || c.handed_off);
+                saved[LE_RETURN_PARTS] != value ? LE_RETURN_MERGED : k,
+                LE_RESPAWN_HANDOFF);
+        } while (c.handed_off);
         PyErr_Restore(et, ev, etb);
     }
     le_compile_end(&c);
@@ -4998,7 +5007,9 @@ promotion_drop_deprecated(rt_promotion_t *fs)
    megamorphic version. At a static-type site a value that is not a static
    type goes there without being made a constant; that version is valid for
    any value, so the cache may point to it even if the object dies and its
-   address is reused. At a fused site a value past MEGAMORPHIC_MAX stops the
+   address is reused, and one that finds the cache full ends the site's
+   values as one past MEGAMORPHIC_MAX does, rather than making a piece for
+   each value it evicts. At a fused site a value past MEGAMORPHIC_MAX stops the
    generator expression's fusing. */
 static code_t *
 do_promotion(rt_promotion_t *fs, long key)
@@ -5051,7 +5062,9 @@ do_promotion(rt_promotion_t *fs, long key)
             else
                 result = detected_megamorphic_pyobj_site(
                     fs, (pflags & PFlagInterpret) != 0);
-            if (past_max) {
+            /* a value sent there that finds the cache full would evict
+               another: the site has seen more values than it holds */
+            if (past_max || fs->ncached == 1 + PROMOTION_CHAIN_MAX) {
                 /* from now on every new value goes there */
                 promotion_cache_fallback(fs, result);
                 return result;
