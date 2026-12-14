@@ -211,6 +211,10 @@ typedef struct {
     const le_block_ops_t *ops;
     PyObject *keys;
     struct le_formats_s *formats; /* its class's formats, or NULL */
+    /* a shared-keys dict's (le_dict_keys_t): its keys, and the format of
+       each word of its entries, two an entry (le_dict_shared_t) */
+    struct le_dict_keys_s *shared;
+    unsigned char *rkinds;
 } le_layout_t;
 
 /* A run of a block's words: n from 'words', 'stride' words apart (a
@@ -243,7 +247,7 @@ typedef struct {
 /* A variable part: none; a list's items (le_compact_list_t), in an
    array or a repeat's one value; a set's table (le_compact_set_t), which
    holds no reference. */
-enum { LE_VAR_NONE, LE_VAR_ITEMS, LE_VAR_TABLE, LE_VAR_DICT };
+enum { LE_VAR_NONE, LE_VAR_ITEMS, LE_VAR_TABLE, LE_VAR_DICT, LE_VAR_SHARED };
 typedef struct le_fill_s le_fill_t;
 struct le_storage_s {
     bool slots;
@@ -417,6 +421,8 @@ le_block_current(le_compact_t *c);
 /* blocks moved to a wider layout (le_block_move), blocks made real
    (le_compact_real), and blocks C code made (LeBlock_New), for tests */
 EXTERNVAR long le_stat_block_moves, le_stat_blocks_real, le_stat_blocks_made;
+/* shared-keys dicts made, moved to the table form, and branches made */
+EXTERNVAR long le_stat_shared_dicts[3];
 #endif
 /* le_layout_dict: the layout of compact dicts of 'keys' (borrowed, kept
    for good by the caller), 'made' of them made at once, in blocks of
@@ -828,6 +834,109 @@ EXTERNFN uintptr_t
 le_dict_resolve(uintptr_t w);
 EXTERNFN void
 le_compact_dict_init(void);
+
+/* A compact dict in the shared-keys form, between the shaped form and the
+   table form: a dict given exact str keys at run time. Its block's layout
+   is one of its keys object's (le_layout_t.shared); slot 0 its entries
+   (le_dict_shared_t), its own key and value words in insertion order,
+   laid out as a table's first fields and entries are, so that reads by
+   entry, iteration and freeing are the table's. 'used' and 'nentries' are
+   both its length (it has no holes), 'room' how many entries fit.
+
+   The keys object (le_dict_keys_t) is shared by every dict built along
+   one chain of keys, and only grows: a dict on it holds its first 'used'
+   keys, so what compiled code learns of an entry stays true. It holds an
+   equal str of its own for each key (an interned key itself), never the
+   dict's own key, with its hash, and an index of them by hash. A key
+   added to a dict at its length 'used' is, where it is the keys object's
+   entry 'used', put in with no hash and no probe; else, at the keys
+   object's end, it is added to it; else the dict moves to a branch, a
+   keys object of its first 'used' keys and then the new one, found again
+   for the next dict that parts there. Each branch's root is its making
+   site's (le_dict_root); a root's chains may hold SHARED_ROOT_BUDGET keys
+   between them, and a place SHARED_BRANCHES_MAX branches: past either a
+   dict moves to the table form, and once a root's budget is spent its
+   site makes table dicts ('spent'). Kept for good, as layouts are.
+
+   Each entry's value word is of the format its layout's 'rkinds' gives
+   it (rkinds[2 * e + 1]; rkinds[2 * e] is its key's, an object), as an
+   instance's slots are: a format only widens, which gives the keys
+   object a new layout and deprecates the old one, whose dicts are moved
+   when checked (le_block_move). */
+typedef struct le_dict_keys_s le_dict_keys_t;
+struct le_dict_branch_s {
+    Py_ssize_t at;
+    le_dict_keys_t *to;
+};
+struct le_dict_keys_s {
+    le_dict_keys_t *root;
+    Py_ssize_t nentries, room;
+    PyObject **keys;
+    Py_hash_t *hashes;
+    int32_t *index; /* mask + 1 slots: an entry, or -1 */
+    size_t mask;
+    le_layout_t *layout; /* its current layout */
+    struct le_dict_branch_s *branches;
+    int nbranches, widened;
+    bool bailed; /* past LE_WIDENINGS_MAX: values are objects */
+    /* a root's: keys its chains may still take, and whether its site
+       makes table dicts now */
+    Py_ssize_t budget;
+    bool spent;
+};
+typedef struct {
+    Py_ssize_t used;
+    Py_ssize_t nentries;
+    Py_ssize_t room;
+    size_t mask; /* 0 */
+    uintptr_t *entries;
+    uintptr_t words[];
+} le_dict_shared_t;
+#define LE_DICT_SHARED(c) ((le_dict_shared_t *)(c)->slots[0])
+#define SHARED_ROOT_BUDGET 256
+#define SHARED_BRANCHES_MAX 8
+/* le_dict_root: the root keys object of the site at byte 'at' of code
+   'code' (compared by address only), made where new; NULL with a
+   MemoryError. le_shared_new: an empty dict of shared layout 'layout';
+   NULL with a MemoryError. le_shared_store: d[key] = value word w of
+   format 'kind' (borrowed) in shared dict c, key an exact str: as the
+   description above, moved to the table form where a cap is reached; the
+   word of the value it replaced, with its reference, for the caller to
+   let go of, or 0; -1 with a MemoryError. le_shared_find: the entry of
+   key (an exact str, of hash 'hash') in shared dict c, or -1.
+   le_shared_value: entry e's value, a new reference: a raw one boxed, a
+   block's word counted; 0 with a MemoryError. le_shared_keys_find: the
+   entry of 'key' (a str) in keys object k, or -1. le_shared_to_table:
+   shared dict c moved to the table form in place, as CPython's table of
+   its keys inserted in order; 0, or -1 with a MemoryError, c unchanged. */
+EXTERNFN le_dict_keys_t *
+le_dict_root(PyObject *code, long at);
+EXTERNFN le_compact_t *
+le_shared_new(le_layout_t *layout);
+EXTERNFN long
+le_shared_store(le_compact_t *c, PyObject *key, uintptr_t w, long kind);
+EXTERNFN long
+le_shared_find(le_compact_t *c, PyObject *key, Py_hash_t hash);
+EXTERNFN uintptr_t
+le_shared_value(le_compact_t *c, long e);
+EXTERNFN long
+le_shared_keys_find(le_dict_keys_t *k, PyObject *key);
+EXTERNFN int
+le_shared_to_table(le_compact_t *c);
+/* A dict compiled code holds as compact, at a site that sees too many
+   layouts to promote them, in any form, or made real by C code.
+   le_dict_any_store: d[key] = value word w of format 'kind' (borrowed),
+   key an exact str; 0, or -1 with an exception. le_dict_any_find: key
+   (of hash 'hash') looked up: where 'take', its value, a new reference
+   (a raw one boxed, a block's word counted), else 1; 0 where it is
+   missing; -1 with an exception. le_dict_any_len: its length. Each may
+   run Python. */
+EXTERNFN long
+le_dict_any_store(le_compact_t *c, PyObject *key, uintptr_t w, long kind);
+EXTERNFN long
+le_dict_any_find(le_compact_t *c, PyObject *key, Py_hash_t hash, long take);
+EXTERNFN long
+le_dict_any_len(le_compact_t *c);
 
 /* Items of a compact tuple or list c, read through its real object where
    C code made it real. le_compact_length: how many it has.

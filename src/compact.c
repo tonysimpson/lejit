@@ -200,6 +200,15 @@ var_run(le_compact_t *c, le_layout_t *l, le_run_t *run)
         list_items(c, l, run);
         return;
     }
+    if (l->storage->var == LE_VAR_SHARED) {
+        run->words = LE_DICT_SHARED(c)->entries;
+        run->stride = 1;
+        run->kinds = l->rkinds;
+        run->n = 2 * LE_DICT_SHARED(c)->used;
+        run->times = 0;
+        run->kind = LE_SLOT_UNSET;
+        return;
+    }
     run->kinds = NULL;
     if (l->storage->var == LE_VAR_DICT) {
         run->words = LE_DICT_TABLE(c)->entries;
@@ -269,6 +278,8 @@ set_arrays_free(le_compact_t *c)
 
 static void
 dict_table_free(le_dict_table_t *t);
+static void
+shared_entries_free(le_compact_t *c);
 
 /* the arrays of block c's variable part given back, the block left with
    none */
@@ -283,6 +294,8 @@ var_release(le_compact_t *c, le_layout_t *l)
         dict_table_free(LE_DICT_TABLE(c));
         c->slots[0] = (uintptr_t)le_dict_empty;
     }
+    else if (l->storage->var == LE_VAR_SHARED)
+        shared_entries_free(c);
 }
 
 /* the parts of block c, of layout l, not made real: its fixed part, then
@@ -361,15 +374,16 @@ block_links(le_compact_t *c, void (*see)(uintptr_t, void *), void *arg)
     if (l->var_refs) {
         var_run(c, l, &run);
         for (i = 0; i < run.n; i++)
-            if (run.words[i * run.stride] != 0)
+            if (run.words[i * run.stride] != 0 &&
+                LE_SLOT_HOLDS(RUN_KIND(&run, i)))
                 see(run.words[i * run.stride], arg);
     }
 }
 
 /* what each type's blocks are (le_storage_t), below */
 static const le_storage_t instance_storage, tuple_storage, list_storage,
-    set_storage, dict_storage, dict_table_storage, function_storage,
-    weakref_storage;
+    set_storage, dict_storage, dict_table_storage, dict_shared_storage,
+    function_storage, weakref_storage;
 
 /*** The cycle finder ***/
 
@@ -642,6 +656,9 @@ dict_table_tracked(le_compact_t *c)
     return false;
 }
 
+static bool
+dict_shared_tracked(le_compact_t *c);
+
 /* how many objects CPython's collector would count for dead block c had
    it been made real: those of its real objects it tracks, as made now (an
    instance's dict is made at its first attribute) */
@@ -656,6 +673,8 @@ dead_counted(le_compact_t *c)
         return dict_tracked(c, l, 0);
     if (st == &dict_table_storage)
         return dict_table_tracked(c);
+    if (st == &dict_shared_storage)
+        return dict_shared_tracked(c);
     if (st == &instance_storage) {
         /* members __slots__ gave it come first, and are no dict's */
         int s, first;
@@ -720,6 +739,8 @@ dead_clear(le_compact_t *c)
         Py_ssize_t k =
             (l->storage->backwards ? run.n - 1 - i : i) * run.stride;
         uintptr_t w = run.words[k];
+        if (!LE_SLOT_HOLDS(RUN_KIND(&run, k / run.stride)))
+            continue;
         run.words[k] = 0;
         if (w != 0)
             dead_drop(w);
@@ -1670,6 +1691,8 @@ le_layout_current(le_layout_t *l)
     Py_ssize_t s;
     if (!l->deprecated)
         return l;
+    if (l->shared != NULL)
+        return l->shared->layout;
     memcpy(kinds, l->kinds, sizeof(kinds));
     for (s = 0; s < l->nslots; s++)
         if (LE_SLOT_SET(l, s))
@@ -1735,10 +1758,14 @@ word_widen(uintptr_t w, int from, int to, uintptr_t *out)
     return true;
 }
 
+static int
+shared_move(le_compact_t *c, le_layout_t *to);
+
 #if ALL_CHECKS
 DEFINEVAR long le_stat_block_moves = 0;
 DEFINEVAR long le_stat_blocks_real = 0;
 DEFINEVAR long le_stat_blocks_made = 0;
+DEFINEVAR long le_stat_shared_dicts[3];
 #endif
 
 DEFINEFN int
@@ -1749,6 +1776,8 @@ le_block_move(le_compact_t *c, le_layout_t *to)
     Py_ssize_t s;
     LE_VERIFY(le_verify_block(c, "move"));
     LE_STAT(le_stat_block_moves++);
+    if (from->shared != NULL)
+        return shared_move(c, to);
     for (s = 0; s < from->nslots; s++) {
         if (word_widen(c->slots[s], from->kinds[s], to->kinds[s], &words[s]))
             continue;
@@ -2773,7 +2802,8 @@ face_fill(le_compact_t *b, le_layout_t *l, PyObject *obj, le_fill_t *f)
     if (l->var_refs) {
         var_run(b, l, &run[1]);
         for (i = 0; i < run[1].n; i++)
-            if (run[1].words[i * run[1].stride] != 0)
+            if (run[1].words[i * run[1].stride] != 0 &&
+                LE_SLOT_HOLDS(RUN_KIND(&run[1], i)))
                 filled_drop(run[1].words[i * run[1].stride]);
     }
     var_release(b, l);
@@ -3085,7 +3115,8 @@ free_block(le_compact_t *c)
                 var_run(b, l, &run);
                 for (i = 0; i < run.n; i++) {
                     uintptr_t w = run.words[i * run.stride];
-                    if (w != 0 && (child = let_go(w)) != NULL) {
+                    if (w != 0 && LE_SLOT_HOLDS(RUN_KIND(&run, i)) &&
+                        (child = let_go(w)) != NULL) {
                         child->meta = (uintptr_t)pending;
                         pending = child;
                     }
@@ -5666,6 +5697,8 @@ le_dict_next(le_compact_t *c, long i)
 {
     le_dict_table_t *t = LE_DICT_TABLE(c);
     LE_VERIFY(le_verify_block(c, "dict next"));
+    if (LAYOUT_OF(c)->shared != NULL)
+        return i < LE_DICT_SHARED(c)->used ? i : -1;
     for (; i < t->nentries; i++)
         if (t->entries[2 * i + 1] != 0)
             return i;
@@ -6084,6 +6117,830 @@ le_compact_dict_init(void)
     }
 }
 
+/*** The shared-keys form (compact.h:le_dict_keys_t) ***/
+
+#define SHARED_HEAD_WORDS \
+    ((sizeof(le_dict_shared_t) + sizeof(uintptr_t) - 1) / sizeof(uintptr_t))
+#define SHARED_WORDS(room) (SHARED_HEAD_WORDS + 2 * (size_t)(room))
+/* the table form's code reads these of a shared dict as of a table */
+_Static_assert(offsetof(le_dict_shared_t, used) ==
+                       offsetof(le_dict_table_t, used) &&
+                   offsetof(le_dict_shared_t, nentries) ==
+                       offsetof(le_dict_table_t, nentries) &&
+                   offsetof(le_dict_shared_t, entries) ==
+                       offsetof(le_dict_table_t, entries),
+               "a shared dict's entries are found as a table's");
+/* the entries of a shared dict that holds none any more (made real) */
+static le_dict_shared_t shared_none;
+
+/* Free-threaded builds change a keys object under this lock */
+#ifdef Py_GIL_DISABLED
+static PyMutex shared_lock;
+#define SHARED_LOCK() PyMutex_Lock(&shared_lock)
+#define SHARED_UNLOCK() PyMutex_Unlock(&shared_lock)
+#else
+#define SHARED_LOCK() ((void)0)
+#define SHARED_UNLOCK() ((void)0)
+#endif
+
+/* exact strs a and b, ready, equal */
+static inline bool
+shared_str_same(PyObject *a, PyObject *b)
+{
+    return a == b || le_unicode_eq(a, b);
+}
+
+/* the index slot a new entry of 'hash' takes in k's index */
+static size_t
+keys_slot(le_dict_keys_t *k, Py_hash_t hash)
+{
+    size_t perturb = (size_t)hash, i = (size_t)hash & k->mask;
+    while (k->index[i] >= 0) {
+        perturb >>= DICT_PERTURB_SHIFT;
+        i = (i * 5 + perturb + 1) & k->mask;
+    }
+    return i;
+}
+
+static Py_ssize_t
+keys_find(le_dict_keys_t *k, PyObject *key, Py_hash_t hash)
+{
+    size_t perturb = (size_t)hash, i = (size_t)hash & k->mask;
+    for (;;) {
+        int32_t e = k->index[i];
+        if (e < 0)
+            return -1;
+        if (k->hashes[e] == hash && shared_str_same(k->keys[e], key))
+            return e;
+        perturb >>= DICT_PERTURB_SHIFT;
+        i = (i * 5 + perturb + 1) & k->mask;
+    }
+}
+
+/* k's arrays grown to 'room' keys, its index rebuilt; the current
+   layout's formats copied into a new array, which replaces its own, or,
+   where it has none yet, goes in *prk; -1 with a MemoryError */
+static int
+keys_grow(le_dict_keys_t *k, Py_ssize_t room, unsigned char **prk)
+{
+    size_t size = 8;
+    Py_ssize_t e, n = k->nentries;
+    PyObject **keys = PyMem_Malloc(room * sizeof(*keys));
+    Py_hash_t *hashes = PyMem_Malloc(room * sizeof(*hashes));
+    unsigned char *rk = PyMem_Malloc(2 * room);
+    int32_t *index;
+    while (size < 2 * (size_t)room) size <<= 1;
+    index = PyMem_Malloc(size * sizeof(*index));
+    if (keys == NULL || hashes == NULL || rk == NULL || index == NULL) {
+        PyMem_Free(keys);
+        PyMem_Free(hashes);
+        PyMem_Free(rk);
+        PyMem_Free(index);
+        PyErr_NoMemory();
+        return -1;
+    }
+    if (n > 0) {
+        memcpy(keys, k->keys, n * sizeof(*keys));
+        memcpy(hashes, k->hashes, n * sizeof(*hashes));
+    }
+    memset(rk, LE_SLOT_UNSET, 2 * room);
+    if (k->layout != NULL)
+        memcpy(rk, k->layout->rkinds, 2 * n);
+    memset(index, 0xff, size * sizeof(*index));
+    PyMem_Free(k->keys);
+    PyMem_Free(k->hashes);
+    PyMem_Free(k->index);
+    k->keys = keys;
+    k->hashes = hashes;
+    k->index = index;
+    k->mask = size - 1;
+    k->room = room;
+    for (e = 0; e < n; e++) k->index[keys_slot(k, hashes[e])] = (int32_t)e;
+    if (k->layout != NULL) {
+        PyMem_Free(k->layout->rkinds);
+        k->layout->rkinds = rk;
+    }
+    else
+        *prk = rk;
+    return 0;
+}
+
+static const le_storage_t dict_shared_storage;
+
+/* a new layout of keys object k, of entry formats rk (taken); NULL with
+   a MemoryError */
+static le_layout_t *
+shared_layout(le_dict_keys_t *k, unsigned char *rk)
+{
+    le_layout_t *l = layout_alloc();
+    if (l == NULL) {
+        PyMem_Free(rk);
+        PyErr_NoMemory();
+        return NULL;
+    }
+    memset(l, 0, sizeof(*l));
+    l->tp = &PyDict_Type;
+    l->nslots = 1;
+    l->storage = &dict_shared_storage;
+    if ((l->cls = le_block_class(block_size(l) * sizeof(uintptr_t))) == NULL) {
+        PyMem_Free(rk);
+        return NULL;
+    }
+    memset(l->kinds, LE_SLOT_UNSET, sizeof(l->kinds));
+    /* the entries' address */
+    l->kinds[0] = LE_SLOT_INT;
+    l->nset = 1;
+    l->var_refs = true;
+    l->shared = k;
+    l->rkinds = rk;
+    layout_reserves(l);
+    return l;
+}
+
+/* k's layout made one of formats rk (taken), the old one deprecated;
+   past LE_WIDENINGS_MAX of them every value is an object from then on;
+   -1 with a MemoryError */
+static int
+keys_relayout(le_dict_keys_t *k, unsigned char *rk)
+{
+    le_layout_t *l;
+    Py_ssize_t e;
+    if (++k->widened > LE_WIDENINGS_MAX)
+        k->bailed = true;
+    if (k->bailed)
+        for (e = 0; e < k->room; e++)
+            rk[2 * e + 1] = (unsigned char)format_bailed(rk[2 * e + 1]);
+    l = shared_layout(k, rk);
+    if (l == NULL)
+        return -1;
+    k->layout->deprecated = true;
+    k->layout = l;
+    return 0;
+}
+
+/* k's formats, copied */
+static unsigned char *
+keys_formats(le_dict_keys_t *k)
+{
+    unsigned char *rk = PyMem_Malloc(2 * k->room);
+    if (rk == NULL)
+        PyErr_NoMemory();
+    else
+        memcpy(rk, k->layout->rkinds, 2 * k->room);
+    return rk;
+}
+
+static le_dict_keys_t *
+keys_new(le_dict_keys_t *root, Py_ssize_t room)
+{
+    le_dict_keys_t *k = PyMem_Calloc(1, sizeof(*k));
+    unsigned char *rk = NULL;
+    if (k == NULL) {
+        PyErr_NoMemory();
+        return NULL;
+    }
+    k->root = root != NULL ? root : k;
+    k->budget = root != NULL ? 0 : SHARED_ROOT_BUDGET;
+    if (keys_grow(k, room < 4 ? 4 : room, &rk) < 0 ||
+        (k->layout = shared_layout(k, rk)) == NULL) {
+        PyMem_Free(k->keys);
+        PyMem_Free(k->hashes);
+        PyMem_Free(k->index);
+        PyMem_Free(k);
+        return NULL;
+    }
+    return k;
+}
+
+/* key, of hash 'hash', added to k as its last entry, its value's format
+   unset: 'copy', or a str equal to key of its own; -1 with a
+   MemoryError */
+static int
+keys_add(le_dict_keys_t *k, PyObject *key, Py_hash_t hash, PyObject *copy)
+{
+    Py_ssize_t n = k->nentries;
+    if (n == k->room && keys_grow(k, 2 * k->room, NULL) < 0)
+        return -1;
+    if (copy != NULL)
+        Py_INCREF(copy);
+    else if (PyUnicode_CHECK_INTERNED(key)) {
+        Py_INCREF(key);
+        copy = key;
+    }
+    else if ((copy = PyUnicode_FromKindAndData(
+                  PyUnicode_KIND(key), PyUnicode_DATA(key),
+                  PyUnicode_GET_LENGTH(key))) == NULL)
+        return -1;
+    k->keys[n] = copy;
+    k->hashes[n] = hash;
+    k->layout->rkinds[2 * n] = LE_SLOT_OBJECT;
+    k->layout->rkinds[2 * n + 1] = LE_SLOT_UNSET;
+    k->index[keys_slot(k, hash)] = (int32_t)n;
+    k->nentries = n + 1;
+    return 0;
+}
+
+/* The branch of k at its entry n that has key next: found, or made with
+   k's first n keys and their formats, then key; NULL where the place
+   has SHARED_BRANCHES_MAX branches or the root's budget is spent (its
+   site then makes table dicts), or with a MemoryError. */
+static le_dict_keys_t *
+keys_branch(le_dict_keys_t *k, Py_ssize_t n, PyObject *key, Py_hash_t hash)
+{
+    le_dict_keys_t *b, *root = k->root;
+    struct le_dict_branch_s *more;
+    int i, here = 0;
+    Py_ssize_t e;
+    for (i = 0; i < k->nbranches; i++) {
+        if (k->branches[i].at != n)
+            continue;
+        here++;
+        b = k->branches[i].to;
+        if (b->hashes[n] == hash && shared_str_same(b->keys[n], key))
+            return b;
+    }
+    if (here >= SHARED_BRANCHES_MAX)
+        return NULL;
+    if (root->budget < n + 1) {
+        root->spent = true;
+        return NULL;
+    }
+    more = PyMem_Realloc(k->branches, (k->nbranches + 1) * sizeof(*more));
+    if (more == NULL) {
+        PyErr_NoMemory();
+        return NULL;
+    }
+    k->branches = more;
+    b = keys_new(root, n + 1);
+    if (b == NULL)
+        return NULL;
+    for (e = 0; e < n; e++)
+        if (keys_add(b, k->keys[e], k->hashes[e], k->keys[e]) < 0)
+            return NULL;
+    memcpy(b->layout->rkinds, k->layout->rkinds, 2 * n);
+    if (keys_add(b, key, hash, NULL) < 0)
+        return NULL;
+    k->branches[k->nbranches].at = n;
+    k->branches[k->nbranches++].to = b;
+    LE_STAT(le_stat_shared_dicts[2]++);
+    root->budget -= n + 1;
+    return b;
+}
+
+/* the sites' roots */
+static struct {
+    PyObject *code;
+    long at;
+    le_dict_keys_t *root;
+} *shared_sites = NULL;
+static size_t nshared_sites = 0;
+
+DEFINEFN le_dict_keys_t *
+le_dict_root(PyObject *code, long at)
+{
+    size_t i;
+    le_dict_keys_t *root;
+    void *more;
+    for (i = 0; i < nshared_sites; i++)
+        if (shared_sites[i].code == code && shared_sites[i].at == at)
+            return shared_sites[i].root;
+    more = PyMem_Realloc(shared_sites,
+                         (nshared_sites + 1) * sizeof(*shared_sites));
+    if (more == NULL) {
+        PyErr_NoMemory();
+        return NULL;
+    }
+    shared_sites = more;
+    root = keys_new(NULL, 4);
+    if (root == NULL)
+        return NULL;
+    shared_sites[nshared_sites].code = code;
+    shared_sites[nshared_sites].at = at;
+    shared_sites[nshared_sites++].root = root;
+    return root;
+}
+
+DEFINEFN long
+le_shared_keys_find(le_dict_keys_t *k, PyObject *key)
+{
+    Py_hash_t hash = PyObject_Hash(key);
+    if (hash == -1) {
+        PyErr_Clear();
+        return -1;
+    }
+    return keys_find(k, key, hash);
+}
+
+/* an entries array of 'room' entries, empty; NULL with a MemoryError */
+static le_dict_shared_t *
+shared_entries(Py_ssize_t room)
+{
+    le_dict_shared_t *d = array_take(SHARED_WORDS(room));
+    if (d == NULL)
+        return NULL;
+    d->used = d->nentries = 0;
+    d->room = room;
+    d->mask = 0;
+    d->entries = d->words;
+    return d;
+}
+
+static void
+shared_entries_free(le_compact_t *c)
+{
+    le_dict_shared_t *d = LE_DICT_SHARED(c);
+    if (d != NULL && d != &shared_none)
+        array_give(d, SHARED_WORDS(d->room));
+    c->slots[0] = (uintptr_t)&shared_none;
+}
+
+DEFINEFN le_compact_t *
+le_shared_new(le_layout_t *layout)
+{
+    Py_ssize_t n = layout->shared->nentries;
+    le_dict_shared_t *d = shared_entries(n > 4 ? n : 4);
+    le_compact_t *c = d == NULL ? NULL : LeBlock_New(layout);
+    if (c == NULL) {
+        if (d != NULL)
+            array_give(d, SHARED_WORDS(d->room));
+        return NULL;
+    }
+    c->slots[0] = (uintptr_t)d;
+    LE_STAT(le_stat_shared_dicts[0]++);
+    return c;
+}
+
+/* shared dict c's entries given room for 'need'; -1 with a MemoryError */
+static int
+shared_room(le_compact_t *c, Py_ssize_t need)
+{
+    le_dict_shared_t *d = LE_DICT_SHARED(c), *to;
+    Py_ssize_t room = 2 * d->room, n = LAYOUT_OF(c)->shared->nentries;
+    if (room < n)
+        room = n;
+    if (room < need)
+        room = need;
+    to = shared_entries(room);
+    if (to == NULL)
+        return -1;
+    memcpy(to->words, d->words, 2 * d->used * sizeof(uintptr_t));
+    to->used = to->nentries = d->used;
+    array_give(d, SHARED_WORDS(d->room));
+    c->slots[0] = (uintptr_t)to;
+    return 0;
+}
+
+static int
+shared_move(le_compact_t *c, le_layout_t *to)
+{
+    le_layout_t *from = LAYOUT_OF(c);
+    le_dict_shared_t *d = LE_DICT_SHARED(c);
+    uintptr_t *words = NULL;
+    Py_ssize_t e;
+    for (e = 0; e < d->used; e++) {
+        int a = from->rkinds[2 * e + 1], b = to->rkinds[2 * e + 1];
+        if (a == b)
+            continue;
+        if (words == NULL &&
+            (words = PyMem_Malloc(d->used * sizeof(*words))) == NULL) {
+            PyErr_NoMemory();
+            return -1;
+        }
+        if (!word_widen(d->entries[2 * e + 1], a, b, &words[e])) {
+            /* the values boxed so far let go */
+            while (--e >= 0)
+                if (from->rkinds[2 * e + 1] != to->rkinds[2 * e + 1] &&
+                    words[e] != 0 && LE_SLOT_ANY_OBJECT(to->rkinds[2 * e + 1]))
+                    Py_DECREF((PyObject *)words[e]);
+            PyMem_Free(words);
+            return -1;
+        }
+    }
+    for (e = 0; words != NULL && e < d->used; e++)
+        if (from->rkinds[2 * e + 1] != to->rkinds[2 * e + 1])
+            d->entries[2 * e + 1] = words[e];
+    PyMem_Free(words);
+    c->head = (c->head & ~(uintptr_t)0xFFFFFFFF) | (uintptr_t)to;
+    LE_VERIFY(le_verify_block(c, "moved"));
+    return 0;
+}
+
+/* shared dict c, of keys k, with entry e's format widened to j, moved to
+   k's new layout */
+static int
+shared_widen(le_compact_t *c, Py_ssize_t e, int j)
+{
+    le_dict_keys_t *k = LAYOUT_OF(c)->shared;
+    unsigned char *rk = keys_formats(k);
+    if (rk == NULL)
+        return -1;
+    rk[2 * e + 1] = (unsigned char)j;
+    if (keys_relayout(k, rk) < 0)
+        return -1;
+    return shared_move(c, k->layout);
+}
+
+/* shared dict c moved to branch b, which has its keys: b's formats
+   widened to hold its values first */
+static int
+shared_rebase(le_compact_t *c, le_dict_keys_t *b)
+{
+    le_layout_t *l = LAYOUT_OF(c);
+    unsigned char *rk = NULL;
+    Py_ssize_t e;
+    for (e = 0; e < LE_DICT_SHARED(c)->used; e++) {
+        int had = b->layout->rkinds[2 * e + 1];
+        int j = le_format_join(had, l->rkinds[2 * e + 1]);
+        if (b->bailed)
+            j = format_bailed(j);
+        if (j == had)
+            continue;
+        if (rk == NULL && (rk = keys_formats(b)) == NULL)
+            return -1;
+        rk[2 * e + 1] = (unsigned char)j;
+    }
+    if (rk != NULL && keys_relayout(b, rk) < 0)
+        return -1;
+    return shared_move(c, b->layout);
+}
+
+/* the word w of format 'kind' as format 'to', which holds it, with a
+   reference of its own where 'to' holds one; false with a MemoryError */
+static bool
+shared_word(uintptr_t w, int kind, int to, uintptr_t *out)
+{
+    if (LE_SLOT_HOLDS(kind) && w != 0) {
+        word_ref(w);
+        *out = w;
+        return true;
+    }
+    return word_widen(w, kind, to, out);
+}
+
+/* the format entry e of keys k takes to hold one of 'kind' too */
+static int
+shared_format(le_dict_keys_t *k, int had, int kind)
+{
+    int j = le_format_join(had, kind);
+    return k->bailed ? format_bailed(j) : j;
+}
+
+/* key and value w (of format 'kind') put in shared dict c as its entry
+   n, its keys' entry n */
+static long
+shared_put(le_compact_t *c, Py_ssize_t n, PyObject *key, uintptr_t w,
+           int kind)
+{
+    le_layout_t *l = LAYOUT_OF(c);
+    le_dict_shared_t *d;
+    int had = l->rkinds[2 * n + 1], j = shared_format(l->shared, had, kind);
+    uintptr_t out;
+    if (n >= LE_DICT_SHARED(c)->room && shared_room(c, n + 1) < 0)
+        return -1;
+    /* the first value its keys' entry holds sets its format */
+    if (had == LE_SLOT_UNSET)
+        l->rkinds[2 * n + 1] = (unsigned char)j;
+    else if (j != had && shared_widen(c, n, j) < 0)
+        return -1;
+    if (!shared_word(w, kind, j, &out))
+        return -1;
+    Py_INCREF(key);
+    d = LE_DICT_SHARED(c);
+    d->entries[2 * n] = (uintptr_t)key;
+    d->entries[2 * n + 1] = out;
+    d->used = d->nentries = n + 1;
+    return 0;
+}
+
+/* entry e's value replaced by w of format 'kind': the old value's word,
+   for the caller to let go of, or 0 */
+static long
+shared_replace(le_compact_t *c, Py_ssize_t e, uintptr_t w, int kind)
+{
+    le_layout_t *l = LAYOUT_OF(c);
+    int had = l->rkinds[2 * e + 1], j = shared_format(l->shared, had, kind);
+    uintptr_t out, old;
+    if (j != had && shared_widen(c, e, j) < 0)
+        return -1;
+    if (!shared_word(w, kind, j, &out))
+        return -1;
+    old = LE_DICT_SHARED(c)->entries[2 * e + 1];
+    LE_DICT_SHARED(c)->entries[2 * e + 1] = out;
+    return LE_SLOT_HOLDS(j) && old != 0 ? (long)old : 0;
+}
+
+DEFINEFN int
+le_shared_to_table(le_compact_t *c)
+{
+    le_layout_t *l = LAYOUT_OF(c);
+    le_dict_shared_t *d = LE_DICT_SHARED(c);
+    le_dict_table_t *t = le_dict_empty;
+    Py_ssize_t e;
+    LE_VERIFY(le_verify_block(c, "shared to table"));
+    for (e = 0; e < d->used; e++) {
+        int kind = l->rkinds[2 * e + 1], r;
+        uintptr_t v = d->entries[2 * e + 1];
+        PyObject *box = NULL;
+        /* its face's table finds a key's hash in the str */
+        if (PyObject_Hash((PyObject *)d->entries[2 * e]) == -1)
+            goto fail;
+        if (!LE_SLOT_HOLDS(kind) || v == 0) {
+            box = slot_value(kind, v, NULL);
+            if (box == NULL)
+                goto fail;
+            v = (uintptr_t)box;
+        }
+        r = dict_table_add(&t, d->entries[2 * e], l->shared->hashes[e], v);
+        Py_XDECREF(box);
+        if (r < 0)
+            goto fail;
+    }
+    /* the table took its own references: the entries' go */
+    for (e = 0; e < d->used; e++) {
+        word_drop(d->entries[2 * e]);
+        if (LE_SLOT_HOLDS(l->rkinds[2 * e + 1]) && d->entries[2 * e + 1] != 0)
+            word_drop(d->entries[2 * e + 1]);
+    }
+    shared_entries_free(c);
+    c->head = (c->head & ~(uintptr_t)0xFFFFFFFF) |
+              (uintptr_t)le_dict_table_layouts[1];
+    c->slots[0] = (uintptr_t)t;
+    LE_VERIFY(le_verify_block(c, "made a table"));
+    LE_STAT(le_stat_shared_dicts[1]++);
+    return 0;
+fail:
+    for (e = 0; t != le_dict_empty && e < 2 * t->nentries; e++)
+        word_drop(t->entries[e]);
+    dict_table_free(t);
+    return -1;
+}
+
+/* key, of hash 'hash', and value w of format 'kind' inserted into shared
+   dict c moved to the table form */
+static long
+shared_table_insert(le_compact_t *c, PyObject *key, Py_hash_t hash,
+                    uintptr_t w, int kind)
+{
+    PyObject *box = NULL;
+    int r;
+    if (le_shared_to_table(c) < 0)
+        return -1;
+    if (!LE_SLOT_HOLDS(kind) || w == 0) {
+        box = slot_value(kind, w, NULL);
+        if (box == NULL)
+            return -1;
+        w = (uintptr_t)box;
+    }
+    r = le_dict_insert(c, (uintptr_t)key, hash, w);
+    Py_XDECREF(box);
+    return r < 0 ? -1 : 0;
+}
+
+static long
+shared_store(le_compact_t *c, PyObject *key, uintptr_t w, int kind)
+{
+    le_layout_t *l;
+    le_dict_keys_t *k, *b;
+    Py_ssize_t n, e;
+    Py_hash_t hash;
+    LE_VERIFY(le_verify_block(c, "shared store"));
+    if (PyUnicode_READY(key) < 0 || le_block_current(c) < 0)
+        return -1;
+    l = LAYOUT_OF(c);
+    k = l->shared;
+    n = LE_DICT_SHARED(c)->used;
+    /* the key its keys expect next: new to the dict, as they hold none
+       twice */
+    if (n < k->nentries && shared_str_same(k->keys[n], key))
+        return shared_put(c, n, key, w, kind);
+    hash = PyObject_Hash(key);
+    if (hash == -1)
+        return -1;
+    e = keys_find(k, key, hash);
+    if (e >= 0 && e < n)
+        return shared_replace(c, e, w, kind);
+    if (n == k->nentries) {
+        if (k->root->budget > 0) {
+            if (keys_add(k, key, hash, NULL) < 0)
+                return -1;
+            k->root->budget--;
+            return shared_put(c, n, key, w, kind);
+        }
+        k->root->spent = true;
+    }
+    else if ((b = keys_branch(k, n, key, hash)) != NULL) {
+        if (shared_rebase(c, b) < 0)
+            return -1;
+        return shared_put(c, n, key, w, kind);
+    }
+    else if (PyErr_Occurred())
+        return -1;
+    return shared_table_insert(c, key, hash, w, kind);
+}
+
+DEFINEFN long
+le_shared_store(le_compact_t *c, PyObject *key, uintptr_t w, long kind)
+{
+    long r;
+    SHARED_LOCK();
+    r = shared_store(c, key, w, (int)kind);
+    SHARED_UNLOCK();
+    return r;
+}
+
+DEFINEFN long
+le_shared_find(le_compact_t *c, PyObject *key, Py_hash_t hash)
+{
+    Py_ssize_t e;
+    LE_VERIFY(le_verify_block(c, "shared find"));
+    e = keys_find(LAYOUT_OF(c)->shared, key, hash);
+    return e < LE_DICT_SHARED(c)->used ? (long)e : -1;
+}
+
+DEFINEFN uintptr_t
+le_shared_value(le_compact_t *c, long e)
+{
+    int kind = LAYOUT_OF(c)->rkinds[2 * e + 1];
+    uintptr_t w = LE_DICT_SHARED(c)->entries[2 * e + 1];
+    LE_VERIFY(le_verify_block(c, "shared value"));
+    if (LE_SLOT_HOLDS(kind) && w != 0) {
+        word_ref(w);
+        return w;
+    }
+    return (uintptr_t)slot_value(kind, w, NULL);
+}
+
+/* The operations of a site that sees too many dicts' layouts to promote
+   them (compact.h:le_dict_any_store) */
+DEFINEFN long
+le_dict_any_store(le_compact_t *c, PyObject *key, uintptr_t w, long kind)
+{
+    PyObject *real = NULL, *box = NULL;
+    Py_hash_t hash;
+    long ix;
+    int r;
+    if (!(c->head & LE_COMPACT_TAG) && LAYOUT_OF(c)->shared != NULL) {
+        long old = le_shared_store(c, key, w, kind);
+        if (old != 0 && old != -1)
+            word_drop((uintptr_t)old);
+        return old == -1 ? -1 : 0;
+    }
+    if (!(c->head & LE_COMPACT_TAG)) {
+        hash = PyObject_Hash(key);
+        if (hash == -1)
+            return -1;
+        ix = le_dict_lookup_store(c, (uintptr_t)key, hash, 0);
+        if (ix == -3)
+            return -1;
+        if (ix >= -1) {
+            if (!LE_SLOT_HOLDS(kind) || w == 0) {
+                if ((box = slot_value((int)kind, w, NULL)) == NULL)
+                    return -1;
+                w = (uintptr_t)box;
+            }
+            if (ix >= 0)
+                le_dict_replace(c, ix, w);
+            else if (le_dict_insert(c, (uintptr_t)key, hash, w) < 0) {
+                Py_XDECREF(box);
+                return -1;
+            }
+            Py_XDECREF(box);
+            return 0;
+        }
+        /* a comparison that may run Python: CPython's own */
+        if ((real = le_compact_real(c)) == NULL)
+            return -1;
+    }
+    else {
+        real = (PyObject *)LE_COMPACT_POINTER(c->head);
+        Py_INCREF(real);
+    }
+    box = slot_value((int)kind, w, NULL);
+    r = box == NULL ? -1 : PyDict_SetItem(real, key, box);
+    Py_XDECREF(box);
+    Py_DECREF(real);
+    return r;
+}
+
+DEFINEFN long
+le_dict_any_find(le_compact_t *c, PyObject *key, Py_hash_t hash, long take)
+{
+    PyObject *real, *v;
+    uintptr_t w;
+    long ix;
+    if (!(c->head & LE_COMPACT_TAG) && LAYOUT_OF(c)->shared != NULL) {
+        ix = le_shared_find(c, key, hash);
+        if (ix < 0 || !take)
+            return ix >= 0;
+        w = le_shared_value(c, ix);
+        return w == 0 ? -1 : (long)w;
+    }
+    if (!(c->head & LE_COMPACT_TAG)) {
+        ix = le_dict_lookup(c, (uintptr_t)key, hash, 0);
+        if (ix == -1)
+            return 0;
+        if (ix >= 0) {
+            if (!take)
+                return 1;
+            w = LE_DICT_TABLE(c)->entries[2 * ix + 1];
+            word_ref(w);
+            return (long)w;
+        }
+        /* a comparison that may run Python: CPython's own */
+        if ((real = le_compact_real(c)) == NULL)
+            return -1;
+    }
+    else {
+        real = (PyObject *)LE_COMPACT_POINTER(c->head);
+        Py_INCREF(real);
+    }
+    v = PyDict_GetItemWithError(real, key);
+    Py_XINCREF(v);
+    Py_DECREF(real);
+    if (v == NULL)
+        return PyErr_Occurred() ? -1 : 0;
+    if (take)
+        return (long)v;
+    Py_DECREF(v);
+    return 1;
+}
+
+DEFINEFN long
+le_dict_any_len(le_compact_t *c)
+{
+    if (c->head & LE_COMPACT_TAG)
+        return (long)PyDict_GET_SIZE((PyObject *)LE_COMPACT_POINTER(c->head));
+    /* a shared dict's length is read as a table's */
+    return (long)LE_DICT_TABLE(c)->used;
+}
+
+/* The real dict CPython has after these inserts into an empty one: the
+   same table, grown as they grow it. A key put in with no hash taken
+   has it taken now: a table of str keys keeps no hashes, and finds a
+   key's in the str. */
+static PyObject *
+dict_shared_face(le_compact_t *c, le_layout_t *l)
+{
+    (void)c;
+    (void)l;
+    return PyDict_New();
+}
+
+static int
+dict_shared_fill(le_compact_t *c, le_layout_t *l, PyObject *face,
+                 le_fill_t *f)
+{
+    le_dict_shared_t *d = LE_DICT_SHARED(c);
+    Py_ssize_t e;
+    for (e = 0; e < d->used; e++) {
+        PyObject *value =
+            PyObject_Hash((PyObject *)d->entries[2 * e]) == -1
+                ? NULL
+                : slot_value(l->rkinds[2 * e + 1], d->entries[2 * e + 1], f);
+        int r = value == NULL
+                    ? -1
+                    : _PyDict_SetItem_KnownHash(
+                          face, (PyObject *)d->entries[2 * e], value,
+                          l->shared->hashes[e]);
+        Py_XDECREF(value);
+        if (r < 0)
+            return -1;
+    }
+    return 0;
+}
+
+/* whether shared dict c's real dict would be tracked */
+static bool
+dict_shared_tracked(le_compact_t *c)
+{
+    le_layout_t *l = LAYOUT_OF(c);
+    le_dict_shared_t *d = LE_DICT_SHARED(c);
+    Py_ssize_t e;
+    if (!dicts_tracked_by_value)
+        return true;
+    for (e = 0; e < d->used; e++)
+        if (LE_SLOT_HOLDS(l->rkinds[2 * e + 1]) &&
+            d->entries[2 * e + 1] != 0 &&
+            word_may_track(d->entries[2 * e + 1]))
+            return true;
+    return false;
+}
+
+#if ALL_CHECKS
+static void
+dict_shared_check(le_compact_t *c, le_layout_t *l, const char *op);
+#endif
+
+static const le_storage_t dict_shared_storage = {
+    .movable = true,
+    .var = LE_VAR_SHARED,
+    .face = dict_shared_face,
+    .fill = dict_shared_fill,
+#if ALL_CHECKS
+    .check = dict_shared_check,
+#endif
+};
+
 /*** Checks of blocks, in checked builds (compact.h:le_verify_block) ***/
 
 #if ALL_CHECKS
@@ -6387,6 +7244,30 @@ dict_table_check(le_compact_t *c, le_layout_t *l, const char *op)
     if (live != t->used)
         fail(op, c, NULL, "dict of %ld live entries, used %ld", (long)live,
              (long)t->used);
+}
+
+static void
+dict_shared_check(le_compact_t *c, le_layout_t *l, const char *op)
+{
+    le_dict_shared_t *d = LE_DICT_SHARED(c);
+    le_dict_keys_t *k = l->shared;
+    Py_ssize_t e;
+    if (d == NULL || d->used != d->nentries || d->used > d->room ||
+        d->used > k->nentries || d->entries != d->words)
+        fail(op, c, NULL, "shared dict of %ld entries in %ld, keys %ld",
+             d == NULL ? 0L : (long)d->used, d == NULL ? 0L : (long)d->room,
+             (long)k->nentries);
+    for (e = 0; e < d->used; e++) {
+        PyObject *key = (PyObject *)d->entries[2 * e];
+        int kind = l->rkinds[2 * e + 1];
+        if ((d->entries[2 * e] & LE_COMPACT_TAG) || !PyUnicode_CheckExact(key) ||
+            !shared_str_same(k->keys[e], key))
+            fail(op, c, NULL, "shared dict entry %ld not its keys'", (long)e);
+        if (kind == LE_SLOT_UNSET || kind == LE_SLOT_MAYBE_UNSET)
+            fail(op, c, NULL, "shared dict entry %ld of no format", (long)e);
+        if (LE_SLOT_HOLDS(kind))
+            le_verify_word(d->entries[2 * e + 1], op);
+    }
 }
 
 DEFINEFN void

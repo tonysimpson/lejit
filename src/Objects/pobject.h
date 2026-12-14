@@ -992,6 +992,15 @@ EXTERNFN int
 PsycoCompact_RawKind(PsycoObject *po, vinfo_t *v, vinfo_t **pw);
 EXTERNFN vinfo_t *
 PsycoCompact_RawValue(vinfo_t *w, int kind);
+/* PsycoCompact_DictFormat: the format (LE_SLOT_...) a compact dict keeps
+   value v in, as a tuple keeps its items (a NaN an object), its word a
+   new reference in *pw where it has one, else NULL; -1 on an error.
+   PsycoCompact_LayoutChanged: compact v's head, which C code may have
+   changed, read again where it is next checked; false on an error. */
+EXTERNFN int
+PsycoCompact_DictFormat(PsycoObject *po, vinfo_t *v, vinfo_t **pw);
+EXTERNFN bool
+PsycoCompact_LayoutChanged(PsycoObject *po, vinfo_t *v);
 /* the value of word w of kind 'kind' (LE_SLOT_..., set) read from compact
    'holder', w consumed (may be NULL for None, True and False, which use
    none):

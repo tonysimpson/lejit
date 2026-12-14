@@ -106,6 +106,9 @@ table_form_on(void);
 #define iPENDING_VALUES iDICT_VALUES
 #define SHAPED_MAX PsycoDict_SHAPED_MAX
 
+static bool
+shk_megamorphic(vinfo_t *v);
+
 static PyObject *
 dict_keys_of(vinfo_t *v)
 {
@@ -457,7 +460,7 @@ compact_entry(PsycoObject *po, vinfo_t *v, vinfo_t *key, le_layout_t **pl,
     vinfo_t *e;
     int r;
     if (const_key(key) == NULL || !PsycoInstance_IsCompact(v) ||
-        Psyco_KnownType(v) != &PyDict_Type)
+        Psyco_KnownType(v) != &PyDict_Type || shk_megamorphic(v))
         return 0;
     r = PsycoCompact_Check(po, v, pl);
     if (r <= 0 || (*pl)->keys == NULL)
@@ -485,7 +488,7 @@ compact_entry_rt(PsycoObject *po, vinfo_t *v, vinfo_t *key, le_layout_t **pl,
     int r, kind;
     vinfo_t *e;
     if (const_key(key) != NULL || !PsycoInstance_IsCompact(v) ||
-        Psyco_KnownType(v) != &PyDict_Type ||
+        Psyco_KnownType(v) != &PyDict_Type || shk_megamorphic(v) ||
         (tk != NULL && tk != &PyUnicode_Type && tk != &PyLong_Type))
         return 0;
     r = PsycoCompact_Check(po, v, pl);
@@ -796,6 +799,17 @@ table_form(PsycoObject *po, vinfo_t *v)
         return r;
     if (is_table_layout(l))
         return 1;
+    if (l->shared != NULL) {
+        to = le_dict_table_layouts[1];
+        if (psyco_generic_call(po, le_shared_to_table,
+                               CfCommonIntZeroOk | CfNoPython | CfNoBlock, "v",
+                               v->array->items[iCOMPACT_BLOCK]) == NULL)
+            return -1;
+        vinfo_setitem(
+            po, v, iCOMPACT_LAYOUT,
+            vinfo_new(CompileTime_NewSk(sk_new((long)to, SkFlagFixed))));
+        return 1;
+    }
     to = le_dict_table_layouts[l->nslots];
     if (psyco_generic_call(
             po, le_dict_to_table,
@@ -1447,6 +1461,448 @@ key_error(PsycoObject *po, vinfo_t *key)
    v is not (or no longer) a table dict, for its caller's real path */
 enum { TABLE_GETITEM, TABLE_GET, TABLE_CONTAINS };
 
+/*** Compact dicts in the shared-keys form (compact.h:le_dict_keys_t) ***/
+
+static vinfo_t *
+table_len(PsycoObject *po, vinfo_t *v);
+
+/* An empty dict given a str key at run time takes the shared-keys form
+   (shk_new): a block whose layout is its keys object's, its entries apart
+   (le_dict_shared_t), laid out as a table's first fields and entries, so
+   that its length, its keys by entry and iteration are read as a
+   table's. A store is one call (le_shared_store), after which its layout
+   is read again where next checked, as it may have moved to a branch, a
+   wider format or the table form. A read by a constant key the keys
+   object holds is compiled: its entry and format are known, read through
+   the replay log as the keys object grows; any other read by an exact
+   str is a call. Any other key, a delete and a pop move it to the table
+   form first (table_form); anything else makes it real
+   (compact.c:dict_shared_fill). */
+
+/* 1 where v is a compact dict in the shared-keys form, checked, *pl its
+   layout; 0 where it is not, or C code made it real; -1 on an error */
+static int
+shk_check(PsycoObject *po, vinfo_t *v, le_layout_t **pl)
+{
+    int r;
+    if (!table_form_on() || !PsycoInstance_IsCompact(v) ||
+        Psyco_KnownType(v) != &PyDict_Type)
+        return 0;
+    r = PsycoCompact_Check(po, v, pl);
+    if (r <= 0)
+        return r;
+    return (*pl)->shared != NULL;
+}
+
+/* whether compact dict v's layout is run-time, at a site that has seen
+   too many to promote it: a shared-keys dict's change with its keys, so
+   that a site its dicts pass through may see many. Its operations then
+   tell its form apart in C (compact.h:le_dict_any_store), as checking it
+   would make it real. */
+static bool
+shk_megamorphic(vinfo_t *v)
+{
+    vinfo_t *vl;
+    if (!table_form_on() || !PsycoInstance_IsCompact(v) ||
+        Psyco_KnownType(v) != &PyDict_Type ||
+        v->array->count <= iCOMPACT_LAYOUT)
+        return false;
+    vl = v->array->items[iCOMPACT_LAYOUT];
+    return vl != NULL && is_megamorphic(vl->source);
+}
+
+/* key in d, or d[key] (take), of a compact dict at such a site, key an
+   exact str: the found condition, or the value or NULL (*pmissing set)
+   where missing; NULL on an error */
+static vinfo_t *
+shk_any_find(PsycoObject *po, vinfo_t *v, vinfo_t *key, bool take,
+             condition_code_t *pmissing)
+{
+    vinfo_t *hash = dict_hash(po, key), *word, *r;
+    if (hash == NULL)
+        return NULL;
+    word = key_word(po, key);
+    r = word == NULL || !PsycoCompact_OwnBorrowed(po, NULL)
+            ? NULL
+            : psyco_generic_call(
+                  po, le_dict_any_find, CfReturnTypeLong | CfPyErrIfMinus1,
+                  "vvvl", v->array->items[iCOMPACT_BLOCK], word, hash,
+                  (long)take);
+    vinfo_xdecref(word, po);
+    vinfo_decref(hash, po);
+    *pmissing = r == NULL ? CC_ERROR : integer_cmp_i(po, r, 0, Py_EQ);
+    if (*pmissing == CC_ERROR) {
+        vinfo_xdecref(r, po);
+        return NULL;
+    }
+    return r;
+}
+
+/* virtual v, an empty dict, made a shared-keys dict of the root of the
+   site storing into it: 1; 0 where that site makes table dicts now, or v
+   was made real; -1 on an error */
+static int
+shk_new(PsycoObject *po, vinfo_t *v)
+{
+    le_dict_keys_t *root =
+        le_dict_root((PyObject *)po->pr.co, po->pr.next_instr);
+    le_layout_t *layout;
+    vinfo_t *block;
+    bool spent;
+    if (root == NULL)
+        OUT_OF_MEMORY();
+    spent = root->spent;
+    LE_LOG_READ(po, spent, 0);
+    if (spent)
+        return 0;
+    layout = root->layout;
+    LE_LOG_READ(po, layout, 0);
+    block = psyco_generic_call(
+        po, le_shared_new,
+        CfReturnTypePtr | CfPyErrIfNull | CfNoPython | CfNoBlock, "l",
+        (long)layout);
+    if (block == NULL)
+        return -1;
+    if (PsycoDict_IsShared(v)) {
+        int r = PsycoInstance_WordTakes(po, v, block);
+        if (r <= 0)
+            return r;
+    }
+    PsycoCompact_Become(po, v, block, layout);
+    return 1;
+}
+
+/* d[key] = value into checked shared-keys dict v, key an exact str and
+   value in format 'kind', its word w: VINFO_OK, or NULL on an error */
+static vinfo_t *
+shk_put(PsycoObject *po, vinfo_t *v, vinfo_t *key, vinfo_t *w, int kind)
+{
+    vinfo_t *word = key_word(po, key), *old;
+    condition_code_t cc;
+    bool ok;
+    if (word == NULL)
+        return NULL;
+    old = psyco_generic_call(
+        po, le_shared_store,
+        CfReturnTypeLong | CfPyErrIfMinus1 | CfNoPython | CfNoBlock, "vvvl",
+        v->array->items[iCOMPACT_BLOCK], word, w, (long)kind);
+    vinfo_decref(word, po);
+    if (old == NULL)
+        return NULL;
+    /* a branch, a wider format or the table form */
+    cc = PsycoCompact_LayoutChanged(po, v) ? integer_non_null(po, old)
+                                           : CC_ERROR;
+    if (cc == CC_ERROR) {
+        vinfo_decref(old, po);
+        return NULL;
+    }
+    if (runtime_condition_f(po, cc)) {
+        /* the value replaced, let go of, which may run Python */
+        ok = PsycoCompact_OwnBorrowed(po, NULL) &&
+             psyco_generic_call(po, le_dict_word_drop, CfNoReturnValue, "v",
+                                old) != NULL;
+        vinfo_decref(old, po);
+        return ok ? VINFO_OK : NULL;
+    }
+    vinfo_decref(old, po);
+    return VINFO_OK;
+}
+
+/* The format a shared-keys dict keeps value in and its word, a new
+   reference in *pw (0 for None, True and False): a compact block's,
+   tagged, as a link; a raw value's; any other made ready, as an object.
+   -1 on an error. */
+static int
+shk_format(PsycoObject *po, vinfo_t *value, vinfo_t **pw)
+{
+    int kind;
+    *pw = NULL;
+    if (!PsycoInstance_IsCompact(value)) {
+        kind = PsycoCompact_DictFormat(po, value, pw);
+        if (kind < 0)
+            return -1;
+        if (kind != LE_SLOT_OBJECT) {
+            if (*pw == NULL)
+                *pw = psyco_vi_Zero();
+            return kind;
+        }
+        if (!PsycoCompact_Ready(po, value))
+            return -1;
+    }
+    if (PsycoInstance_IsCompact(value)) {
+        *pw = integer_add_i(po, value->array->items[iCOMPACT_BLOCK],
+                            LE_COMPACT_TAG, true);
+        return *pw == NULL ? -1 : LE_SLOT_LINK;
+    }
+    if (!compute_vinfo(value, po))
+        return -1;
+    vinfo_incref(value);
+    *pw = value;
+    return LE_SLOT_OBJECT;
+}
+
+/* d[key] = value where d is an empty dict or in the shared-keys form and
+   key an exact str: VINFO_OK, NULL on an error, or PSYCO_ITEM_REAL where
+   v is neither (or no longer), for the table form or the real path */
+static vinfo_t *
+shk_store(PsycoObject *po, vinfo_t *v, vinfo_t *key, vinfo_t *value)
+{
+    le_layout_t *l;
+    vinfo_t *w, *r;
+    int kind, k;
+    if (!table_form_on() || Psyco_KnownType(key) != &PyUnicode_Type)
+        return PSYCO_ITEM_REAL;
+    if (is_shaped(v) ? PyTuple_GET_SIZE(dict_keys_of(v)) != 0
+                     : !PsycoInstance_IsCompact(v) ||
+                           Psyco_KnownType(v) != &PyDict_Type)
+        return PSYCO_ITEM_REAL;
+    kind = shk_format(po, value, &w);
+    if (kind < 0)
+        return NULL;
+    if (shk_megamorphic(v)) {
+        vinfo_t *word = key_word(po, key);
+        r = word == NULL || !PsycoCompact_OwnBorrowed(po, NULL)
+                ? NULL
+                : psyco_generic_call(po, le_dict_any_store,
+                                     CfReturnTypeLong | CfPyErrIfMinus1, "vvvl",
+                                     v->array->items[iCOMPACT_BLOCK], word, w,
+                                     (long)kind);
+        vinfo_xdecref(word, po);
+        vinfo_decref(w, po);
+        vinfo_xdecref(r, po);
+        return r == NULL ? NULL : VINFO_OK;
+    }
+    k = is_shaped(v) ? shk_new(po, v) : 1;
+    if (k > 0)
+        k = shk_check(po, v, &l);
+    r = k < 0 ? NULL : k == 0 ? PSYCO_ITEM_REAL : shk_put(po, v, key, w, kind);
+    vinfo_decref(w, po);
+    return r;
+}
+
+/* the value of compact dict v's entry e (a run-time value), read by a
+   call, a raw one boxed */
+static vinfo_t *
+shk_value_rt(PsycoObject *po, vinfo_t *v, vinfo_t *e)
+{
+    vinfo_t *w = psyco_generic_call(
+        po, le_shared_value,
+        CfReturnTypeLong | CfPyErrIfNull | CfNoPython | CfNoBlock, "vv",
+        v->array->items[iCOMPACT_BLOCK], e);
+    vinfo_t *r;
+    if (w == NULL)
+        return NULL;
+    r = PsycoCompact_ValueTaken(po, w);
+    vinfo_decref(w, po);
+    return r;
+}
+
+/* the miss of a read: KeyError, or the default */
+static vinfo_t *
+shk_missing(PsycoObject *po, vinfo_t *key, int op, vinfo_t *dflt)
+{
+    if (op == TABLE_GETITEM)
+        return key_error(po, key);
+    vinfo_incref(dflt);
+    return dflt;
+}
+
+/* d[key], d.get(key, dflt), key in d of checked shared-keys dict v of
+   layout l, by key a constant str its keys hold at entry e, of format
+   'kind': compiled */
+static vinfo_t *
+shk_read_known(PsycoObject *po, vinfo_t *v, vinfo_t *key, long e, int kind,
+               int op, vinfo_t *dflt)
+{
+    vinfo_t *used = table_len(po, v), *entries, *w = NULL;
+    condition_code_t cc =
+        used == NULL ? CC_ERROR : integer_cmp_i(po, used, e, Py_GT);
+    vinfo_xdecref(used, po);
+    if (cc == CC_ERROR)
+        return NULL;
+    if (op == TABLE_CONTAINS)
+        return psyco_vinfo_condition(po, cc);
+    if (!runtime_condition_t(po, cc))
+        return shk_missing(po, key, op, dflt);
+    if (LE_SLOT_HOLDS(kind) || kind == LE_SLOT_INT ||
+        kind == LE_SLOT_FLOAT || kind == LE_SLOT_BOOL) {
+        entries = table_field(po, v, DTABLE_ENTRIES);
+        if (entries == NULL)
+            return NULL;
+        w = psyco_get_field_offset(po, entries, CDICT_word,
+                                   (2 * e + 1) * sizeof(uintptr_t));
+        vinfo_decref(entries, po);
+        if (w == NULL)
+            return NULL;
+    }
+    return PsycoCompact_KindValue(po, v, kind, w);
+}
+
+/* d[key], d.get(key, dflt), key in d where d is in the shared-keys form
+   and key an exact str: as table_read_in */
+static vinfo_t *
+shk_read(PsycoObject *po, vinfo_t *v, vinfo_t *key, int op, vinfo_t *dflt)
+{
+    le_layout_t *l;
+    PyTypeObject *tk;
+    vinfo_t *hash, *word, *e, *r;
+    condition_code_t cc;
+    int k;
+    if (!table_form_on() || !PsycoInstance_IsCompact(v) ||
+        Psyco_KnownType(v) != &PyDict_Type)
+        return PSYCO_ITEM_REAL;
+    if (!key_type(po, key, &tk))
+        return NULL;
+    if (tk != &PyUnicode_Type)
+        return PSYCO_ITEM_REAL;
+    if (shk_megamorphic(v)) {
+        r = shk_any_find(po, v, key, op != TABLE_CONTAINS, &cc);
+        if (r == NULL)
+            return NULL;
+        if (op == TABLE_CONTAINS) {
+            vinfo_decref(r, po);
+            return psyco_vinfo_condition(po, INVERT_CC(cc));
+        }
+        if (runtime_condition_f(po, cc)) {
+            vinfo_decref(r, po);
+            return shk_missing(po, key, op, dflt);
+        }
+        e = PsycoCompact_ValueTaken(po, r);
+        vinfo_decref(r, po);
+        return e;
+    }
+    k = shk_check(po, v, &l);
+    if (k <= 0)
+        return k < 0 ? NULL : PSYCO_ITEM_REAL;
+    if (is_compiletime(key->source)) {
+        /* its keys grow: a replay reads what the compile read */
+        long at = le_shared_keys_find(
+            l->shared, (PyObject *)CompileTime_Get(key->source)->value);
+        int kind;
+        LE_LOG_READ(po, at, 0);
+        kind = at >= 0 ? l->rkinds[2 * at + 1] : LE_SLOT_UNSET;
+        LE_LOG_READ(po, kind, 0);
+        if (kind != LE_SLOT_UNSET)
+            return shk_read_known(po, v, key, at, kind, op, dflt);
+    }
+    hash = dict_hash(po, key);
+    if (hash == NULL)
+        return NULL;
+    word = key_word(po, key);
+    e = word == NULL ? NULL
+                     : psyco_generic_call(
+                           po, le_shared_find,
+                           CfReturnTypeLong | CfNoPython | CfNoBlock, "vvv",
+                           v->array->items[iCOMPACT_BLOCK], word, hash);
+    vinfo_xdecref(word, po);
+    vinfo_decref(hash, po);
+    if (e == NULL)
+        return NULL;
+    cc = integer_cmp_i(po, e, 0, op == TABLE_CONTAINS ? Py_GE : Py_LT);
+    if (cc == CC_ERROR) {
+        vinfo_decref(e, po);
+        return NULL;
+    }
+    if (op == TABLE_CONTAINS) {
+        vinfo_decref(e, po);
+        return psyco_vinfo_condition(po, cc);
+    }
+    if (runtime_condition_f(po, cc)) {
+        vinfo_decref(e, po);
+        return shk_missing(po, key, op, dflt);
+    }
+    assert_nonneg(e);
+    r = shk_value_rt(po, v, e);
+    vinfo_decref(e, po);
+    return r;
+}
+
+/* d.setdefault(key, dflt) of a dict in the shared-keys form, key an
+   exact str: as table_take_in */
+static vinfo_t *
+shk_setdefault(PsycoObject *po, vinfo_t *v, vinfo_t *key, vinfo_t *dflt)
+{
+    le_layout_t *l;
+    PyTypeObject *tk;
+    vinfo_t *hash, *word, *e, *w, *r;
+    condition_code_t cc;
+    int k, kind;
+    if (!table_form_on() || !PsycoInstance_IsCompact(v) ||
+        Psyco_KnownType(v) != &PyDict_Type)
+        return PSYCO_ITEM_REAL;
+    if (!key_type(po, key, &tk))
+        return NULL;
+    if (tk != &PyUnicode_Type)
+        return PSYCO_ITEM_REAL;
+    if (shk_megamorphic(v)) {
+        r = shk_any_find(po, v, key, true, &cc);
+        if (r == NULL)
+            return NULL;
+        if (!runtime_condition_f(po, cc)) {
+            e = PsycoCompact_ValueTaken(po, r);
+            vinfo_decref(r, po);
+            return e;
+        }
+        vinfo_decref(r, po);
+        kind = shk_format(po, dflt, &w);
+        if (kind < 0)
+            return NULL;
+        word = key_word(po, key);
+        r = word == NULL || !PsycoCompact_OwnBorrowed(po, NULL)
+                ? NULL
+                : psyco_generic_call(po, le_dict_any_store,
+                                     CfReturnTypeLong | CfPyErrIfMinus1, "vvvl",
+                                     v->array->items[iCOMPACT_BLOCK], word, w,
+                                     (long)kind);
+        vinfo_xdecref(word, po);
+        vinfo_decref(w, po);
+        if (r == NULL)
+            return NULL;
+        vinfo_decref(r, po);
+        vinfo_incref(dflt);
+        return dflt;
+    }
+    k = shk_check(po, v, &l);
+    if (k <= 0)
+        return k < 0 ? NULL : PSYCO_ITEM_REAL;
+    hash = dict_hash(po, key);
+    if (hash == NULL)
+        return NULL;
+    word = key_word(po, key);
+    e = word == NULL ? NULL
+                     : psyco_generic_call(
+                           po, le_shared_find,
+                           CfReturnTypeLong | CfNoPython | CfNoBlock, "vvv",
+                           v->array->items[iCOMPACT_BLOCK], word, hash);
+    vinfo_xdecref(word, po);
+    vinfo_decref(hash, po);
+    if (e == NULL)
+        return NULL;
+    cc = integer_cmp_i(po, e, 0, Py_LT);
+    if (cc == CC_ERROR) {
+        vinfo_decref(e, po);
+        return NULL;
+    }
+    if (!runtime_condition_f(po, cc)) {
+        assert_nonneg(e);
+        r = shk_value_rt(po, v, e);
+        vinfo_decref(e, po);
+        return r;
+    }
+    vinfo_decref(e, po);
+    kind = shk_format(po, dflt, &w);
+    if (kind < 0)
+        return NULL;
+    /* the default made ready may have made v real */
+    k = shk_check(po, v, &l);
+    r = k < 0 ? NULL : k == 0 ? PSYCO_ITEM_REAL : shk_put(po, v, key, w, kind);
+    vinfo_decref(w, po);
+    if (r == NULL || r == PSYCO_ITEM_REAL)
+        return r;
+    vinfo_incref(dflt);
+    return dflt;
+}
+
 /* d[key], d.get(key, dflt), key in d */
 static vinfo_t *
 table_read_in(PsycoObject *po, vinfo_t *v, vinfo_t *key, int op, vinfo_t *dflt)
@@ -1455,6 +1911,9 @@ table_read_in(PsycoObject *po, vinfo_t *v, vinfo_t *key, int op, vinfo_t *dflt)
     condition_code_t cc;
     bool record = fusing_taken(po) == 1;
     int k;
+    r = shk_read(po, v, key, op, dflt);
+    if (r != PSYCO_ITEM_REAL)
+        return r;
     k = table_form(po, v);
     if (k <= 0)
         return k < 0 ? NULL : PSYCO_ITEM_REAL;
@@ -1573,6 +2032,10 @@ table_store_in(PsycoObject *po, vinfo_t *v, vinfo_t *key, vinfo_t *value,
        before making the value ready, which may run code */
     if (!PsycoDict_KeyTypesKnown(po, key))
         return NULL;
+    r = shk_store(po, v, key, value);
+    if (r != PSYCO_ITEM_REAL)
+        return r;
+    r = NULL;
     if (!PsycoCompact_Ready(po, value))
         return NULL;
     k = table_form(po, v);
@@ -1635,6 +2098,12 @@ table_take_in(PsycoObject *po, vinfo_t *v, vinfo_t *key, int op, vinfo_t *dflt)
     int k;
     if (op == TABLE_SETDEFAULT && !PsycoCompact_Ready(po, dflt))
         return NULL;
+    if (op == TABLE_SETDEFAULT) {
+        r = shk_setdefault(po, v, key, dflt);
+        if (r != PSYCO_ITEM_REAL)
+            return r;
+        r = NULL;
+    }
     k = table_form(po, v);
     if (k <= 0)
         return k < 0 ? NULL : PSYCO_ITEM_REAL;
@@ -1925,6 +2394,29 @@ compute_dictview(PsycoObject *po, vinfo_t *v)
     return true;
 }
 
+/* 1 where v is a table dict, 2 where it is in the shared-keys form,
+   checked, whose entries are read as a table's; 0 where it is neither,
+   or C code made it real; -1 on an error */
+static int
+iter_check(PsycoObject *po, vinfo_t *v)
+{
+    le_layout_t *l;
+    int r;
+    if (!PsycoInstance_IsCompact(v) || Psyco_KnownType(v) != &PyDict_Type)
+        return 0;
+    r = PsycoCompact_Check(po, v, &l);
+    if (r <= 0)
+        return r;
+    return is_table_layout(l) ? 1 : l->shared != NULL ? 2 : 0;
+}
+
+/* the value of entry ix of d, checked by iter_check as 'form' */
+static vinfo_t *
+iter_value(PsycoObject *po, vinfo_t *d, vinfo_t *ix, int form)
+{
+    return form == 2 ? shk_value_rt(po, d, ix) : table_value(po, d, ix);
+}
+
 /* a virtual iterator of kind 'kind' of checked table dict d */
 static vinfo_t *
 dictiter_new(PsycoObject *po, vinfo_t *d, int kind)
@@ -1953,8 +2445,9 @@ dictiter_new(PsycoObject *po, vinfo_t *d, int kind)
 static vinfo_t *
 pdict_iter(PsycoObject *po, vinfo_t *v)
 {
-    switch (dictiter_known ? table_check(po, v) : 0) {
+    switch (dictiter_known ? iter_check(po, v) : 0) {
         case 1:
+        case 2:
             return dictiter_new(po, v, 0);
         case -1:
             return NULL;
@@ -1970,8 +2463,9 @@ dict_view(PsycoObject *po, vinfo_t *self, int kind, PyCFunction cfunc)
     static PyTypeObject *const view_types[3] = {
         &PyDictKeys_Type, &PyDictValues_Type, &PyDictItems_Type};
     vinfo_t *v;
-    switch (dictiter_known ? table_check(po, self) : 0) {
+    switch (dictiter_known ? iter_check(po, self) : 0) {
         case 1:
+        case 2:
             v = vinfo_new(VirtualTime_New(&psyco_computed_dictview));
             v->array = array_new(DICTVIEW_TOTAL);
             v->array->items[iOB_TYPE] =
@@ -2016,8 +2510,9 @@ dictview_iter(PsycoObject *po, vinfo_t *v, getiterfunc fn)
         PyTypeObject *tp =
             (PyTypeObject *)CompileTime_Get(v->array->items[iOB_TYPE]->source)
                 ->value;
-        switch (table_check(po, d)) {
+        switch (iter_check(po, d)) {
             case 1:
+            case 2:
                 return dictiter_new(po, d, view_kind(tp));
             case -1:
                 return NULL;
@@ -2057,14 +2552,15 @@ dictiter_next(PsycoObject *po, vinfo_t *it, iternextfunc fn)
 {
     vinfo_t *d, *used, *i, *next, *left, *r = NULL;
     condition_code_t cc;
-    int kind;
+    int kind, form;
     if (it->source != VirtualTime_New(&psyco_computed_dictiter))
         goto real;
     d = it->array->items[iDICTITER_DICT];
     if (psyco_knowntobe(d, 0))
         return dictiter_stop(po);
-    switch (table_check(po, d)) {
+    switch (form = iter_check(po, d)) {
         case 1:
+        case 2:
             break;
         case 0:
             goto real;
@@ -2117,14 +2613,14 @@ dictiter_next(PsycoObject *po, vinfo_t *it, iternextfunc fn)
         vinfo_xdecref(w, po);
     }
     else if (kind == 1)
-        r = table_value(po, d, i);
+        r = iter_value(po, d, i, form);
     else {
         vinfo_t *w = table_word(po, d, i, 0), *kv[2];
         kv[0] = w == NULL
                     ? NULL
                     : PsycoCompact_Value(po, w, PsycoCompact_LenderOf(d));
         vinfo_xdecref(w, po);
-        kv[1] = kv[0] == NULL ? NULL : table_value(po, d, i);
+        kv[1] = kv[0] == NULL ? NULL : iter_value(po, d, i, form);
         if (kv[1] != NULL)
             r = PsycoTuple_New(2, kv);
         vinfo_xdecref(kv[0], po);
@@ -2415,12 +2911,17 @@ dict_get(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)
 static vinfo_t *
 dict_length(PsycoObject *po, vinfo_t *mp)
 {
+    if (shk_megamorphic(mp))
+        return psyco_generic_call(
+            po, le_dict_any_len,
+            CfReturnTypeLong | CfNotNegative | CfNoPython | CfNoBlock, "v",
+            mp->array->items[iCOMPACT_BLOCK]);
     if (PsycoInstance_IsCompact(mp)) {
         le_layout_t *l;
         int r = PsycoCompact_Check(po, mp, &l);
         if (r < 0)
             return NULL;
-        if (r > 0 && is_table_layout(l))
+        if (r > 0 && (is_table_layout(l) || l->shared != NULL))
             return table_len(po, mp);
         if (r > 0)
             return PsycoBlock_Size(po, mp, l);

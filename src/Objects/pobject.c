@@ -7365,6 +7365,9 @@ static bool
 head_moves(le_layout_t *a, le_layout_t *b)
 {
     Py_ssize_t s;
+    /* a shared dict's entries change format too */
+    if (a->shared != NULL)
+        return false;
     for (s = 0; s < a->nslots; s++)
         if (a->kinds[s] != b->kinds[s] &&
             !(a->kinds[s] == LE_SLOT_UNSET &&
@@ -7382,7 +7385,7 @@ compact_current(PsycoObject *po, vinfo_t *obj, le_layout_t **pl)
     /* a store may deprecate it after this compile: a replay reads what the
        compile read. Only a class's layouts are ever deprecated. */
     le_layout_t *to;
-    if ((*pl)->formats == NULL)
+    if ((*pl)->formats == NULL && (*pl)->shared == NULL)
         return 1;
     to = (*pl)->deprecated ? le_layout_current(*pl) : *pl;
     if (to == NULL)
@@ -7417,7 +7420,7 @@ PsycoCompact_KnownLayout(vinfo_t *v)
     if (vl == NULL || !is_compiletime(vl->source))
         return NULL;
     l = (le_layout_t *)CompileTime_Get(vl->source)->value;
-    if (l->formats == NULL)
+    if (l->formats == NULL && l->shared == NULL)
         return NULL;
     l = le_layout_current(l);
     if (l == NULL)
@@ -7788,6 +7791,34 @@ PsycoCompact_RawKind(PsycoObject *po, vinfo_t *v, vinfo_t **pw)
         return LE_SLOT_OBJECT;
     }
     return kind;
+}
+
+DEFINEFN
+int
+PsycoCompact_DictFormat(PsycoObject *po, vinfo_t *v, vinfo_t **pw)
+{
+    int kind = slot_kind(po, v, pw);
+    if (kind == LE_SLOT_FLOAT) {
+        int nan = float_word_nan(po, *pw);
+        if (nan != 0) {
+            vinfo_decref(*pw, po);
+            *pw = NULL;
+            return nan < 0 ? -1 : LE_SLOT_OBJECT;
+        }
+    }
+    return kind;
+}
+
+DEFINEFN
+bool
+PsycoCompact_LayoutChanged(PsycoObject *po, vinfo_t *v)
+{
+    vinfo_t *head = psyco_get_field_offset(
+        po, v->array->items[iCOMPACT_BLOCK], COMPACT_dword, COMPACT_HEAD);
+    if (head == NULL)
+        return false;
+    vinfo_setitem(po, v, iCOMPACT_LAYOUT, head);
+    return true;
 }
 
 DEFINEFN
