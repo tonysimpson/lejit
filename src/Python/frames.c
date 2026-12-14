@@ -4117,6 +4117,11 @@ emulate_new(const visited_frame_t *v)
                                  func);
     if (result == NULL)
         return NULL;
+    /* module code and class bodies store their names in the real frame's
+       mapping, which ceval reads through this object once it goes on in
+       it (resume_begin_at) */
+    if (v->frame != NULL && !(co->co_flags & CO_OPTIMIZED))
+        le_frame_set_locals(le_frame_of(result), le_frame_locals(v->frame));
     le_frame_set_lasti(le_frame_of(result), le_lasti_of(v->lasti));
     if (co->co_stacksize >= NOTE_WORDS) {
         le_pyframe_stack(result)[NOTE_KIND] = LOCALS_NOTE;
