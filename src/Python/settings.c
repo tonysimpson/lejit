@@ -178,7 +178,7 @@ settings_quiet(PyThreadState *ts)
 }
 
 DEFINEFN int
-le_call_guard(void)
+le_call_guard(int levels)
 {
     le_thread_state *ts = le_thread_state_get();
     bool changed = ts->settings_seen != le_settings_version;
@@ -204,7 +204,7 @@ le_call_guard(void)
     if (sp < ts->c_stack_low)
         return 1;
     return sp < ts->depth_low &&
-           !le_depth_move_on(tstate, le_depth_caller_top(ts));
+           !le_depth_move_on(tstate, le_depth_caller_top(ts), levels);
 }
 
 /***************************************************************/

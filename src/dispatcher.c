@@ -51,6 +51,7 @@
 #include "Objects/pfloatobject.h"
 #include "Objects/plistobject.h"
 #include "Objects/plongobject.h"
+#include "Objects/pstrbuild.h"
 #include "Objects/pfuncobject.h"
 #include "Objects/ptupleobject.h"
 #include "Python/pycompiler.h" /* for pyc_data_xxx() */
@@ -3472,8 +3473,12 @@ psyco_forget_dead_vars(PsycoObject *po, mergepoint_t *mp, bool unfix)
    nor an id int, which would make its object real; nor a compact
    instance, or a link or None, which is no virtual object: it is one
    block, the same in every state, made real only where C code reaches
-   it. Nor a value that is or holds a generator pending or compiled into
-   a loop, which a loop may still step there (psyfunc.c:gen_loop_holds). */
+   it. Nor a grown str, two run-time words in every state: the value
+   stack or another local often holds it too (the local is dead from a
+   load to the store of 's += x'), and made real, the next append copies
+   the whole string. Nor a value that is or holds a generator pending or
+   compiled into a loop, which a loop may still step there
+   (psyfunc.c:gen_loop_holds). */
 static bool
 holds_loop_gen(vinfo_t *vi, int depth)
 {
@@ -3504,7 +3509,8 @@ made_real_when_dead(vinfo_t *vi)
         vinfo_t *value = vinfo_getitem(vi, iLONG_VALUE);
         return value != NULL && is_compiletime(value->source);
     }
-    return sv != &psyco_computed_float && sv != &psyco_computed_id;
+    return sv != &psyco_computed_float && sv != &psyco_computed_id &&
+           !PsycoUnicode_IsGrown(vi);
 }
 
 /* Past a merge point's cap, a dead local holding a virtual object is made

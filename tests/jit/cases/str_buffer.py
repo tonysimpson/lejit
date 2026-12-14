@@ -286,6 +286,93 @@ def fstrings(words):
     return out, text
 
 
+ESCAPES = {'"': '\\"', '\\': '\\\\', '\n': '\\n', '\t': '\\t'}
+
+
+def enc_escape(c):
+    e = ESCAPES.get(c)
+    if e is None:
+        e = '\\u%04x' % ord(c)
+    return e
+
+
+def enc_str(s, text, before, after, wide):
+    text += before
+    n = len(s)
+    start = 0
+    i = 0
+    while i < n:
+        c = s[i]
+        if ']' <= c <= '~' or ' ' <= c <= '[' and c != '"' or (
+                wide and c > '~'):
+            i += 1
+            continue
+        text += s[start:i]
+        text += enc_escape(c)
+        start = i + 1
+        i += 1
+    text += s[start:] if start else s
+    return text + after
+
+
+def enc_value(o, text, kept, wide, empty):
+    t = type(o)
+    if t is str:
+        if empty:
+            text += '"'
+            return enc_str(o, text, '', '"', wide)
+        return enc_str(o, text, '"', '"', wide)
+    if t is int:
+        return text + str(o)
+    if t is dict:
+        if not o:
+            return text + '{}'
+        text += '{'
+        before = '"'
+        for key in o:
+            text = enc_str(key, text, before, '": ', wide)
+            if kept is not None and len(kept) < 40:
+                kept.append(text)
+            text = enc_value(o[key], text, kept, wide, empty)
+            before = ', "'
+        return text + '}'
+    if t is list:
+        if not o:
+            return text + '[]'
+        text += '['
+        first = True
+        for value in o:
+            if first:
+                first = False
+            else:
+                text += ', '
+            text = enc_value(value, text, kept, wide, empty)
+        return text + ']'
+    if o is None:
+        return text + 'null'
+    if o is True:
+        return text + 'true'
+    return text + 'false'
+
+
+SIMPLE = {'key1': 0, 'key2': True, 'key3': 'value', 'key4': 'foo',
+          'key5': 'string'}
+NESTED = {'key1': 0, 'key2': SIMPLE, 'key3': 'value', 'key4': SIMPLE,
+          'key5': SIMPLE, 'key': 'ąćż'}
+DOCS = [{}, SIMPLE, NESTED, [NESTED] * 60, {'a': {'b': 'x'}, 'k': 'ą'},
+        {'w%d' % i: w for i, w in enumerate(WORDS)}, [WORDS, None, [], 7],
+        {'q"uote': 'tab\there', 'back\\slash': 'new\nline'}]
+
+
+def encoder(wide, empty, keep):
+    out = []
+    for doc in DOCS:
+        kept = [] if keep else None
+        text = enc_value(doc, '', kept, wide, empty)
+        out.append((text, kept))
+    return out
+
+
 CASES = [
     ('fstrings', [(WORDS,), ([],)], {}),
     ('passed', [(WORDS,), (ASCII,), ([],)], {}),
@@ -299,4 +386,7 @@ CASES = [
     ('frame_read', [(WORDS,)], {}),
     ('to_c', [(WORDS,)], {}),
     ('aliases', [(WORDS,)], {}),
+    ('encoder', [(False, False, False), (False, False, True),
+                 (False, True, False), (True, False, True),
+                 (True, True, True)], {}),
 ]

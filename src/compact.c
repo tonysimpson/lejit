@@ -6147,27 +6147,7 @@ static PyMutex shared_lock;
 static inline bool
 shared_str_same(PyObject *a, PyObject *b)
 {
-    /* keys are short: a word at a time beats a call to memcmp */
-    Py_ssize_t n = PyUnicode_GET_LENGTH(a), i;
-    const char *x, *y;
-    uint64_t u, v;
-    if (a == b)
-        return 1;
-    if (n != PyUnicode_GET_LENGTH(b) || PyUnicode_KIND(a) != PyUnicode_KIND(b))
-        return 0;
-    n *= PyUnicode_KIND(a);
-    x = (const char *)PyUnicode_DATA(a);
-    y = (const char *)PyUnicode_DATA(b);
-    for (i = 0; i + 8 <= n; i += 8) {
-        memcpy(&u, x + i, 8);
-        memcpy(&v, y + i, 8);
-        if (u != v)
-            return 0;
-    }
-    for (; i < n; i++)
-        if (x[i] != y[i])
-            return 0;
-    return 1;
+    return a == b || le_unicode_eq(a, b);
 }
 
 /* the index slot a new entry of 'hash' takes in k's index */
@@ -6608,8 +6588,7 @@ shared_format(le_dict_keys_t *k, int had, int kind)
 /* key and value w (of format 'kind') put in shared dict c as its entry
    n, its keys' entry n */
 static long
-shared_put(le_compact_t *c, Py_ssize_t n, PyObject *key, uintptr_t w,
-           int kind)
+shared_put(le_compact_t *c, Py_ssize_t n, PyObject *key, uintptr_t w, int kind)
 {
     le_layout_t *l = LAYOUT_OF(c);
     le_dict_shared_t *d;
@@ -6907,8 +6886,7 @@ dict_shared_face(le_compact_t *c, le_layout_t *l)
 }
 
 static int
-dict_shared_fill(le_compact_t *c, le_layout_t *l, PyObject *face,
-                 le_fill_t *f)
+dict_shared_fill(le_compact_t *c, le_layout_t *l, PyObject *face, le_fill_t *f)
 {
     le_dict_shared_t *d = LE_DICT_SHARED(c);
     Py_ssize_t e;
@@ -6917,11 +6895,10 @@ dict_shared_fill(le_compact_t *c, le_layout_t *l, PyObject *face,
             PyObject_Hash((PyObject *)d->entries[2 * e]) == -1
                 ? NULL
                 : slot_value(l->rkinds[2 * e + 1], d->entries[2 * e + 1], f);
-        int r = value == NULL
-                    ? -1
-                    : _PyDict_SetItem_KnownHash(
-                          face, (PyObject *)d->entries[2 * e], value,
-                          l->shared->hashes[e]);
+        int r = value == NULL ? -1
+                              : _PyDict_SetItem_KnownHash(
+                                    face, (PyObject *)d->entries[2 * e], value,
+                                    l->shared->hashes[e]);
         Py_XDECREF(value);
         if (r < 0)
             return -1;
@@ -7280,8 +7257,8 @@ dict_shared_check(le_compact_t *c, le_layout_t *l, const char *op)
     for (e = 0; e < d->used; e++) {
         PyObject *key = (PyObject *)d->entries[2 * e];
         int kind = l->rkinds[2 * e + 1];
-        if ((d->entries[2 * e] & LE_COMPACT_TAG) || !PyUnicode_CheckExact(key) ||
-            !shared_str_same(k->keys[e], key))
+        if ((d->entries[2 * e] & LE_COMPACT_TAG) ||
+            !PyUnicode_CheckExact(key) || !shared_str_same(k->keys[e], key))
             fail(op, c, NULL, "shared dict entry %ld not its keys'", (long)e);
         if (kind == LE_SLOT_UNSET || kind == LE_SLOT_MAYBE_UNSET)
             fail(op, c, NULL, "shared dict entry %ld of no format", (long)e);

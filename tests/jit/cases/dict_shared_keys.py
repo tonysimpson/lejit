@@ -400,6 +400,61 @@ def threads(n):
     return out
 
 
+def iterated(n):
+    # stepping a shared dict: keys, values, items, d[k] of the key just
+    # stepped, values of every format, a form change mid-loop
+    out = []
+    for i in range(n):
+        d = {}
+        for j, k in enumerate(NAMES):
+            d[fresh(k)] = [j, j * 0.5, None, True, 'v%d' % j][j % 5]
+        t = []
+        for k in d:
+            t.append((k, d[k]))
+        out.append(t)
+        out.append((list(d.keys()), list(d.values()), list(d.items())))
+        out.append([v for v in d.values()])
+        out.append([(k, v) for k, v in d.items()])
+        t = []
+        for k in d:
+            d[k] = 2.5     # a wider format as it steps
+            t.append(d[k])
+        out.append(t)
+        t = []
+        for k in d:
+            t.append(d.get(k))
+            if k == 'age':
+                d[k] = None
+        out.append((t, d))
+        e = {}
+        e[fresh('a')] = 1
+        e[fresh('b')] = 2
+        it = iter(e)
+        out.append(next(it))
+        e[fresh('a')] = 'same size'
+        out.append((list(it), e))
+        try:
+            for k in e:
+                e[1] = 'table'
+        except RuntimeError as err:
+            out.append(str(err))
+        out.append(list(e.items()))
+    return out
+
+
+def iterated_shaped_to_shared(n):
+    # a display dict stepped, given a run-time key mid-loop at the same size
+    out = []
+    for i in range(n):
+        d = {'id': i, 'name': 'x'}
+        t = []
+        for k in d:
+            d[fresh(k)] = d[k]
+            t.append((k, d[k]))
+        out.append((t, d))
+    return out
+
+
 CASES = [
     ('json_like', [(5,)], {}),
     ('parsed', [(3,)], {}),
@@ -417,6 +472,8 @@ CASES = [
     ('cycles', [(3,)], {}),
     ('generator', [(3,)], {}),
     ('hand_off', [(3,)], {}),
+    ('iterated', [(3,)], {}),
+    ('iterated_shaped_to_shared', [(3,)], {}),
     ('caps', [(2,)], {}),
     ('many_branches', [(2,)], {}),
     ('threads', [(30,)],
