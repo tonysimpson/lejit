@@ -338,6 +338,10 @@ typedef struct {
     struct {
         PyTypeObject *tp;
         struct attr_guard_s *state; /* NULL: that guard fails here */
+        /* no watcher is told of the class's changes for this path (none,
+           or the class changes too often): it is forgotten as on a
+           version without type watchers */
+        char unwatched;
     } type_checked[LE_TYPES_CHECKED];
 } pyc_data_t;
 
@@ -345,11 +349,19 @@ typedef struct {
    that may collect) has been emitted. Where LeJIT's type watcher is told
    of each change to a class a path checked (frames.c:le_class_watch), the
    change hands off the compiled frames running then, and the path keeps
-   its checked classes. */
+   those checked classes. */
 #if LE_HAS_TYPE_WATCHERS
 EXTERNVAR int le_class_watcher; /* the watcher's id, or -1 for none */
-#define LE_TYPES_MAY_CHANGE(po) \
-    ((void)(le_class_watcher < 0 && ((po)->pr.types_checked = 0)))
+PSY_INLINE void
+le_types_may_change(pyc_data_t *pr)
+{
+    int i, n = 0;
+    for (i = 0; i < pr->types_checked; i++)
+        if (!pr->type_checked[i].unwatched)
+            pr->type_checked[n++] = pr->type_checked[i];
+    pr->types_checked = n;
+}
+#define LE_TYPES_MAY_CHANGE(po) le_types_may_change(&(po)->pr)
 #else
 #define LE_TYPES_MAY_CHANGE(po) ((po)->pr.types_checked = 0)
 #endif
