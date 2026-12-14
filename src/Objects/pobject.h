@@ -994,6 +994,14 @@ PsycoCompact_ValueTaken(PsycoObject *po, vinfo_t *w);
    count, and so a new reference, its layout read at run time */
 EXTERNFN vinfo_t *
 PsycoCompact_OfBlock(PsycoObject *po, vinfo_t *block);
+/* PsycoCompact_Returned: the same for a block a compiled callee returned
+   in its block context (returns.h), whose count the frame takes over, or
+   its real object where C code made it real. Its layout and class are
+   read at run time; until this instruction ends, a use that needs the
+   layout makes it real instead (iCOMPACT_TAKEN), as promoting would run
+   the call again. */
+EXTERNFN vinfo_t *
+PsycoCompact_Returned(PsycoObject *po, vinfo_t *block);
 EXTERNFN bool
 PsycoCompact_Ready(PsycoObject *po, vinfo_t *v);
 /* item i of virtual v, about to be made compact, put in the form its

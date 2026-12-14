@@ -8,6 +8,11 @@
    lives. A context is a frozen value: an object (one run-time word, the
    general context), or a shape whose run-time words, its parts, travel
    in registers (x64/iencoding.c), so that nothing is made by returning.
+   Once a function's shapes have taken the contexts they may, a value
+   holding a compact block that has no shape's context goes compact
+   itself and returns in the block context, its one part the block, whose
+   layout and class the caller reads from its head (pobject.h:
+   PsycoCompact_Returned), so that it isn't made real.
 
    Every return is a plain 'ret' to just after the call, with the
    context's number in R10 (LE_SITE_ENTRY's comment). A call to compiled
@@ -46,8 +51,8 @@
 #include "psyco.h"
 
 /* kinds a callee numbers before the rest return as objects, the object
-   context included */
-#define LE_RETURN_CONTEXTS 5
+   context and the block context included; shapes leave room for both */
+#define LE_RETURN_CONTEXTS 6
 /* an error's context, after the numbered ones */
 #define LE_RETURN_ERROR LE_RETURN_CONTEXTS
 /* the most versions a call site compiles before it merges */
@@ -58,7 +63,8 @@
 typedef struct le_return_shape_s le_return_shape_t;
 
 /* a code object's contexts (le_code_extra_t.returns): context k is an
-   object where shapes[k] is NULL, and a generator's end where bit k of
+   object where shapes[k] is NULL, the block context where its shape is
+   the block's (never a generator's), and a generator's end where bit k of
    'ends' is set; a generator's code has two object contexts, 0 for its
    yields and one for its end */
 typedef struct le_returns_s {
