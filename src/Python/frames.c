@@ -5599,9 +5599,14 @@ getframe_at(int depth)
         PyFrameObject *cur = linked_frame(0, NULL, true);
         int err = PySys_Audit("sys._getframe", "O",
                               cur != NULL ? (PyObject *)cur : Py_None);
-        Py_XDECREF(cur);
-        if (err < 0)
+        if (err < 0) {
+            Py_XDECREF(cur);
             return NULL;
+        }
+        /* the frame named is the one returned, as in CPython */
+        if (depth == 0 && cur != NULL)
+            return (PyObject *)cur;
+        Py_XDECREF(cur);
     }
 #endif
     top = linked_frame(depth, NULL, true);
