@@ -1318,7 +1318,9 @@ record_words(le_call_record_t *r, rec_words_t *spare)
     vinfo_array_t *a;
     rec_words_t *w = spare;
     int way;
-    for (way = 0; way < THAW_WAYS; way++)
+    if (set[0].r == r && set[0].listed)
+        return &set[0].words;
+    for (way = 1; way < THAW_WAYS; way++)
         if (set[way].r == r && set[way].listed) {
             thaw_to_front(set, way);
             return &set[0].words;
@@ -1364,7 +1366,8 @@ record_values(le_call_record_t *r, char *base, frame_values_t *fv)
             out->owned = w->v[i].owned;
             fv->n++;
         }
-    PyMem_Free(spare.v);
+    if (spare.v != NULL) /* most never use it */
+        PyMem_Free(spare.v);
 }
 
 DEFINEFN int
@@ -10418,7 +10421,8 @@ le_gen_refs(le_gen_words_t *w, void (*give)(PyObject *))
             else
                 give((PyObject *)value);
         }
-        PyMem_Free(spare.v);
+        if (spare.v != NULL)
+            PyMem_Free(spare.v);
     }
     /* ceval's frame; running, its locals alone: its stack depth is kept
        only while it is paused */
