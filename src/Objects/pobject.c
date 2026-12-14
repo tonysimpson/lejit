@@ -865,13 +865,20 @@ class_spot_tripped(class_spot_t *c)
    spot, a nop that the watcher makes a jump to that path when the class
    changes (frames.c:class_changed), as it hands off the frames running
    then. The piece holds the class, so no other class takes its address
-   while the spot is listed. Without one, a run-time check of its version
-   tag and flags. */
+   while the spot is listed. Without one, or for a class whose spots
+   tripped LE_GLOBAL_SPOT_TRIPS times (a counter), a run-time check of its
+   version tag and flags. */
 static bool
 class_spot_or_check(PsycoObject *po, PyTypeObject *tp, attr_guard_t *state)
 {
 #if LE_CLASS_SPOTS
-    if (le_class_watcher >= 0) {
+    /* a class whose spots keep tripping is checked inline from here on, as
+       a global that keeps changing is loaded at run time
+       (pycompiler.c:global_churns); a replay decides as its compile did */
+    bool spot = le_class_watcher >= 0 &&
+                le_class_spot_trips(tp) < LE_GLOBAL_SPOT_TRIPS;
+    LE_LOG_READ(po, spot, 0);
+    if (spot) {
         condition_code_t cc = psyco_global_spot(po);
         class_spot_t *c;
         if (detect_respawn(po))
@@ -1957,7 +1964,7 @@ dict_record(PyObject *dict, PyObject *key, size_t size, bool create,
     }
     if (!create)
         return NULL;
-    if ((p = PyMem_Malloc(size)) == NULL)
+    if ((p = PyMem_Calloc(1, size)) == NULL)
         OUT_OF_MEMORY();
     c = shared_record(p, dict_record_dealloc);
     ctx = PyTuple_Pack(2, dict, key);
@@ -3544,14 +3551,30 @@ void
 le_class_spots_trip(PyTypeObject *tp)
 {
     le_spot_link_t *l, *next;
+    bool tripped = false;
     if (spot_links == 0)
         return;
     l = spot_buckets[spot_mix((PyObject *)tp, 0) & (spot_buckets_size - 1)];
     for (; l != NULL; l = next) {
         next = l->next;
-        if (l->dict == (PyObject *)tp && l->spot->name == NULL)
+        if (l->dict == (PyObject *)tp && l->spot->name == NULL) {
             spot_trip(l->spot);
+            tripped = true;
+        }
     }
+    if (tripped) {
+        unsigned char *t =
+            &spot_trips[spot_mix((PyObject *)tp, 0) & (SPOT_TRIPS_SIZE - 1)];
+        if (*t < UCHAR_MAX)
+            (*t)++;
+    }
+}
+
+DEFINEFN
+int
+le_class_spot_trips(PyTypeObject *tp)
+{
+    return spot_trips[spot_mix((PyObject *)tp, 0) & (SPOT_TRIPS_SIZE - 1)];
 }
 #endif
 
@@ -4797,7 +4820,7 @@ static bool
 heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
              vinfo_t *v, bool generic_only)
 {
-    static attr_guard_t respawn_guard; /* written for trashed code only */
+    static attr_guard_t respawn_guard; /* never valid */
     struct {
         void *kind; /* store_kind's */
         PyObject *descr;
@@ -4941,9 +4964,20 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
         !compute_vinfo(v, po))
         return false;
     /* chosen after what may be a respawn point above, so that the branch
-       a respawn compiles has the real guard */
-    if (is_respawning(po))
+       a respawn compiles has the real guard; a replay's, as load guards'
+       (replay_guard) */
+    if (is_respawning(po)) {
         guard = &respawn_guard;
+#if LE_CLASS_SPOTS
+        if (le_class_watcher >= 0) {
+            guard = store_guard(tp, name, kind, seen.bypass != 0, true);
+            if (guard == NULL)
+                OUT_OF_MEMORY();
+            if (kind == SLOT_KIND(descr))
+                le_piece_pin(descr);
+        }
+#endif
+    }
     else {
         guard = store_guard(tp, name, kind, seen.bypass != 0, true);
         if (guard == NULL)

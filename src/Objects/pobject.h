@@ -523,6 +523,10 @@ le_class_spot_new(code_t *at, code_t *stub, PyTypeObject *tp);
 /* every spot of class tp made a jump */
 EXTERNFN void
 le_class_spots_trip(PyTypeObject *tp);
+/* how often class tp's spots were tripped: past LE_GLOBAL_SPOT_TRIPS, its
+   first check on a path is inline instead */
+EXTERNFN int
+le_class_spot_trips(PyTypeObject *tp);
 #endif
 
 #if !LE_HAS_DICT_VERSION_TAG
