@@ -802,7 +802,8 @@ PsycoObject_LookupAttr(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name)
      address depends on);
    - the kind is read through the log (LE_LOG_READ), so a replay compiles
      the kind the compile did, which the type may no longer give: a replay
-     must not set the shared guard, and uses a guard of its own.
+     must not set the shared guard, but checks it as it is, which holds
+     only while the type gives that kind (load_type_changed).
    - A descriptor whose type is a heap type could gain or lose
      __get__/__set__ without the guard seeing it: the compiled code checks
      for __set__, and its __get__ is CPython's (load_kind).
@@ -843,6 +844,51 @@ guard_holds_now(attr_guard_t *guard, PyTypeObject *tp)
 {
     return version_tag_valid(tp) && guard->tag == tp->tp_version_tag &&
            guard->flags == tp->tp_flags;
+}
+
+#if LE_CLASS_SPOTS
+/* the class's spot was made a jump: its state changed */
+typedef struct {
+    PyTypeObject *tp; /* borrowed: the piece holds it */
+} class_spot_t;
+
+static code_t *
+class_spot_tripped(class_spot_t *c)
+{
+    return psyco_do_respawn(c, sizeof(*c));
+}
+#endif
+
+/* Whether class tp no longer has the state 'state', as the first check of
+   the class on a path: true on the path that goes on where it changed.
+   With LeJIT's type watcher, compiled code checks nothing: the check is a
+   spot, a nop that the watcher makes a jump to that path when the class
+   changes (frames.c:class_changed), as it hands off the frames running
+   then. The piece holds the class, so no other class takes its address
+   while the spot is listed. Without one, a run-time check of its version
+   tag and flags. */
+static bool
+class_spot_or_check(PsycoObject *po, PyTypeObject *tp, attr_guard_t *state)
+{
+#if LE_CLASS_SPOTS
+    if (le_class_watcher >= 0) {
+        condition_code_t cc = psyco_global_spot(po);
+        class_spot_t *c;
+        if (detect_respawn(po))
+            return true;
+        c = (class_spot_t *)psyco_prepare_respawn_ex(
+            po, cc, &class_spot_tripped, sizeof(class_spot_t));
+        if (c != NULL) {
+            code_t *end = psyco_respawn_jump_end(c, sizeof(*c));
+            c->tp = tp;
+            le_piece_pin((PyObject *)tp);
+            le_class_spot_new(end - SIZE_OF_FAR_JUMP, le_jump_target(end), tp);
+        }
+        return false;
+    }
+#endif
+    return runtime_condition_f(
+        po, psyco_type_guard(po, tp, &state->flags, &state->tag));
 }
 
 /* The type differs from the guard's: a condition code. A path checks a
@@ -890,8 +936,7 @@ type_changed(PsycoObject *po, PyTypeObject *tp, attr_guard_t *guard)
     le_class_watch(tp);
     po->pr.type_checked[n].tp = tp;
     po->pr.types_checked = n + 1;
-    if (runtime_condition_f(
-            po, psyco_type_guard(po, tp, &state->flags, &state->tag))) {
+    if (class_spot_or_check(po, tp, state)) {
         po->pr.type_checked[n].state = NULL;
         return psyco_type_guard(po, tp, &guard->flags, &guard->tag);
     }
@@ -1203,6 +1248,142 @@ keys_inline(PsycoObject *po, PyTypeObject *tp)
     return psyco_block_serial(po) < PyLong_AsUnsignedLong(d);
 }
 
+/* where an instance's attributes are read at a fixed index of its values
+   (values_fixed_get) */
+#define LE_FIXED_VALUES \
+    (LE_CLASS_SPOTS && (LE_HAS_INLINE_VALUES || LE_HAS_TAGGED_DICT_OR_VALUES))
+#if LE_FIXED_VALUES
+static PyObject **
+split_dict_values(PyObject *dict, le_dictkeys_t *keys);
+
+/* whether class tp's state is a fact of this path: its first check on it
+   is a watched spot (class_spot_or_check) */
+static bool
+class_state_watched(PsycoObject *po, PyTypeObject *tp)
+{
+    int i;
+    if (le_class_watcher < 0)
+        return false;
+    for (i = 0; i < po->pr.types_checked; i++)
+        if (po->pr.type_checked[i].tp == tp)
+            return po->pr.type_checked[i].state != NULL;
+    return false;
+}
+
+/* an instance's attribute 'name', borrowed, or NULL, as CPython finds it,
+   from its values or the dict made from them */
+static PyObject *
+cimpl_values_get(PyObject *obj, PyObject *name)
+{
+    PyObject **values = instance_values(obj);
+    le_dictkeys_t *keys = class_keys(Py_TYPE(obj));
+    Py_ssize_t ix;
+    if (values == NULL) {
+        PyObject *dict = *(PyObject **)((char *)obj + LE_MANAGED_DICT_OFFSET);
+        if (dict == NULL)
+            return NULL;
+        values = split_dict_values(dict, keys);
+        if (values == NULL)
+            return cimpl_dict_get_known(dict, name, PyObject_Hash(name));
+    }
+    ix = class_keys_index(keys, name);
+    return ix < 0 ? NULL : values[ix];
+}
+
+#define VALUES_valid FMUT(DEF_ARRAY(unsigned char, 0))
+#define VALUES_item FMUT(DEF_ARRAY(PyObject *, 0))
+#define KEYS_nentries FMUT(DEF_ARRAY(Py_ssize_t, 0))
+
+/* The attribute of an instance of class tp, whose state is a fact of the
+   path (class_state_watched), as CPython's LOAD_ATTR_INSTANCE_VALUE reads
+   it: a borrowed pointer or NULL. The class keys are made with the class
+   and only grow, so a name they hold has its index for good: while the
+   instance's values are its attributes, the load is the value at that
+   index, NULL where unset. A name they don't hold is absent while they
+   keep their count of names; past it, the read is compiled again for the
+   keys as they are then. Values that are no longer the attributes (a
+   dict was made apart from them) are C's lookup. */
+static vinfo_t *
+values_fixed_get(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp,
+                 PyObject *name)
+{
+    le_dictkeys_t *keys = class_keys(tp);
+    struct {
+        Py_ssize_t ix, n;
+    } at;
+    vinfo_t *base, *w, *v;
+    long base_at;
+    condition_code_t cc;
+#if LE_HAS_INLINE_VALUES
+    w = psyco_get_field_offset(po, obj, VALUES_valid,
+                               values_offset(tp) + LE_VALUES_VALID);
+    if (w == NULL)
+        return NULL;
+    base = obj;
+    vinfo_incref(base);
+    base_at = values_offset(tp) + LE_VALUES_ARRAY;
+#elif LE_HAS_TAGGED_DICT_OR_VALUES
+    /* the values pointer less one, tagged, or the dict */
+    vinfo_t *one = vinfo_new(CompileTime_New(1));
+    base =
+        psyco_get_field_offset(po, obj, VALUES_item, LE_MANAGED_DICT_OFFSET);
+    if (base == NULL) {
+        vinfo_decref(one, po);
+        return NULL;
+    }
+    w = integer_and(po, base, one);
+    vinfo_decref(one, po);
+    if (w == NULL) {
+        vinfo_decref(base, po);
+        return NULL;
+    }
+    base_at = 1;
+#endif
+    cc = integer_non_null(po, w);
+    vinfo_decref(w, po);
+    if (cc == CC_ERROR) {
+        vinfo_decref(base, po);
+        return NULL;
+    }
+    if (runtime_condition_f(po, INVERT_CC(cc))) {
+        vinfo_decref(base, po);
+        /* a key's __eq__ may run Python */
+        return psyco_generic_call(po, cimpl_values_get, CfReturnTypePtr, "vl",
+                                  obj, (long)name);
+    }
+    for (;;) {
+        vinfo_t *vk, *vn;
+        at.ix = class_keys_index(keys, name);
+        at.n = keys->dk_nentries;
+        LE_LOG_READ(po, at, 0);
+        if (at.ix >= 0) {
+            v = psyco_get_field_offset(
+                po, base, VALUES_item,
+                base_at + at.ix * (long)sizeof(PyObject *));
+            vinfo_decref(base, po);
+            return v;
+        }
+        vk = vinfo_new(CompileTime_New((long)keys));
+        vn = psyco_get_field_offset(po, vk, KEYS_nentries,
+                                    offsetof(le_dictkeys_t, dk_nentries));
+        vinfo_decref(vk, po);
+        if (vn == NULL)
+            break;
+        cc = integer_cmp_i(po, vn, (long)at.n, Py_NE);
+        vinfo_decref(vn, po);
+        if (cc == CC_ERROR)
+            break;
+        if (!runtime_condition_f(po, cc)) {
+            vinfo_decref(base, po);
+            return psyco_vi_Zero();
+        }
+        /* the keys grew since: compiled for them as they are now */
+    }
+    vinfo_decref(base, po);
+    return NULL;
+}
+#endif
+
 /* The instance's __dict__ entry for 'name': a borrowed pointer or NULL.
    For a heap type whose instances share keys (PEP 412) this is inline
    (x64/ipyencoding.c:psyco_inline_load), checked against what the dict
@@ -1224,6 +1405,10 @@ instance_dict_get(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp,
     vinfo_t *vd, *v;
     condition_code_t cc;
 #if LE_MANAGED_VALUES
+#if LE_FIXED_VALUES
+    if (has_managed_values(tp) && class_state_watched(po, tp))
+        return values_fixed_get(po, obj, tp, name);
+#endif
     if (has_managed_values(tp)) {
         inline_load_t s;
         if (!compute_vinfo(obj, po))
@@ -1871,6 +2056,8 @@ load_guard(PyTypeObject *tp, PyObject *name, PyObject *kind, bool create)
     g->tp = tp;
     g->name = name;
     g->kind = kind;
+    g->guard.flags = 0; /* never valid until set */
+    g->guard.tag = 0;
     /* complete before it is in the table: a later failure leaves it there */
     g->capsule = PyCapsule_New(g, NULL, load_guard_dealloc);
     if (g->capsule == NULL) {
@@ -2584,7 +2771,6 @@ method_type_changed(PsycoObject *po, vinfo_t *obj, vinfo_t *vname)
 static vinfo_t *
 generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
 {
-    static load_guard_t respawn_guard; /* written for trashed code only */
     PyTypeObject *tp;
     PyObject *name, *descr;
     struct {
@@ -2647,12 +2833,11 @@ generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
        compile the guard on from there */
     if (PsycoInstance_IsCompact(obj) && !take_back_at(po, obj, name))
         return NULL;
-    if (is_respawning(po))
-        guard = &respawn_guard;
-    else {
-        guard = load_guard(tp, name, kind.descr, true);
+    /* a replay checks the shared guard too: past its respawn point, the
+       path it compiles for a class that changed goes on with it */
+    guard = load_guard(tp, name, kind.descr, true);
+    if (!is_respawning(po))
         load_guard_set(&guard->guard, tp);
-    }
 #if LE_CODESTATS
     if (!is_respawning(po))
         psyco_cs_load[0]++;
@@ -2997,17 +3182,14 @@ class_getattr(PsycoObject *po, vinfo_t *vcls, vinfo_t *vname)
     load_guard_t *guard;
     condition_code_t cc;
     void *generic = PyObject_GetAttr;
-    static load_guard_t respawn_guard; /* written for trashed code only */
 
     enable_version_tag(cls);
     descr = class_load_kind(cls, name);
     LE_LOG_READ(po, descr, type_witness(cls));
-    if (is_respawning(po)) /* as generic_getattr's */
-        guard = &respawn_guard;
-    else {
-        guard = load_guard(cls, name, CLASS_KIND(descr), true);
+    /* as generic_getattr's */
+    guard = load_guard(cls, name, CLASS_KIND(descr), true);
+    if (!is_respawning(po))
         load_guard_set(&guard->guard, cls);
-    }
     cc = type_changed(po, cls, &guard->guard);
     if (cc == CC_ERROR)
         return NULL;
@@ -3261,7 +3443,7 @@ spot_list(le_global_spot_t *s)
     int i;
     spot_unlist(s);
     for (i = 0; i < 2; i++)
-        if (s->link[i].dict != NULL &&
+        if (s->name != NULL && s->link[i].dict != NULL &&
             !le_dict_watch((PyDictObject *)s->link[i].dict))
             return false;
     if (2 * (spot_links + 2) > spot_buckets_size && !spot_buckets_grow())
@@ -3279,10 +3461,8 @@ spot_trip(le_global_spot_t *s)
     psyco_global_spot_trip(s->at, s->stub);
 }
 
-DEFINEFN
-le_global_spot_t *
-le_global_spot_new(code_t *at, code_t *stub, PyObject *name, PyObject *globals,
-                   PyObject *builtins)
+static le_global_spot_t *
+spot_new(code_t *at, code_t *stub)
 {
     le_piece_t *o = psyco_code_piece(at), *owner = psyco_code_room_owner(at);
     le_global_spot_t *s = PyMem_Calloc(1, sizeof(le_global_spot_t));
@@ -3301,16 +3481,58 @@ le_global_spot_new(code_t *at, code_t *stub, PyObject *name, PyObject *globals,
     s->stub = stub;
     LE_RELOC_SLOT(&s->at);
     LE_RELOC_SLOT(&s->stub);
+    s->link[0].spot = s->link[1].spot = s;
+    return s;
+}
+
+static void
+spot_arm_first(le_global_spot_t *s)
+{
+    psyco_global_spot_arm(s->at, s->stub);
+    if (!spot_list(s))
+        psyco_global_spot_trip(s->at, s->stub);
+}
+
+DEFINEFN
+le_global_spot_t *
+le_global_spot_new(code_t *at, code_t *stub, PyObject *name, PyObject *globals,
+                   PyObject *builtins)
+{
+    le_global_spot_t *s = spot_new(at, stub);
     s->name = name;
     s->hash = PyObject_Hash(name);
     s->link[0].dict = globals;
     s->link[1].dict = builtins != globals ? builtins : NULL;
-    s->link[0].spot = s->link[1].spot = s;
-    psyco_global_spot_arm(at, stub);
-    if (!spot_list(s))
-        psyco_global_spot_trip(at, stub);
+    spot_arm_first(s);
     return s;
 }
+
+#if LE_CLASS_SPOTS
+DEFINEFN
+le_global_spot_t *
+le_class_spot_new(code_t *at, code_t *stub, PyTypeObject *tp)
+{
+    le_global_spot_t *s = spot_new(at, stub);
+    s->link[0].dict = (PyObject *)tp;
+    spot_arm_first(s);
+    return s;
+}
+
+DEFINEFN
+void
+le_class_spots_trip(PyTypeObject *tp)
+{
+    le_spot_link_t *l, *next;
+    if (spot_links == 0)
+        return;
+    l = spot_buckets[spot_mix((PyObject *)tp, 0) & (spot_buckets_size - 1)];
+    for (; l != NULL; l = next) {
+        next = l->next;
+        if (l->dict == (PyObject *)tp && l->spot->name == NULL)
+            spot_trip(l->spot);
+    }
+}
+#endif
 
 DEFINEFN
 bool
@@ -3340,7 +3562,7 @@ spots_trip_all(PyObject *dict)
     for (i = 0; i < spot_buckets_size; i++)
         for (l = spot_buckets[i]; l != NULL; l = next) {
             next = l->next;
-            if (l->dict == dict) {
+            if (l->dict == dict && l->spot->name != NULL) {
                 if (next != NULL && next->spot == l->spot)
                     next = next->next;
                 spot_trip(l->spot);
@@ -3359,7 +3581,8 @@ spots_trip_name(PyObject *dict, PyObject *key, Py_hash_t hash,
     bool tripped = false;
     for (; l != NULL; l = next) {
         next = l->next;
-        if (l->dict == dict && l->spot->hash == hash &&
+        if (l->dict == dict && l->spot->name != NULL &&
+            l->spot->hash == hash &&
             (l->spot->name == key ||
              PyUnicode_Compare(l->spot->name, key) == 0)) {
             if (next != NULL && next->spot == l->spot)

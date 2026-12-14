@@ -509,6 +509,22 @@ le_global_spot_trips(PyObject *dict, PyObject *name);
 #define LE_GLOBAL_SPOT_TRIPS 4
 #endif
 
+/* Watched classes (pobject.c:type_changed). Where LeJIT's type watcher is
+   told of each change to a class a path checked (frames.c:
+   le_class_watch), the path's first check of the class is a spot of the
+   same kind as a watched global's, listed under the class (name NULL),
+   which the watcher makes a jump to 'stub' when the class changes. The
+   piece holding the spot holds the class, so no other class takes its
+   address while the spot is listed. */
+#define LE_CLASS_SPOTS (LE_HAS_DICT_WATCHERS && LE_HAS_TYPE_WATCHERS)
+#if LE_CLASS_SPOTS
+EXTERNFN le_global_spot_t *
+le_class_spot_new(code_t *at, code_t *stub, PyTypeObject *tp);
+/* every spot of class tp made a jump */
+EXTERNFN void
+le_class_spots_trip(PyTypeObject *tp);
+#endif
+
 #if !LE_HAS_DICT_VERSION_TAG
 /* Where dicts have no version tag, LeJIT's dict watcher counts the events
    of each dict it watches: the address of the count of 'mp', which is
