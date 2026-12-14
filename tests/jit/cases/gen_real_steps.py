@@ -206,10 +206,7 @@ CASES = [
     ('with_asyncio', [(2,)],
      {'leaks': "on 3.13 and 3.15 what LeJIT's run keeps settles only over some "
                '500 rounds (about 100, 80, 60, 50 blocks a 100 rounds), past '
-               "the leak check's repeats",
-      'objects': "what LeJIT's run records goes on growing for some 300 "
-                 "rounds on 3.14 as asyncio's paths compile, a few dicts a "
-                 '100 rounds'}),
+               "the leak check's repeats"}),
     ('freed_paused', [(2,)], {}),
     ('cycle_through_paused', [(2,)], {}),
     ('exception_seen', [(2,)], {}),
