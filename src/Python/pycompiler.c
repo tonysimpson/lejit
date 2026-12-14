@@ -6922,7 +6922,7 @@ dict_str_fusion(PsycoObject *po, int next_instr)
         return 1;
     }
     po->pr.call_site = i + 1;
-    res = PsycoDict_StrGet(po, d, k, argc == 2 ? NTOP(1) : NULL);
+    res = PsycoDict_StrGet(po, d, k, argc == 2 ? NTOP(1) : NULL, true);
     end_call_site(po);
     if (res == NULL)
         return -1;

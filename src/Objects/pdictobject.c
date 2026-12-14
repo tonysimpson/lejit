@@ -2290,9 +2290,9 @@ cimpl_unicode_eq_str_key(PyObject *aa, const le_strkey_t *bb)
         return 0;
     if (PyUnicode_GET_LENGTH(a) == 0)
         return 1;
-    if (PyUnicode_KIND(a) != PyUnicode_1BYTE_KIND)
+    if (PyUnicode_KIND(a) != b->kind)
         return 0;
-    return memcmp(PyUnicode_1BYTE_DATA(a), (b->data),
+    return memcmp(PyUnicode_DATA(a), (b->data),
                   PyUnicode_GET_LENGTH(a) * PyUnicode_KIND(a)) == 0;
 }
 
@@ -2526,10 +2526,9 @@ dict_setdefault(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)
    dictobject.c does), and otherwise CPython's own function, so a str
    subclass or a key with its own __eq__ anywhere in the dict takes
    CPython's path. A store over a key found is insertdict's own
-   replacement; a new key is _PyDict_SetItem_KnownHash's. d.get is the
-   translated meta's copy of dict_get_impl, which already calls dk_lookup
-   with the cached hash (or PyDict_GetItemWithError, which does the same),
-   except in a fused get then store. A view or a case map key is probed without
+   replacement; a new key is _PyDict_SetItem_KnownHash's. d.get probes the
+   same way, and takes the translated meta's copy of dict_get_impl for any
+   other key. A view, a case map or a character key is probed without
    being built (below); where it must be built, a case map is built with its
    hash (PsycoUnicode_ForceKey), which the probe then reads. */
 #if !LE_HAS_DICT_KEYS_KIND
@@ -2714,15 +2713,20 @@ cimpl_dictstr_getitem(PyDictObject *mp, PyObject *key, long record)
     return value;
 }
 
-/* d.get(k) (nargs 1) and d.get(k, x) (2), the get of a fused pair */
-static PyObject *
-cimpl_dictstr_get(PyDictObject *mp, PyObject *key, PyObject *dflt, long nargs)
+/* d.get(k) (nargs 1) and d.get(k, x) (2); 'record': the get of a fused
+   pair */
+static inline PyObject *
+dictstr_get(PyDictObject *mp, PyObject *key, PyObject *dflt, long nargs,
+            bool record)
 {
     PyObject *value;
     Py_hash_t hash;
     Py_ssize_t ix;
-    probed.mp = NULL;
+    if (record)
+        probed.mp = NULL;
     ix = str_probe(mp, key, &hash, &value);
+    if (ix == -2 && !record)
+        return cimpl_dict_get_impl(mp, key, nargs == 2 ? dflt : Py_None);
     if (ix == -2) {
         PyObject *args[2] = {key, dflt};
         return dict_get_fn((PyObject *)mp, args, nargs);
@@ -2731,10 +2735,23 @@ cimpl_dictstr_get(PyDictObject *mp, PyObject *key, PyObject *dflt, long nargs)
         return NULL;
     if (ix < 0)
         value = nargs == 2 ? dflt : Py_None;
-    else
+    else if (record)
         remember(mp, key, ix);
     Py_INCREF(value);
     return value;
+}
+
+static PyObject *
+cimpl_dictstr_get(PyDictObject *mp, PyObject *key, PyObject *dflt, long nargs)
+{
+    return dictstr_get(mp, key, dflt, nargs, true);
+}
+
+static PyObject *
+cimpl_dictstr_get_plain(PyDictObject *mp, PyObject *key, PyObject *dflt,
+                        long nargs)
+{
+    return dictstr_get(mp, key, dflt, nargs, false);
 }
 
 static int
@@ -2822,10 +2839,11 @@ cimpl_dictstr_setint(PyDictObject *mp, PyObject *key, long ival)
     return dictstr_setnumber(mp, key, false, 0.0, ival);
 }
 
-/* ---- a key not built: a view or a case map (punicodeobject.c) ----
+/* ---- a key not built: a view, a case map or a character
+   (punicodeobject.c) ----
 
-   d[k], k in d, d.get(k[, x]) and d[k] = v with k a view or a case map
-   probe with its characters through the copies of
+   d[k], k in d, d.get(k[, x]) and d[k] = v with k a view, a case map or
+   a character probe with its characters through the copies of
    lookdict_unicode and lookdict_unicode_nodummy, which are CPython's but
    for comparing and hashing those characters instead of an object's, so
    no key object is made. A key is built only where one must exist:
@@ -3022,7 +3040,7 @@ key_getitem(PsycoObject *po, vinfo_t *mp, vinfo_t *k, bool record, bool *need)
 {
     vinfo_t *root, *start, *len;
     long map;
-    PsycoUnicode_KeyParts(k, &root, &start, &len, &map);
+    PsycoUnicode_DictKeyParts(k, &root, &start, &len, &map);
     return unless_needed(
         po,
         psyco_generic_call(po, cimpl_dictkey_getitem,
@@ -3037,7 +3055,7 @@ key_get(PsycoObject *po, vinfo_t *mp, vinfo_t *k, vinfo_t *dflt, bool record,
 {
     vinfo_t *root, *start, *len, *r, *none = NULL;
     long map;
-    PsycoUnicode_KeyParts(k, &root, &start, &len, &map);
+    PsycoUnicode_DictKeyParts(k, &root, &start, &len, &map);
     if (dflt == NULL)
         dflt = none = psyco_vi_None();
     r = psyco_generic_call(
@@ -3053,7 +3071,7 @@ key_contains(PsycoObject *po, vinfo_t *mp, vinfo_t *k, bool *need)
 {
     vinfo_t *root, *start, *len;
     long map;
-    PsycoUnicode_KeyParts(k, &root, &start, &len, &map);
+    PsycoUnicode_DictKeyParts(k, &root, &start, &len, &map);
     return unless_needed(
         po,
         psyco_generic_call(po, cimpl_dictkey_contains,
@@ -3068,7 +3086,7 @@ key_setitem(PsycoObject *po, vinfo_t *mp, vinfo_t *k, vinfo_t *value,
 {
     vinfo_t *root, *start, *len, *r;
     long map;
-    PsycoUnicode_KeyParts(k, &root, &start, &len, &map);
+    PsycoUnicode_DictKeyParts(k, &root, &start, &len, &map);
     /* the old value's decref may run any code */
     r = unless_needed(
         po,
@@ -3086,7 +3104,7 @@ not_built(vinfo_t *k)
 {
     vinfo_t *root, *start, *len;
     long map;
-    return PsycoUnicode_KeyParts(k, &root, &start, &len, &map);
+    return PsycoUnicode_DictKeyParts(k, &root, &start, &len, &map);
 }
 
 DEFINEFN
@@ -3121,22 +3139,24 @@ PsycoDict_StrGetItem(PsycoObject *po, vinfo_t *mp, vinfo_t *key, bool record)
 
 DEFINEFN
 vinfo_t *
-PsycoDict_StrGet(PsycoObject *po, vinfo_t *mp, vinfo_t *key, vinfo_t *dflt)
+PsycoDict_StrGet(PsycoObject *po, vinfo_t *mp, vinfo_t *key, vinfo_t *dflt,
+                 bool record)
 {
+    void *f =
+        record ? (void *)cimpl_dictstr_get : (void *)cimpl_dictstr_get_plain;
     if (not_built(key)) {
         bool need;
-        vinfo_t *r = key_get(po, mp, key, dflt, true, &need);
+        vinfo_t *r = key_get(po, mp, key, dflt, record, &need);
         if (!need)
             return r;
     }
     if (!PsycoUnicode_ForceKey(po, key))
         return NULL;
     if (dflt == NULL)
-        return psyco_generic_call(po, cimpl_dictstr_get,
-                                  CfCommonNewRefPyObject, "vvll", mp, key, 0L,
-                                  1L);
-    return psyco_generic_call(po, cimpl_dictstr_get, CfCommonNewRefPyObject,
-                              "vvvl", mp, key, dflt, 2L);
+        return psyco_generic_call(po, f, CfCommonNewRefPyObject, "vvll", mp,
+                                  key, 0L, 1L);
+    return psyco_generic_call(po, f, CfCommonNewRefPyObject, "vvvl", mp, key,
+                              dflt, 2L);
 }
 
 DEFINEFN
@@ -3334,8 +3354,9 @@ pdict_ass_sub(PsycoObject *po, vinfo_t *mp, vinfo_t *key, vinfo_t *value)
     return PsycoDict_StrSetItem(po, mp, key, value, false) ? VINFO_OK : NULL;
 }
 
-/* d.get(k[, x]): the translated meta, after a pending case map key is
-   built with its hash */
+/* d.get(k[, x]): for an exact dict and an exact str key (its type
+   promoted), the probe d[k] uses; otherwise the translated meta, after a
+   pending case map key is built with its hash */
 static vinfo_t *
 pdict_get(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)
 {
@@ -3401,6 +3422,15 @@ pdict_get(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)
             vinfo_incref(key);
             return key;
         }
+    }
+    if (key != NULL && PsycoDict_StrKey(self, key)) {
+        PyTypeObject *tk = Psyco_NeedType(po, key);
+        if (tk == NULL)
+            return NULL;
+        if (tk == &PyUnicode_Type)
+            return PsycoDict_StrGet(
+                po, self, key, n == 2 ? PsycoTuple_GET_ITEM(vargs, 1) : NULL,
+                false);
     }
     if (key != NULL && not_built(key) && dict_get_fn != NULL &&
         Psyco_KnownType(self) == &PyDict_Type) {
