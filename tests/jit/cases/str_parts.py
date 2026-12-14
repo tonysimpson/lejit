@@ -366,8 +366,20 @@ def compares(a, i):
     return out
 
 
+def char_append(s):
+    # a character of a wide str grown by +=, as re's tokenizer does
+    out = []
+    for i in range(len(s) - 1):
+        c = s[i]
+        if c == '\\':
+            c += s[i + 1]
+        out.append(c)
+    return out
+
+
 CASES = [
     ('concat', [(WORDS,)], {}),
+    ('char_append', [('[\\wĨ-\uffff]',), ('a\\b\\😀\\',), ('x\\y',)], {}),
     ('concat_identity', [('ab', 'c'), ('', 'c'), ('ab', ''), ('', ''),
                          ('é', '😀')], {}),
     ('concat_held', [('ab', 'c'), ('', 'c'), ('ab', ''), ('', '')], {}),

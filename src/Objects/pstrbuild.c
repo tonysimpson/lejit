@@ -1236,7 +1236,7 @@ PsycoUnicode_Append(PsycoObject *po, vinfo_t *left, vinfo_t *right, bool steal)
 {
     parts_t P = {.n = 0, .whole = 0};
     vinfo_t *obj = NULL, *alen = NULL, *r;
-    bool own_alen = false;
+    bool own_alen = false, left_in_parts = false;
     int ok = 1;
     if (is_strbuf(left)) {
         obj = left->array->items[iBUF_OBJ];
@@ -1257,8 +1257,12 @@ PsycoUnicode_Append(PsycoObject *po, vinfo_t *left, vinfo_t *right, bool steal)
         }
         else if (ok < 0)
             goto error;
+        else
+            left_in_parts = true;
     }
-    if (obj == NULL && !is_virtualtime(left->source)) {
+    /* parts_add_held may have made the left operand and taken it as a
+       part: it is then not the buffer too */
+    if (obj == NULL && !left_in_parts && !is_virtualtime(left->source)) {
         if (is_compiletime(left->source) &&
             PyUnicode_GET_LENGTH(
                 (PyObject *)CompileTime_Get(left->source)->value) == 0)
