@@ -1401,6 +1401,24 @@ hash_of_result(PsycoObject *po, vinfo_t *r)
         vinfo_incref(w);
         return w;
     }
+    /* an exact int in a word is its own hash, but -1 */
+    if (Psyco_KnownType(r) == &PyLong_Type) {
+        int k = PsycoLong_Word(po, r, &w);
+        if (k < 0)
+            return NULL;
+        if (k > 0) {
+            cc = integer_cmp_i(po, w, -1, Py_EQ);
+            if (cc == CC_ERROR) {
+                vinfo_decref(w, po);
+                return NULL;
+            }
+            if (runtime_condition_f(po, cc)) {
+                vinfo_decref(w, po);
+                return vinfo_new(CompileTime_New(-2));
+            }
+            return w;
+        }
+    }
     return psyco_generic_call(
         po, cimpl_hash_result,
         CfReturnTypeLong | CfPyErrIfMinus1 | CfNoBlock | CfNoPython, "v", r);
@@ -1414,12 +1432,31 @@ unhashable(PsycoObject *po, PyTypeObject *tp)
     return NULL;
 }
 
+/* __hash__'s step: its result made a hash, then for hash() inlined
+   (builtin hash) the int */
+static vinfo_t *
+hash_step(PsycoObject *po, vinfo_t *r, long no, vinfo_t **saved, bool inlined)
+{
+    vinfo_t *h, *x;
+    (void)no;
+    (void)saved;
+    if (r == NULL)
+        return NULL;
+    h = hash_of_result(po, r);
+    vinfo_decref(r, po);
+    if (h == NULL || !inlined)
+        return h;
+    x = PsycoLong_FromSsize_t(po, h);
+    vinfo_decref(h, po);
+    return x;
+}
+
 static vinfo_t *
 pslot_tp_hash(PsycoObject *po, vinfo_t *self)
 {
     PyTypeObject *ts = Psyco_KnownType(self);
     PyObject *m = NULL;
-    vinfo_t *r, *h;
+    struct inline_step_s step;
     if (ts == NULL || po->pr.class_unchecked)
         goto generic;
     switch (special_method(po, ts, &ts->tp_hash, hash_name, &m)) {
@@ -1436,12 +1473,13 @@ pslot_tp_hash(PsycoObject *po, vinfo_t *self)
     }
     if (m == NULL)
         return unhashable(po, ts);
-    r = call_special(po, m, self, NULL);
-    if (r == NULL)
-        return NULL;
-    h = hash_of_result(po, r);
-    vinfo_decref(r, po);
-    return h;
+    step.fn = hash_step;
+    step.no = 0;
+    step.nsaved = 0;
+    return psyco_call_with_step(
+        po, m, self, NULL, 0, &step,
+        po->pr.inline_op == (const void *)PsycoObject_Hash &&
+            po->pr.inline_a == self);
 generic:
     return psyco_generic_call(po, slot_tp_hash,
                               CfReturnTypeLong | CfPyErrIfMinus1, "v", self);

@@ -323,7 +323,12 @@ builtin_hasattr(PsycoObject *po, vinfo_t *module, vinfo_t *vargs)
 static vinfo_t *
 builtin_hash(PsycoObject *po, vinfo_t *module, vinfo_t *obj)
 {
-    vinfo_t *res, *x = PsycoObject_Hash(po, obj);
+    vinfo_t *res, *x;
+    /* a Python __hash__ may be inlined as the call's whole result */
+    po->pr.inline_op = (const void *)PsycoObject_Hash;
+    po->pr.inline_a = obj;
+    x = PsycoObject_Hash(po, obj);
+    po->pr.inline_op = NULL;
     if (x == NULL) {
         return NULL;
     }
