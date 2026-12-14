@@ -3493,6 +3493,29 @@ psyco_codestats_buffer(const char *kind, code_t *start, code_t *end)
 DEFINEVAR _Thread_local le_compiler_t *le_compiler_here
     __attribute__((tls_model("initial-exec"))) = NULL;
 DEFINEVAR int le_compiles_open = 0;
+#if LE_GC_IN_ALLOCATION
+/* the collector's flag when the first compile opened */
+static int collecting_was;
+
+DEFINEFN void
+le_collections_hold(void)
+{
+    int *collecting = le_gc_collecting();
+    collecting_was = *collecting;
+    *collecting = 1;
+}
+
+/* Only a clear flag is put back. A set one was a collection's on another
+   thread, whose finaliser let this thread take the GIL; that collection
+   clears the flag itself when it ends, which may be before the compiles
+   here do, and setting it again then would stop collections for good. */
+DEFINEFN void
+le_collections_release(void)
+{
+    if (!collecting_was)
+        *le_gc_collecting() = 0;
+}
+#endif
 static pthread_key_t compiler_key;
 static pthread_once_t compiler_key_once = PTHREAD_ONCE_INIT;
 
