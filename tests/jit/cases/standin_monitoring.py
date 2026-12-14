@@ -268,6 +268,9 @@ def callback_calls_standins(n):
     return r, w.log
 
 
+JOINED = []
+
+
 @not_inlined
 def thread_turns_on(x):
     # the tool is turned on by another thread, while this one waits
@@ -275,6 +278,7 @@ def thread_turns_on(x):
         th = threading.Thread(target=WATCH.on)
         th.start()
         th.join()
+        JOINED.append(len(WATCH.log))
     return x * 2
 
 
@@ -286,9 +290,9 @@ def other_thread(n):
         r = list(map(thread_turns_on, range(n)))
     finally:
         w.off()
-    # the other thread's return from on() can come before or after this
-    # one goes on
-    return r, [e for e in w.log if e[2] != 'on']
+    # those from the join on: which this thread gives before depends on
+    # when the other runs
+    return r, w.log[JOINED.pop():]
 
 
 def inlined_in_standin(n):
