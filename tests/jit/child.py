@@ -19,13 +19,14 @@ calls = eval(sys.argv[5], dict(vars(mod), nan=float('nan'), inf=float('inf')))
 # those alive before them, and whether the case called lejit._core's test
 # functions meanwhile. Both start after the warm-up, so what compiling
 # makes and keeps isn't counted.
-# sys.getallocatedblocks counts the blocks LeJIT keeps freed for reuse, so
-# the leak check takes them off (blockmem.c:le_blocks_kept_count, looked up
+# sys.getallocatedblocks counts neither LeJIT's blocks, which live in pages
+# of its own, nor the memory for ids it keeps freed for reuse, so the leak
+# check adds what LeJIT gives (blockmem.c:le_blocks_counted, looked up
 # after the calls whose results count, so that a release run's process is
 # as it was before them)
 import gc
 allocs_begin = allocs_end = allocs_asked = None
-kept = int
+blocks_counted = int
 counting = sys.argv[10] == '1'
 
 
@@ -110,7 +111,7 @@ if sys.argv[8] == '1':
     # warning's display between the rounds
     clear_type_cache = (getattr(sys, '_clear_internal_caches', None) or
                         sys._clear_type_cache)
-kept = core_function('le_blocks_kept_count') or int
+blocks_counted = core_function('le_blocks_counted') or int
 warmup = int(sys.argv[7])
 for _ in range(warmup):
     if _ == warmup - 1:
@@ -157,7 +158,7 @@ while True:
         gc.collect()
         exec(COUNT_ALIVE, {'gc': gc}, counted)
         alive_before = counted['alive']
-    before = sys.getallocatedblocks() - kept()
+    before = sys.getallocatedblocks() + blocks_counted()
     gc.disable()
     if allocs_begin:
         allocs_begin()
@@ -168,13 +169,13 @@ while True:
             except Exception:
                 pass
         if _ % 10 == 9:
-            blocks[_ // 10] = sys.getallocatedblocks() - kept()
+            blocks[_ // 10] = sys.getallocatedblocks() + blocks_counted()
     allocs = allocs_end() if allocs_end else -1
     asked = allocs_asked() if allocs_asked else 0
     gc.enable()
     clear_type_cache()
     gc.collect()
-    leak = (sys.getallocatedblocks() - kept()) - before
+    leak = (sys.getallocatedblocks() + blocks_counted()) - before
     steady = abs(leak) <= slack
     if checked:
         stats = lejit._core._stats()

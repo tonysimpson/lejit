@@ -50,7 +50,10 @@ def cycle_started_after(n):
     return out
 
 
+HANDED_OFF_WHY = ('its frame goes to ceval as a generator it holds is made '
+                  'real, and the collections it makes free its compiled code')
+
 CASES = [
-    ('cycle', [(3,)], {}),
-    ('cycle_started_after', [(3,)], {}),
+    ('cycle', [(3,)], {'freed': HANDED_OFF_WHY}),
+    ('cycle_started_after', [(3,)], {'freed': HANDED_OFF_WHY}),
 ]

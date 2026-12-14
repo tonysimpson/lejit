@@ -1,7 +1,7 @@
 /*
  * The compact heap: instances kept out of CPython's object layout
  * (compact.h), after Armin Rigo's compact objects in Psyco 1.5. Blocks
- * come from the object allocator, called directly (blockmem.c); a block's
+ * come from pages of LeJIT's own (blockmem.c); a block's
  * first id() reserves memory for its real object, which it is made in,
  * so that id() is the same before and after, and gives it a weak cell,
  * through which the id names it without holding it. Item arrays and set
@@ -19,8 +19,8 @@
  * free them, counted in gc.collect()'s result (dead_free); a cycle whose
  * death something can see is made real instead, so that CPython's
  * collector frees it, running finalisers and weakref callbacks as it
- * does for its own cycles. Every block not made real is listed, so that
- * the finder finds them.
+ * does for its own cycles. The finder finds blocks by walking their
+ * pages (blockmem.c).
  */
 #include "compact.h"
 #include "Objects/pobject.h"
@@ -37,22 +37,16 @@
 
 static bool heap_ready = false;
 
-DEFINEVAR le_block_list_t le_compact_blocks;
-#define listed le_compact_blocks
-_Static_assert(offsetof(le_block_list_t, blocks) == 0,
-               "x64/ipyencoding.c:psyco_compact_new reads the list's blocks");
-
 /* a real object's head, marked to be freed (as it is aligned) */
 #define FREED ((uintptr_t)8)
-/* the list's entry for a block freed or made real */
-#define HOLE NULL
 
 #if ALL_CHECKS
 /* the word every freed block holds in its slots, and its head: untagged,
    and neither a layout nor an object. Checked builds reuse no block: each
    one freed is kept, poisoned, so that a late use is caught, and given
-   back to its class at gc.collect() or once many are kept, its poison
-   checked first (quarantine). */
+   back to its class when the finder looks at every block or once many
+   are kept, its poison checked first (quarantine). Its count word stays
+   0, as every freed block's, so the walk of the pages passes over it. */
 #define POISON ((uintptr_t)0xDEADDEADDEADDEA0)
 static void
 quarantine(le_compact_t *c, size_t size, le_block_class_t *k);
@@ -114,7 +108,7 @@ free_lists_release(void)
 #if ALL_CHECKS
     quarantine_drain();
 #endif
-    le_blocks_release();
+    le_reserves_release();
 }
 
 #define SET_TABLE_WORDS(mask) \
@@ -382,20 +376,28 @@ static const le_storage_t instance_storage, tuple_storage, list_storage,
 #define LOOKED ((uintptr_t)1 << 61)
 #define HELD ((uintptr_t)1 << 62)
 
-/* The finder looks at every block once the list has grown by half since
-   it last did, and by this many at least: cycles of blocks alone run no
-   finaliser, so only memory needs them found sooner. What only a cycle of
-   blocks holds that has a finaliser is a real object, whose making counts
-   towards CPython's own collections, after which the finder looks at the
-   blocks made since it last looked (cycle_clock). */
-#define GROWN_MIN 2000
+/* The finder looks at every block once the pages of blocks have grown by
+   half since it last did, and by this many bytes at least: cycles of
+   blocks alone run no finaliser, so only memory needs them found sooner.
+   What only a cycle of blocks holds that has a finaliser is a real
+   object, whose making counts towards CPython's own collections, after
+   which the finder looks at the blocks made since it last looked
+   (cycle_clock), and at every block after a full one. */
+#define GROWN_MIN ((size_t)1 << 18)
+/* where the pages' bytes have grown enough (heap_bytes) */
+static size_t grown_at = GROWN_MIN;
+#if ALL_CHECKS
+/* the bytes of the blocks checked builds keep from reuse (quarantine),
+   which a release build would have reused */
+static size_t quarantined_bytes = 0;
+#define heap_bytes() (le_block_bytes - quarantined_bytes)
+#else
+#define heap_bytes() le_block_bytes
+#endif
 
 static bool finding = false;      /* in cycles_find */
 static bool cycles_asked = false; /* cycles_pending is queued */
 static bool whole_asked = false;  /* and is to look at every block */
-
-static void
-set_index(le_compact_t *c, size_t i);
 
 /* a link to a block looked at taken off its count ('by' -1), or put back
    (+1) */
@@ -458,12 +460,11 @@ frame_holds(void *value, int form, int owned, void *arg)
    in, so that CPython's collector frees them, as before. */
 
 /* a dead block: its group (dead blocks linked either way are one: the
-   root's), its count while the finder keeps its place in 'meta', its
-   place in the list, and whether its group is made real */
+   root's), its count while the finder keeps its place in 'meta', and
+   whether its group is made real */
 typedef struct {
     size_t up;
     uintptr_t meta;
-    size_t index;
     bool real;
 } dead_t;
 
@@ -610,15 +611,16 @@ word_may_track(uintptr_t w)
            (!PyTuple_CheckExact(o) || LE_GC_IS_TRACKED(o));
 }
 
-/* whether a dict made of block c's fixed part, of layout l, would be
-   tracked */
+/* whether a dict made of block c's fixed part, of layout l, from slot
+   'first' on, would be tracked */
 static bool
-dict_tracked(le_compact_t *c, le_layout_t *l)
+dict_tracked(le_compact_t *c, le_layout_t *l, int first)
 {
     uint32_t left;
     if (!dicts_tracked_by_value)
         return true;
-    for (left = l->refs; left != 0; left &= left - 1)
+    for (left = l->refs & ~(((uint32_t)1 << first) - 1); left != 0;
+         left &= left - 1)
         if (word_may_track(c->slots[__builtin_ctz(left)]))
             return true;
     return false;
@@ -649,12 +651,19 @@ dead_counted(le_compact_t *c)
     if (st == &tuple_storage)
         return tuple_tracked(c, l);
     if (st == &dict_storage)
-        return dict_tracked(c, l);
+        return dict_tracked(c, l, 0);
     if (st == &dict_table_storage)
         return dict_table_tracked(c);
-    if (st == &instance_storage)
-        return PyType_IS_GC(l->tp) + (le_instance_fills_dict(l->tp) &&
-                                      l->nset > 0 && dict_tracked(c, l));
+    if (st == &instance_storage) {
+        /* members __slots__ gave it come first, and are no dict's */
+        int s, first;
+        if (l->nset == 0 || !le_instance_fills_dict(l->tp))
+            return PyType_IS_GC(l->tp);
+        first = le_instance_members(l->tp);
+        for (s = first; s < l->nslots && !LE_SLOT_SET(l, s); s++);
+        return PyType_IS_GC(l->tp) +
+               (s < l->nslots && dict_tracked(c, l, first));
+    }
     return 1;
 }
 
@@ -733,7 +742,6 @@ dead_free(le_compact_t **dead, size_t n)
     for (i = 0; i < n; i++) {
         d[i].up = i;
         d[i].meta = dead[i]->meta;
-        d[i].index = LE_COMPACT_INDEX(dead[i]->head);
         d[i].real = block_death_seen(dead[i]);
         dead[i]->meta = i;
         dead[i]->head |= LOOKED;
@@ -755,10 +763,11 @@ dead_free(le_compact_t **dead, size_t n)
         if (!d[i].real)
             freed_counted += dead_counted(dead[i]);
     }
+    /* no page is given back meanwhile: a block freed as another let go
+       of it is at count 0 */
     for (i = 0; i < n; i++) {
         le_compact_t *c = dead[i];
-        /* not freed yet as another let go of it */
-        if (d[i].real || listed.blocks[d[i].index] != c)
+        if (d[i].real || c->meta == 0)
             continue;
         c->meta++;
         dead_clear(c);
@@ -768,54 +777,11 @@ dead_free(le_compact_t **dead, size_t n)
         if (d[i].real)
             dead[nreal++] = dead[i];
         else
-            LE_VERIFY(listed.blocks[d[i].index] != dead[i]
+            LE_VERIFY(dead[i]->meta == 0
                           ? (void)0
                           : Py_FatalError("lejit: a dead block not freed"));
     free(d);
     return nreal;
-}
-
-/* the list from 'from' to 'to' without its holes, from 'at' on; where it
-   ends */
-static size_t
-squeeze(size_t from, size_t to, size_t at)
-{
-    size_t i;
-    for (i = from; i < to; i++)
-        if (listed.blocks[i] != HOLE) {
-            set_index(listed.blocks[i], at);
-            listed.blocks[at++] = listed.blocks[i];
-        }
-    return at;
-}
-
-/* the list without its holes: its young part, or all of it ('whole') */
-static void
-list_squeeze(bool whole)
-{
-    size_t old = whole ? squeeze(0, listed.young, 0) : listed.young;
-    size_t end = squeeze(listed.young, listed.nblocks, old);
-    listed.holes -= listed.nblocks - end;
-    listed.nblocks = end;
-    listed.young = old;
-}
-
-/* how many more blocks are listed before the finder looks at every block */
-static size_t
-growth(void)
-{
-    return listed.at_whole / 2 > GROWN_MIN ? listed.at_whole / 2 : GROWN_MIN;
-}
-
-/* where LeBlock_New is next called: once the list has grown, or is
-   full; above its count but where it is full */
-static void
-limit_set(void)
-{
-    size_t at = listed.at_whole + growth() + listed.holes;
-    if (at <= listed.nblocks)
-        at = listed.nblocks + growth();
-    listed.limit = at < listed.room ? at : listed.room;
 }
 
 static void
@@ -834,9 +800,36 @@ cycles_ask(bool whole)
     PyErr_Restore(t, v, tb);
 }
 
+/* the blocks the finder looks at: those not made real */
+typedef struct {
+    le_compact_t **at;
+    size_t n, room;
+    bool failed; /* out of memory */
+} found_t;
+
+static void
+found_add(le_compact_t *c, void *arg)
+{
+    found_t *f = arg;
+    if ((c->head & LE_COMPACT_TAG) || f->failed)
+        return;
+    if (f->n == f->room) {
+        size_t more = f->room * 2 + 1024;
+        le_compact_t **at = realloc(f->at, more * sizeof(*at));
+        if (at == NULL) {
+            f->failed = true;
+            return;
+        }
+        f->at = at;
+        f->room = more;
+    }
+    f->at[f->n++] = c;
+}
+
 /* Trial deletion, as CPython's collector does it (Neil Schemenauer's and
-   Tim Peters's), over the blocks made since it last looked, or over every
-   block ('whole'). A block whose count the links from the blocks looked at
+   Tim Peters's), over the blocks made since it last looked, as far as
+   the pages tell (blockmem.h:le_blocks_visit), or over every block
+   ('whole'). A block whose count the links from the blocks looked at
    don't explain is held from outside them: by compiled code, C, or an
    older block. It is held, with every block it reaches, and so is every
    block a compiled frame of this thread holds, as the frame may not count
@@ -850,24 +843,25 @@ static void
 cycles_find(bool whole)
 {
     le_compact_t **looked;
+    found_t found = {NULL, 0, 0, false};
     held_t held;
     size_t n, i, ngarbage = 0;
     if (!heap_ready || finding)
         return;
     finding = true;
     le_signals_onstack();
-    n = listed.nblocks - (whole ? 0 : listed.young);
+    le_blocks_visit(!whole, found_add, &found);
+    n = found.n;
     /* out of memory: nothing found this time */
-    looked = n > 0 ? malloc(2 * n * sizeof(*looked)) : NULL;
-    if (looked != NULL) {
+    looked = n > 0 && !found.failed
+                 ? realloc(found.at, 2 * n * sizeof(*looked))
+                 : NULL;
+    if (looked == NULL)
+        free(found.at);
+    else {
         held.stack = looked + n;
         held.n = 0;
-        n = 0;
-        for (i = whole ? 0 : listed.young; i < listed.nblocks; i++)
-            if (listed.blocks[i] != HOLE) {
-                listed.blocks[i]->head |= LOOKED;
-                looked[n++] = listed.blocks[i];
-            }
+        for (i = 0; i < n; i++) looked[i]->head |= LOOKED;
         for (i = 0; i < n; i++) block_links(looked[i], count_by, (void *)-1L);
         for (i = 0; i < n; i++)
             if (looked[i]->meta != 0)
@@ -899,11 +893,16 @@ cycles_find(bool whole)
         for (i = 0; i < ngarbage; i++) le_compact_drop(looked[i]);
         free(looked);
     }
-    list_squeeze(whole);
-    listed.young = listed.nblocks;
+#if ALL_CHECKS
+    /* the pages settled see every freed block on its free list */
     if (whole)
-        listed.at_whole = listed.nblocks;
-    limit_set();
+        quarantine_drain();
+#endif
+    le_blocks_looked(whole);
+    if (whole)
+        grown_at =
+            heap_bytes() +
+            (heap_bytes() / 2 > GROWN_MIN ? heap_bytes() / 2 : GROWN_MIN);
     finding = false;
 }
 
@@ -915,6 +914,8 @@ cycles_find(bool whole)
    CPython empties its own. */
 static PyObject *cycle_clock = NULL;
 static bool release_asked = false;
+/* a lister runs, which has looked at every block first (before_lister) */
+static bool lister_looked = false;
 
 static int
 clock_traverse(PyObject *self, visitproc visit, void *arg)
@@ -926,7 +927,7 @@ clock_traverse(PyObject *self, visitproc visit, void *arg)
         return 0;
     if (le_gc_collecting_all())
         release_asked = true;
-    cycles_ask(false);
+    cycles_ask(release_asked && !lister_looked);
     return 0;
 }
 
@@ -1059,6 +1060,7 @@ lister_before(int which, PyObject *generation)
     g = which == LISTER_COLLECT ? collect_generation(generation) : -1;
     freed_counted = 0;
     before_lister(which, g == 2);
+    lister_looked = true;
     return g;
 }
 
@@ -1069,6 +1071,8 @@ static PyObject *
 lister_after(int which, long g, PyObject *r)
 {
     Py_ssize_t i;
+    if (which != LISTER_STATS)
+        lister_looked = false;
     if (which == LISTER_COLLECT && g == 2)
         le_collect_at_gc_collect(false);
     if (r == NULL)
@@ -1487,6 +1491,10 @@ layout_of(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
     Py_ssize_t s;
     le_layout_t *l, **more;
     le_formats_t *k = NULL;
+    /* members keep no order */
+    if (keys == NULL && storage_of(tp, NULL) == &instance_storage &&
+        (tp->tp_flags & Py_TPFLAGS_HEAPTYPE) && le_instance_in_members(tp))
+        order = 0;
     if (has_formats(tp)) {
         k = formats_of(tp, keys, true);
         if (k == NULL) {
@@ -1835,7 +1843,7 @@ layout_reserves(le_layout_t *l)
         l->storage != &weakref_storage)
         l->rsize = real_size(l, &l->presize);
     /* where there is no memory for its class, an id makes it real */
-    if (l->rsize != 0 && (l->rcls = le_block_class(l->rsize)) == NULL) {
+    if (l->rsize != 0 && (l->rcls = le_reserve_class(l->rsize)) == NULL) {
         PyErr_Clear();
         l->rsize = 0;
     }
@@ -1983,76 +1991,14 @@ le_compact_id_real(le_compact_t *cell)
     return 0;
 }
 
-static void
-set_index(le_compact_t *c, size_t i)
-{
-    if (!(c->head & LE_COMPACT_TAG))
-        c->head =
-            (c->head & ~LE_INDEX_MASK) | ((uintptr_t)i << LE_INDEX_SHIFT);
-}
-
-/* entry i of the list let go: a hole, or gone where it was the last */
-static inline void
-list_hole(size_t i)
-{
-    listed.blocks[i] = HOLE;
-    listed.holes++;
-    while (listed.nblocks > 0 && listed.blocks[listed.nblocks - 1] == HOLE) {
-        listed.nblocks--;
-        listed.holes--;
-    }
-    if (listed.young > listed.nblocks)
-        listed.young = listed.nblocks;
-}
-
-/* block c, not made real, leaves the list, as it is made real or freed:
-   only blocks not made real hold links, which the cycle finder follows */
-static inline void
-list_leave(le_compact_t *c)
-{
-    size_t i = LE_COMPACT_INDEX(c->head);
-    LE_VERIFY(i < listed.nblocks && listed.blocks[i] == c
-                  ? (void)0
-                  : Py_FatalError("lejit: a compact block not at its place "
-                                  "in the list"));
-    list_hole(i);
-}
-
-/* the list at its limit: the finder asked to look at every block where
-   the blocks listed grew by half since it last did, and, where the list is
-   full, its holes squeezed out where they are half of it, else the list
-   grown; 0, or -1 with a MemoryError */
-static int
-list_limit(void)
-{
-    if (listed.nblocks - listed.holes >= listed.at_whole + growth())
-        cycles_ask(true);
-    if (listed.nblocks == listed.room && listed.holes >= listed.room / 2)
-        list_squeeze(true);
-    if (listed.nblocks == listed.room) {
-        size_t more = listed.room * 2 + 1024;
-        le_compact_t **b = realloc(listed.blocks, more * sizeof(*b));
-        if (b == NULL) {
-            PyErr_NoMemory();
-            return -1;
-        }
-        listed.blocks = b;
-        listed.room = more;
-    }
-    limit_set();
-    return 0;
-}
-
-/* block c, of layout l, its words anything, born: its slot words 0, in
-   the list, of a count of one */
+/* block c, of layout l, its words anything, born: its slot words 0, of
+   a count of one */
 static le_compact_t *
 block_born(le_compact_t *c, le_layout_t *layout)
 {
     memset(c->slots, 0, (block_size(layout) - 3) * sizeof(uintptr_t));
     c->id = 0;
-    c->head =
-        (uintptr_t)layout | ((uintptr_t)listed.nblocks << LE_INDEX_SHIFT);
-    listed.blocks[listed.nblocks++] = c;
+    c->head = (uintptr_t)layout;
     c->meta = 1;
     return c;
 }
@@ -2063,10 +2009,10 @@ LeBlock_New(le_layout_t *layout)
     le_compact_t *c;
     if (!heap_ready)
         heap_init();
-    if (listed.nblocks == listed.limit && list_limit() < 0)
-        return NULL;
     if ((c = le_block_alloc(layout->cls)) == NULL)
         return NULL;
+    if (heap_bytes() >= grown_at)
+        cycles_ask(true);
     /* its maker's reference */
     return block_born(c, layout);
 }
@@ -2314,7 +2260,6 @@ weakref_forward(le_compact_t *w, PyObject *rw)
     ((PyWeakReference *)rw)->hash = (Py_hash_t)w->slots[LE_WEAKREF_HASH];
     memset(w->slots, 0, LE_WEAKREF_SLOTS * sizeof(uintptr_t));
     LE_STAT(le_stat_blocks_real++);
-    list_leave(w);
     head_real(w, weakref_layout, rw);
     Py_XDECREF(callback);
     if (cell != 0)
@@ -2638,7 +2583,6 @@ real_of(le_compact_t *c, le_fill_t *f)
     if (c->head & LE_COMPACT_TAG)
         return r;
     LE_STAT(le_stat_blocks_real++);
-    list_leave(c);
     /* the block keeps this reference: compact instances that refer to it
        find the real object through it */
     head_real(c, layout, r);
@@ -2654,7 +2598,6 @@ DEFINEFN int
 le_compact_made_real(le_compact_t *c, PyObject *r)
 {
     LE_STAT(le_stat_blocks_real++);
-    list_leave(c);
     head_real(c, LAYOUT_OF(c), r);
     return 0;
 }
@@ -2897,7 +2840,6 @@ standin_real(le_compact_t *c, le_layout_t *l)
     if (!ok)
         return NULL;
     LE_STAT(le_stat_blocks_real++);
-    list_leave(c);
     head_real(c, l, own);
     local[0].c = c;
     local[0].layout = l;
@@ -2978,12 +2920,11 @@ id_release(le_compact_t *c, le_layout_t *l)
 }
 
 /* block c, not made real, of layout l, its count zero and what it held
-   let go: off the list, its reservation given back and its cell let go,
-   and back to its class */
+   let go: its reservation given back and its cell let go, and back to its
+   class */
 static inline void
 block_release(le_compact_t *c, le_layout_t *l)
 {
-    list_leave(c);
     if (c->id != 0)
         id_release(c, l);
 #if ALL_CHECKS
@@ -3604,7 +3545,7 @@ le_list_widen(le_compact_list_t *c, le_layout_t *to)
         array_give(c->items, c->allocated);
         c->items = items;
     }
-    c->head = (uintptr_t)to | (c->head & LE_INDEX_MASK);
+    c->head = (uintptr_t)to;
     return 0;
 }
 
@@ -4957,7 +4898,7 @@ set_widen(le_compact_set_t *c)
     PyMem_Free(boxed);
     ids_give(c->ids, n);
     c->ids = NULL;
-    c->head = (uintptr_t)to | (c->head & LE_INDEX_MASK);
+    c->head = (uintptr_t)to;
     return 0;
 }
 
@@ -6155,13 +6096,8 @@ quarantine(le_compact_t *c, size_t size, le_block_class_t *k)
     }
     kept[nkept].c = c;
     kept[nkept].cls = k;
+    quarantined_bytes += k->size;
     kept[nkept++].size = size;
-}
-
-DEFINEFN long
-le_blocks_quarantined(void)
-{
-    return (long)nkept;
 }
 
 /* each block kept, its poison checked, given back */
@@ -6182,6 +6118,7 @@ quarantine_drain(void)
         le_block_free(kept[j].cls, c);
     }
     nkept = 0;
+    quarantined_bytes = 0;
 }
 
 static const char *const kind_names[LE_SLOT_KINDS] = {
@@ -6298,7 +6235,7 @@ not_live(le_compact_t *c)
     }
     if (!is_layout(a))
         return "its head is neither a layout nor an object";
-    if (head & ~(LE_INDEX_MASK | (uintptr_t)0xFFFFFFFF))
+    if (head & ~(uintptr_t)0xFFFFFFFF)
         return "stray bits in its head";
     return NULL;
 }
@@ -6569,25 +6506,33 @@ refs_see(uintptr_t w, void *unused)
     refs_count(w);
 }
 
+static void
+count_block(le_compact_t *c, void *n)
+{
+    if (!(c->head & LE_COMPACT_TAG))
+        ++*(size_t *)n;
+}
+
+static void
+verify_links(le_compact_t *c, void *op)
+{
+    if (c->head & LE_COMPACT_TAG)
+        return;
+    le_verify_block(c, op);
+    block_links(c, refs_see, NULL);
+}
+
 DEFINEFN void
 le_verify_heap(const char *op)
 {
-    size_t i, n = listed.nblocks, size;
+    size_t i, n = 0, size;
+    le_blocks_visit(false, count_block, &n);
     for (size = 64; size < n * 4; size *= 2);
     refs_table = calloc(size, sizeof(*refs_table));
     if (refs_table == NULL)
         return;
     refs_mask = size - 1;
-    for (i = 0; i < listed.nblocks; i++) {
-        le_compact_t *c = listed.blocks[i];
-        if (c == HOLE)
-            continue;
-        le_verify_block(c, op);
-        if (LE_COMPACT_INDEX(c->head) != i)
-            fail(op, c, NULL, "listed at %lu, its head says %lu",
-                 (unsigned long)i, (unsigned long)LE_COMPACT_INDEX(c->head));
-        block_links(c, refs_see, NULL);
-    }
+    le_blocks_visit(false, verify_links, (void *)op);
     for (i = 0; i <= refs_mask; i++) {
         le_compact_t *b = refs_table[i].block;
         if (b != NULL && LE_COMPACT_COUNT(b) < refs_table[i].refs)

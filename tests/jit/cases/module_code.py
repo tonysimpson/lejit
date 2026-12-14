@@ -268,6 +268,17 @@ x = 1
 result = sorted(k for k in locals() if not k.startswith('__'))
 ''')
 
+# a display whose keys are tuples of names loaded each time, as
+# sympy.polys.rootisolation's tables: each item's type is found once, before
+# the dict is made, not by starting the display again for each key
+module('tuple_key_display', '''
+A = 'A'
+B = 'B'
+d = {''' + ', '.join('(A, B, %d): %d' % (i, i) for i in range(12)) + '''}
+e = {''' + ', '.join('(A, %d): B' % i for i in range(12)) + '''}
+result = sorted(d.items()), sorted(e.items())
+''')
+
 # the same code run with locals of its own, as exec and class bodies do:
 # its names are the locals mapping's
 SEPARATE = compile('''
@@ -454,6 +465,7 @@ CASES = [
     ('name_shadows_a_builtin', [()], {}),
     ('import_sees_its_locals', [()], {}),
     ('traceback_lines', [()], {}),
+    ('tuple_key_display', [()], {}),
     ('locals_named', [()],
      {'interpreted': 'names locals(), which inside a comprehension shows '
                      'the frame\'s own locals on 3.12+'}),

@@ -28,4 +28,11 @@ PsycoSlice_Unpack(PsycoObject *po, vinfo_t *slice, vinfo_t **pstart,
 EXTERNFN int
 PsycoSlice_UnpackStep(PsycoObject *po, vinfo_t *slice, vinfo_t **pstart,
                       vinfo_t **pstop, long *pstep);
+
+/* _PyEval_SliceIndex of a bound that is None ('dflt') or an int (a
+   subclass too, read without calling it): a new reference to the
+   Py_ssize_t word in *pw. Returns 1; 0 for anything else, which calls
+   nothing; -1 on error or promotion. */
+EXTERNFN int
+PsycoSlice_Index(PsycoObject *po, vinfo_t *v, Py_ssize_t dflt, vinfo_t **pw);
 #endif /* _PSY_SLICEOBJECT_H */

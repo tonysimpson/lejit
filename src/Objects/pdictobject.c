@@ -2,6 +2,7 @@
 #include "../compact.h"
 #include "pmethodobject.h"
 #include "ptupleobject.h"
+#include "pexcobject.h"
 #include "punicodeobject.h"
 /* LE_GC_IS_TRACKED */
 #include "../mechanisms/store_gc.h"
@@ -885,27 +886,53 @@ unhashable_wrap_found(void)
     return found;
 }
 
-static vinfo_t *
-dict_hash(PsycoObject *po, vinfo_t *key)
+/* key's type where known, found str by a guard where it can be, as a
+   dict's keys are most often str: in '*tk', NULL where not known; false
+   on an error */
+static bool
+key_type(PsycoObject *po, vinfo_t *key, PyTypeObject **tk)
 {
-    /* a str's or bytes' hash runs no Python: a call that may would make
-       the frame's virtual values real */
-    PyTypeObject *tk = Psyco_KnownType(key);
-    vinfo_t *h;
-    if (tk == NULL && !PsycoInstance_IsCompact(key)) {
-        /* a dict's keys are most often str: guarded */
+    *tk = Psyco_KnownType(key);
+    if (*tk == NULL && !PsycoInstance_IsCompact(key)) {
         vinfo_t *vt = psyco_get_field(po, key, OB_type);
         condition_code_t cc =
             vt == NULL ? CC_ERROR
                        : integer_cmp_i(po, vt, (long)&PyUnicode_Type, Py_EQ);
         vinfo_xdecref(vt, po);
         if (cc == CC_ERROR)
-            return NULL;
+            return false;
         if (runtime_condition_t(po, cc)) {
             Psyco_AssertType(po, key, &PyUnicode_Type);
-            tk = &PyUnicode_Type;
+            *tk = &PyUnicode_Type;
         }
     }
+    return true;
+}
+
+DEFINEFN bool
+PsycoDict_KeyTypesKnown(PsycoObject *po, vinfo_t *key)
+{
+    PyTypeObject *tk;
+    if (!table_form_on())
+        return true;
+    if (!key_type(po, key, &tk))
+        return false;
+    if (tk == NULL)
+        tk = Psyco_NeedType(po, key);
+    if (tk == NULL)
+        return false;
+    return tk != &PyTuple_Type || PsycoTuple_HashTypesKnown(po, key);
+}
+
+static vinfo_t *
+dict_hash(PsycoObject *po, vinfo_t *key)
+{
+    /* a str's or bytes' hash runs no Python: a call that may would make
+       the frame's virtual values real */
+    PyTypeObject *tk;
+    vinfo_t *h;
+    if (!key_type(po, key, &tk))
+        return NULL;
     if (tk == &PyUnicode_Type && !is_virtualtime(key->source)) {
         /* the hash a str caches, where it has one */
         condition_code_t cc;
@@ -1189,10 +1216,12 @@ done:
 
 /* table_find, its probe's first index slot compiled: an empty slot is a
    miss, and an entry holding key's own word is found, as CPython's probe
-   finds them before comparing; anything else goes on in table_find */
+   finds them before comparing; anything else goes on in table_find. With
+   'fresh' (a display's keys, most often new) the empty slot is the one
+   expected, so a display's keys respawn only where they collide */
 static vinfo_t *
 table_find_first(PsycoObject *po, vinfo_t *v, vinfo_t *key, vinfo_t *hash,
-                 vinfo_t **pword, bool store)
+                 vinfo_t **pword, bool store, bool fresh)
 {
     vinfo_t *t, *mask, *i, *ix, *sk;
     condition_code_t cc;
@@ -1213,7 +1242,7 @@ table_find_first(PsycoObject *po, vinfo_t *v, vinfo_t *key, vinfo_t *hash,
     cc = integer_cmp_i(po, ix, LE_DKIX_EMPTY, Py_EQ);
     if (cc == CC_ERROR)
         goto fail;
-    if (runtime_condition_f(po, cc)) {
+    if (fresh ? runtime_condition_t(po, cc) : runtime_condition_f(po, cc)) {
         vinfo_decref(ix, po);
         return vinfo_new(CompileTime_New(-1));
     }
@@ -1404,18 +1433,11 @@ table_wanted(vinfo_t *v)
                              Psyco_KnownType(v) == &PyDict_Type));
 }
 
-/* KeyError(key), as _PyErr_SetKeyError raises it */
-static void
-cimpl_key_error(PyObject *key)
-{
-    _PyErr_SetKeyError(key);
-}
-
+/* KeyError(key), virtual: made only if something looks at it */
 static vinfo_t *
 key_error(PsycoObject *po, vinfo_t *key)
 {
-    psyco_generic_call(po, cimpl_key_error, CfReturnTypeVoid | CfPyErrAlways,
-                       "v", key);
+    PsycoException_RaiseNew(po, PyExc_KeyError, key);
     return NULL;
 }
 
@@ -1440,7 +1462,7 @@ table_read(PsycoObject *po, vinfo_t *v, vinfo_t *key, int op, vinfo_t *dflt)
         vinfo_xdecref(word, po);
         return k < 0 ? NULL : PSYCO_ITEM_REAL;
     }
-    ix = table_find_first(po, v, key, hash, &word, false);
+    ix = table_find_first(po, v, key, hash, &word, false, false);
     vinfo_decref(hash, po);
     if (ix == NULL || ix == PSYCO_ITEM_REAL) {
         vinfo_xdecref(word, po);
@@ -1536,15 +1558,19 @@ table_replace(PsycoObject *po, vinfo_t *v, vinfo_t *ix, vinfo_t *vw)
     return VINFO_OK;
 }
 
-/* d[key] = value: VINFO_OK */
+/* d[key] = value: VINFO_OK; 'fresh' for a display's store */
 static vinfo_t *
-table_store(PsycoObject *po, vinfo_t *v, vinfo_t *key, vinfo_t *value)
+table_store(PsycoObject *po, vinfo_t *v, vinfo_t *key, vinfo_t *value,
+            bool fresh)
 {
     vinfo_t *hash, *word, *ix, *vw = NULL, *r = NULL;
     condition_code_t cc;
     bool fused = fusing_taken(po) == 2;
     int k;
-    /* making the value ready may run code: first */
+    /* hashing the key promotes types, which restarts the instruction:
+       before making the value ready, which may run code */
+    if (!PsycoDict_KeyTypesKnown(po, key))
+        return NULL;
     if (!PsycoCompact_Ready(po, value))
         return NULL;
     k = table_form(po, v);
@@ -1558,7 +1584,7 @@ table_store(PsycoObject *po, vinfo_t *v, vinfo_t *key, vinfo_t *value)
     }
     ix = fused ? table_recorded(po, v, word) : VINFO_OK;
     if (ix == VINFO_OK)
-        ix = table_find_first(po, v, key, hash, &word, true);
+        ix = table_find_first(po, v, key, hash, &word, true, fresh);
     if (ix == NULL || ix == PSYCO_ITEM_REAL) {
         r = ix;
         goto done;
@@ -1706,7 +1732,9 @@ DEFINEFN
 bool
 PsycoDict_TableStore(PsycoObject *po, vinfo_t *d, vinfo_t *key, vinfo_t *value)
 {
-    vinfo_t *r = table_store(po, d, key, value);
+    vinfo_t *r = table_store(po, d, key, value, true);
+    if (r != NULL)
+        PsycoTuple_CompactDone(po, key);
     /* a display's dict joins the frame only once made: a call while it
        is filled, finding no compact instance there, said none was */
     po->pr.instances = 1;
@@ -2603,6 +2631,29 @@ store_found(PyDictObject *mp, PyObject *key, Py_ssize_t ix, PyObject *value)
     return 0;
 }
 
+/* 'missing': a key a subscript didn't find, whose KeyError compiled code
+   raises virtual; a value no dict holds, as nothing else can reach it */
+static PyObject key_missing = {.ob_refcnt = 1, .ob_type = &PyBaseObject_Type};
+
+static PyObject *
+missing(void)
+{
+    Py_INCREF(&key_missing);
+    return &key_missing;
+}
+
+/* d[k] for an exact dict and a key whose hash and compare run no Python
+   (an exact int): the value, or 'missing' */
+static PyObject *
+cimpl_dict_getitem_known(PyObject *mp, PyObject *key)
+{
+    PyObject *value = PyDict_GetItemWithError(mp, key);
+    if (value == NULL)
+        return PyErr_Occurred() ? NULL : missing();
+    Py_INCREF(value);
+    return value;
+}
+
 /* 'record': the get of a fused pair */
 static PyObject *
 cimpl_dictstr_getitem(PyDictObject *mp, PyObject *key, long record)
@@ -2617,10 +2668,8 @@ cimpl_dictstr_getitem(PyDictObject *mp, PyObject *key, long record)
         return dict_subscript_fn((PyObject *)mp, key);
     if (ix == -3)
         return NULL;
-    if (ix < 0) {
-        _PyErr_SetKeyError(key); /* dict_subscript's KeyError */
-        return NULL;
-    }
+    if (ix < 0)
+        return missing(); /* dict_subscript's KeyError, raised virtual */
     if (record)
         remember(mp, key, ix);
     Py_INCREF(value);
@@ -2871,6 +2920,18 @@ unless_needed(PsycoObject *po, vinfo_t *r, long sentinel, bool *need)
     return r;
 }
 
+/* r, a subscript's result, or NULL with the virtual KeyError(key) raised
+   on the branch where it is 'missing' */
+static vinfo_t *
+unless_missing(PsycoObject *po, vinfo_t *r, vinfo_t *key)
+{
+    bool miss;
+    r = unless_needed(po, r, (long)&key_missing, &miss);
+    if (miss)
+        return key_error(po, key);
+    return r;
+}
+
 #define PROBE_FLAGS (CfNoPython | CfNoBlock)
 
 /* each: the probe of k, a view or a case map; NULL (or false) with *need
@@ -2970,9 +3031,11 @@ PsycoDict_StrGetItem(PsycoObject *po, vinfo_t *mp, vinfo_t *key, bool record)
     }
     if (!PsycoUnicode_ForceKey(po, key))
         return NULL;
-    return psyco_generic_call(po, cimpl_dictstr_getitem,
-                              CfCommonNewRefPyObject, "vvl", mp, key,
-                              (long)record);
+    return unless_missing(
+        po,
+        psyco_generic_call(po, cimpl_dictstr_getitem, CfCommonNewRefPyObject,
+                           "vvl", mp, key, (long)record),
+        key);
 }
 
 DEFINEFN
@@ -3056,6 +3119,14 @@ pdict_subscript(PsycoObject *po, vinfo_t *mp, vinfo_t *key)
         if (e == -1 && !compute_vinfo(mp, po))
             return NULL;
     }
+    if (Psyco_KnownType(mp) == &PyDict_Type &&
+        Psyco_KnownType(key) == &PyLong_Type)
+        return unless_missing(
+            po,
+            psyco_generic_call(po, cimpl_dict_getitem_known,
+                               CfCommonNewRefPyObject | CfNoPython, "vv", mp,
+                               key),
+            key);
     if (!PsycoDict_StrKey(mp, key))
         return psyco_generic_call(po, dict_subscript_fn,
                                   CfCommonNewRefPyObject, "vv", mp, key);
@@ -3157,8 +3228,10 @@ pdict_ass_sub(PsycoObject *po, vinfo_t *mp, vinfo_t *key, vinfo_t *value)
         }
     }
     if (table_wanted(mp)) {
-        vinfo_t *r = value != NULL ? table_store(po, mp, key, value)
+        vinfo_t *r = value != NULL ? table_store(po, mp, key, value, false)
                                    : table_take(po, mp, key, TABLE_DEL, NULL);
+        if (r != NULL)
+            PsycoTuple_CompactDone(po, key);
         if (r != PSYCO_ITEM_REAL)
             return r;
     }

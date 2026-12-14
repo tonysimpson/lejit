@@ -505,7 +505,7 @@ psyco_compact_new(PsycoObject *po, le_layout_t *layout);
    (blockmem.h); its first word not written; the flags set by testing it,
    zero where there is no memory. */
 EXTERNFN vinfo_t *
-psyco_reserve_take(PsycoObject *po, le_block_class_t *cls);
+psyco_reserve_take(PsycoObject *po, le_reserve_class_t *cls);
 /* the word w of a compact instance's object slot at 'offset' in 'block',
    read as a real object: tested inline, then made compact in its place
    where compiled code alone holds it (pobject.h:le_slot_take_back); the

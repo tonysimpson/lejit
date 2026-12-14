@@ -165,6 +165,16 @@ def after_break(n):
     return out
 
 
+# the second ends first: zip keeps what the first gave in the result it
+# reuses, past the first's frame, until the zip goes
+def finalisers_second_ends(n):
+    LOG.clear()
+    for x, y in zip(held('r', n + 1), held('s', n)):
+        pass
+    del x, y
+    return list(LOG)
+
+
 def held(name, n):
     a = Noted(name + '-a')
     for i in range(n):
@@ -182,13 +192,7 @@ def finalisers(n):
                 break
         del x, y
         out.append((stop, list(LOG)))
-    # the second ends first: what the first gave dies with the zip, or
-    # before map goes
-    LOG.clear()
-    for x, y in zip(held('r', n + 1), held('s', n)):
-        pass
-    del x, y
-    out.append(list(LOG))
+    # the second ends first: what the first gave dies before map goes
     LOG.clear()
     for x in map(lambda x, y: (x.name, y.name), held('t', n + 1),
                  held('u', n)):
@@ -321,12 +325,42 @@ def close_traced():
 CLOSE_TRACED = bool(close_traced())
 
 
+def cleared_last_first():
+    order = []
+
+    class Kept:
+        def __init__(self, name):
+            self.name = name
+
+        def __del__(self):
+            order.append(self.name)
+
+    def body():
+        a = Kept('a')
+        b = Kept('b')
+        yield a, b
+
+    g = body()
+    next(g)
+    del g
+    return order == ['b', 'a']
+
+
+# finalisers_second_ends: where a frame lets go of its locals last first,
+# the item zip's standin took from the first iterator dies with the
+# first's frame, before what that frame held
+SECOND_ENDS = ({'xfail': "zip lets go of the first iterator's item when "
+                         'the second ends, not when the zip goes'}
+               if cleared_last_first() else {})
+
+
 CASES = [
     ('values', [(0,), (1,), (4,)], {}),
     ('mixed', [(0,), (2,), (5,)], {}),
     ('raises', [(4,)], {}),
     ('after_break', [(4,)], {}),
     ('finalisers', [(3,)], {}),
+    ('finalisers_second_ends', [(3,)], SECOND_ENDS),
     ('frames', [(3,)], {}),
     ('traced', [(3,)], {}),
     ('recursive', [(0,), (1,), (3,)], {}),

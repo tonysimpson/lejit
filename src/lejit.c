@@ -42,10 +42,12 @@ initialize_all_files(void)
     psy_rangeobject_init();
     psy_setobject_init();
     psy_sliceobject_init();
+    psy_excobject_init();
     psy_tupleobject_init();
     psy_typeobject_init();
     psy_convert_init();
     psy_unicodeobject_init();
+    psy_searchobject_init();
     psy_weakrefobject_init();
     psyco_initmath();
     codemanager_init();

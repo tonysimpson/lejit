@@ -46,7 +46,7 @@ le_verify_meta(le_compact_t *c);
    code reads or has stored; le_verify_item, item i of list block c, the
    same. le_verify_unlink: the block of tagged word w
    loses a count. le_verify_free: block c, freed where its count is zero.
-   le_verify_heap: every block listed, and each count at least the slots
+   le_verify_heap: every block in the pages, and each count at least the slots
    that refer to its block. 'op' names the operation. Nothing in a release
    build. */
 #if ALL_CHECKS
@@ -191,6 +191,7 @@ le_format_join(int a, int b)
 typedef struct le_block_ops_s le_block_ops_t;
 typedef struct le_storage_s le_storage_t;
 typedef struct le_block_class_s le_block_class_t;
+typedef struct le_reserve_class_s le_reserve_class_t;
 typedef struct {
     PyTypeObject *tp;
     Py_ssize_t nslots;
@@ -198,7 +199,7 @@ typedef struct {
     uintptr_t raw;
     le_block_class_t *cls;
     size_t rsize, presize;
-    le_block_class_t *rcls;
+    le_reserve_class_t *rcls;
     unsigned char kinds[LE_LAYOUT_SLOTS_MAX];
     bool deprecated; /* its class's formats are wider now */
     bool objects;    /* whether a slot of the fixed part holds a reference */
@@ -333,14 +334,8 @@ typedef struct {
 EXTERNVAR le_layout_t *le_list_layouts[LE_LIST_KINDS];
 
 #define LE_COMPACT_TAG 1
-/* A head that is a layout keeps the block's place in the list of blocks
-   (le_compact_blocks) in bits 32 to 60, so a freed block leaves it at
-   once. */
-/* Bits 61 and 62 are the cycle finder's while it looks, when no other
-   code runs (compact.c:cycles_find). */
-#define LE_INDEX_SHIFT 32
-#define LE_INDEX_MASK ((((uintptr_t)1 << 29) - 1) << LE_INDEX_SHIFT)
-#define LE_COMPACT_INDEX(head) (((head) & LE_INDEX_MASK) >> LE_INDEX_SHIFT)
+/* Bits 61 and 62 of a head that is a layout are the cycle finder's while
+   it looks, when no other code runs (compact.c:cycles_find). */
 /* What a block laid out by its own code does. refs: gives each reference
    the block holds to 'give', changing nothing, as the collector frees it
    (no Python may run). close: what CPython does as the object's last
@@ -554,26 +549,6 @@ EXTERNFN PyObject *
 le_weakref_richcompare(le_compact_t *a, le_compact_t *b, int op);
 EXTERNFN le_compact_t *
 LeBlock_New(le_layout_t *layout);
-/* What compiled code reads to make a block as LeBlock_New does where
-   one of its class is free (x64/ipyencoding.c:psyco_compact_new): the
-   class's free blocks (blockmem.h), and the list of blocks not made real
-   (le_compact_blocks).
-   The list is there so that the cycle finder finds every block: those
-   from 'young' on were made since the finder last looked, and 'at_whole'
-   were listed after it last looked at every block. A block freed or made
-   real leaves a hole (NULL), squeezed out when the finder looks or the
-   list is full. Blocks are made and freed only with the GIL held, so one
-   list serves every thread. */
-typedef struct {
-    le_compact_t **blocks;
-    size_t nblocks;
-    size_t limit; /* where LeBlock_New must be called */
-    size_t room;
-    size_t young;
-    size_t at_whole;
-    size_t holes;
-} le_block_list_t;
-EXTERNVAR le_block_list_t le_compact_blocks;
 EXTERNFN PyObject *
 le_compact_real(le_compact_t *c);
 /* le_compact_view: an object made now as block c's real object would be,

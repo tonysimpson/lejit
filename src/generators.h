@@ -464,6 +464,12 @@ le_gen_make_real(le_compact_t *c);
    has seen: no compiled frame can hold it, so none is looked for */
 EXTERNFN PyObject *
 le_gen_new_made_real(le_compact_t *c);
+/* le_compact_real for compiled code making real a block it holds (every
+   borrowed block it holds owned first), which checks the generators'
+   blocks it holds after the call: where its reference is the block's
+   only one, no other frame is looked for as a holder; else others are */
+EXTERNFN PyObject *
+le_compact_real_held(le_compact_t *c);
 /* the real object of a coroutine's body running as a plain call from its
    await, made when something asks for it (Python/frames.c:coro_realise):
    running, with no stack until the body pauses (le_gen_pause_new); a new

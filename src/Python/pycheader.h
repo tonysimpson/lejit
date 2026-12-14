@@ -119,6 +119,11 @@
    name its step saves
    (pycompiler.c:psyco_pycompiler_mainloop) */
 #define LE_INLINE_CONT_ATTR_ERROR (1 << 26)
+/* hasattr's or getattr(o, name, default)'s __getattr__ (a CALL_*'s
+   tail): an AttributeError it raises gives its step's saved value, False
+   or the default, as the call's result
+   (pycompiler.c:psyco_pycompiler_mainloop) */
+#define LE_INLINE_CONT_ABSENT (1 << 27)
 
 /* A generator or coroutine compiled into its consumer has two more
    slots, after its free variables and before the stack: what YIELD_VALUE
@@ -276,11 +281,6 @@ typedef struct {
        any other, whose threshold compare is all a changed setting needs
        (psyfunc.c:gen_resume_words), with no test after it */
     char resumed_gen;
-    /* the code after a call compiled by a replay to it for a holder
-       switch (dispatcher.c:psyco_replay_compile): the next
-       PsycoInstance_AfterCall checks the blocks the frame held across the
-       call as it would after any call, as one may have been made real */
-    char holders_switched;
     /* the path comes straight from a yield's resume point, with no merge
        point or back edge since: a back edge there has no eval_breaker
        test, as the consumer tests once an item */
@@ -301,9 +301,10 @@ typedef struct {
        attribute instruction's tail is for, and its operands (next()'s
        default the second, a load's name), which a special method's meta
        compares with its own before letting its call take the tail
-       (Objects/ptypeobject.c, Objects/pobject.c:call_hook) */
+       (Objects/ptypeobject.c, Objects/pobject.c:call_hook); getattr's
+       default, NULL for hasattr's False, the third */
     const void *inline_op;
-    vinfo_t *inline_a, *inline_b;
+    vinfo_t *inline_a, *inline_b, *inline_dflt;
     /* where binary_op1 or binary_iop1 is while it calls a slot's meta:
        NUMBER_AT_* (Objects/pabstract.h), and for NUMBER_AT_BINARY the slot
        it calls next if this one declines, else NULL */
@@ -320,6 +321,8 @@ typedef struct {
     vinfo_t *tb;      /* traceback object */
     char pieces;      /* a pieces list may be live (plistobject.c:
                          PsycoList_ForcePieces); set when unsure */
+    char handled;     /* a handled exception may be virtual (pycompiler.c:
+                         PsycoException_MakeHandled); set when unsure */
     char instances;   /* a virtual instance may be live (pobject.c:
                          PsycoInstance_MakeReal); set when unsure */
     char no_replay;   /* past the last place a replay can stop before a

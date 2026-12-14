@@ -416,11 +416,6 @@ le_stub_frame_made(PsycoObject *po);
    hands the frame to ceval at its next instruction (pycheader.h:
    handing_off), as a hand-off at that call asked (frames.c) */
 #define LE_RESPAWN_HANDOFF 0x2000
-/* another: the code compiled after the call it reaches is the holder
-   switch's (pycheader.h: holders_switched), as a block the frame held
-   across the call was made real meanwhile (Python/frames.c, "The holder
-   switch") */
-#define LE_RESPAWN_SWITCH 0x4000
 /* the context a replay to a call to compiled code reached it for, the
    frame then handed to ceval at its next instruction where the replay is a
    hand-off's (LE_RESPAWN_HANDOFF) */
@@ -436,8 +431,7 @@ psyco_handoff_point(PsycoObject *po, le_call_record_t *r);
 /* the code that goes on after the call of record 'r', which has
    cont_from (frames.h), returned to with context 'k' (a C call's: 0),
    compiled by a replay to the call; with 'flags' LE_RESPAWN_HANDOFF, it
-   goes on in ceval from the next instruction, and with LE_RESPAWN_SWITCH
-   it is the holder switch's */
+   goes on in ceval from the next instruction */
 EXTERNFN code_t *
 psyco_replay_compile(le_call_record_t *r, long k, long flags);
 

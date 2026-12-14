@@ -1446,7 +1446,7 @@ psyco_gen_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent,
                 bool await_pause)
 {
     int i, k, context = 0;
-    bool ccflags = false;
+    bool ccflags = false, pushed = false;
     code_t *lea_end;
     long reg_pos[REG_TOTAL];
     le_return_site_t *site;
@@ -1545,8 +1545,13 @@ psyco_gen_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent,
         *(int32_t *)(lea_end - 4) = (int32_t)(ret - lea_end);
         END_CODE
     }
-    if (detect_respawn(po))
+    if (detect_respawn(po)) {
+        /* a hand-off's replay enters from the site's stub, in any context,
+           as another context's entry does (dispatcher.c:
+           le_return_site_enter) */
+        pushed = (po->respawn_value & LE_RESPAWN_HANDOFF) != 0;
         context = psyco_respawn_context(po);
+    }
     else if (!is_respawning(po)) {
         extra_assert(site != NULL);
         psyco_return_site_init(po, site, &gen_resumes, ret, zero, 0);
@@ -1554,7 +1559,7 @@ psyco_gen_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent,
     BEGIN_CODE
     /* the frame base another context's entry pushed, on the thread's
        stack */
-    if (context != 0) {
+    if (context != 0 || pushed) {
         po->real_stack++;
         MOV_R_O(REG_X64_R12, REG_X64_RSP, 0);
         LEA_R_O(REG_X64_RSP, REG_X64_RSP, sizeof(long));

@@ -15,6 +15,9 @@ ENDED = ("A compiled frame's frame object held after its call has ended "
 LEFT_LINE = ('A frame an exception has left gives the line of the raise, '
              'not the line it left from through a finally block or an '
              "except that didn't match (waiting on Tony, 11 Dec 2026)")
+GONE = ("A compiled frame's virtual value read through f_locals and used "
+        'after the frame has returned raises ReferenceError (accepted, Tony '
+        '12 Dec 2026)')
 FUNCTION = ("A compiled frame's frame object holds its function (accepted, "
             'Tony 11 Dec 2026)')
 
