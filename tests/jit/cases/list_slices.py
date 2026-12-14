@@ -186,6 +186,17 @@ def across_branches(n):
     return out
 
 
+def chained(n):
+    # the same value stored into two slices: the second gets the items the
+    # first stored, not its source as the first store changed it (lists
+    # made real, given to C code)
+    a = list(range(n))
+    c = [str(x) for x in range(n)]
+    seen = repr(a) + repr(c)
+    a[0:1] = c[5:] = a[2:]
+    return a, c, seen
+
+
 def seen_by_frame(n):
     l = list(range(n))
     s = l[1:] + l[:1]
@@ -344,6 +355,7 @@ CASES = [
     ('changed_by_call', [(5,)], {}),
     ('changed_by_hash', [(5,)], {}),
     ('across_branches', [(6,)], {}),
+    ('chained', [(0,), (8,)], {}),
     ('seen_by_frame', [(4,)], {}),
     ('other_types', [(5,)], {}),
     ('errors', [(5,)], {}),

@@ -1723,6 +1723,7 @@ word_widen(uintptr_t w, int from, int to, uintptr_t *out)
 #if ALL_CHECKS
 DEFINEVAR long le_stat_block_moves = 0;
 DEFINEVAR long le_stat_blocks_real = 0;
+DEFINEVAR long le_stat_blocks_made = 0;
 #endif
 
 DEFINEFN int
@@ -2067,6 +2068,7 @@ LeBlock_New(le_layout_t *layout)
         return NULL;
     if ((c = le_block_alloc(layout->cls)) == NULL)
         return NULL;
+    LE_STAT(le_stat_blocks_made++);
     /* its maker's reference */
     return block_born(c, layout);
 }
@@ -3469,18 +3471,14 @@ le_list_ass_slice(le_compact_list_t *c, Py_ssize_t lo, Py_ssize_t hi,
                   le_compact_list_t *v)
 {
     LE_VERIFY(le_verify_block((le_compact_t *)c, "list slice store"));
-    int kind = LE_LIST_KIND(LAYOUT_OF(c)), from;
-    Py_ssize_t n = 0, old, i, size = c->size;
-    uintptr_t local[8], *in = local, *out = NULL;
+    int kind = LE_LIST_KIND(LAYOUT_OF(c)), from, r;
+    Py_ssize_t n = 0, i;
+    uintptr_t local[8], *in = local;
     if (v != NULL) {
         LE_VERIFY(le_verify_block((le_compact_t *)v, "list slice store"));
         from = LE_LIST_KIND(LAYOUT_OF(v));
         n = v->size;
     }
-    PySlice_AdjustIndices(size, &lo, &hi, 1);
-    if (hi < lo)
-        hi = lo;
-    old = hi - lo;
     /* the new items, with their references, before anything changes: v
        may be c */
     if (n > 8 && (in = malloc(n * sizeof(uintptr_t))) == NULL) {
@@ -3503,6 +3501,34 @@ le_list_ass_slice(le_compact_list_t *c, Py_ssize_t lo, Py_ssize_t hi,
             word_ref(w);
         in[i] = w;
     }
+    r = le_list_ass_words(c, lo, hi, in, n);
+    if (in != local)
+        free(in);
+    return r;
+}
+
+/* an object word let go of: a block's, tagged, or a real object's */
+static inline void
+word_unref(uintptr_t w)
+{
+    if (w & LE_COMPACT_TAG)
+        Le_DECREF(w);
+    else
+        Py_DECREF((PyObject *)w);
+}
+
+DEFINEFN int
+le_list_ass_words(le_compact_list_t *c, Py_ssize_t lo, Py_ssize_t hi,
+                  const uintptr_t *in, Py_ssize_t n)
+{
+    LE_VERIFY(le_verify_block((le_compact_t *)c, "list slice store"));
+    int kind = LE_LIST_KIND(LAYOUT_OF(c));
+    Py_ssize_t old, i, size = c->size;
+    uintptr_t *out = NULL;
+    PySlice_AdjustIndices(size, &lo, &hi, 1);
+    if (hi < lo)
+        hi = lo;
+    old = hi - lo;
     if (kind == LE_LIST_OBJECT && old > 0) {
         out = malloc(old * sizeof(uintptr_t));
         if (out == NULL) {
@@ -3519,32 +3545,45 @@ le_list_ass_slice(le_compact_list_t *c, Py_ssize_t lo, Py_ssize_t hi,
     if (n > 0)
         memcpy(c->items + lo, in, n * sizeof(uintptr_t));
     c->size = size + n - old;
-    if (in != local)
-        free(in);
     /* list_ass_slice lets go of the old items last first */
     if (out != NULL) {
-        for (i = old; i-- > 0;) {
-            uintptr_t w = out[i];
-            if (w & LE_COMPACT_TAG)
-                Le_DECREF(w);
-            else
-                Py_DECREF((PyObject *)w);
-        }
+        for (i = old; i-- > 0;) word_unref(out[i]);
         free(out);
     }
     return 0;
 fail:
     if (kind == LE_LIST_OBJECT)
-        for (i = n; i-- > 0;) {
-            if (in[i] & LE_COMPACT_TAG)
-                Le_DECREF(in[i]);
-            else
-                Py_DECREF((PyObject *)in[i]);
-        }
-    if (in != local)
-        free(in);
+        for (i = n; i-- > 0;) word_unref(in[i]);
     free(out);
     return -1;
+}
+
+DEFINEFN int
+le_list_words(le_compact_list_t *c, Py_ssize_t start, Py_ssize_t n,
+              Py_ssize_t step, int to, uintptr_t *out)
+{
+    LE_VERIFY(le_verify_block((le_compact_t *)c, "list gather"));
+    int from = LE_LIST_KIND(LAYOUT_OF(c));
+    Py_ssize_t i;
+    if (from == to && step == 1) {
+        words_copy(out, c->items + start, n, to);
+        return 0;
+    }
+    for (i = 0; i < n; i++, start += step) {
+        uintptr_t w = c->items[start];
+        if (from != to) {
+            PyObject *o = slot_value(from, w, NULL);
+            if (o == NULL) {
+                while (i > 0) Py_DECREF((PyObject *)out[--i]);
+                return -1;
+            }
+            w = (uintptr_t)o;
+        }
+        else if (to == LE_LIST_OBJECT)
+            word_ref(w);
+        out[i] = w;
+    }
+    return 0;
 }
 
 DEFINEFN int
