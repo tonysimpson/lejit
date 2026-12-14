@@ -19,6 +19,7 @@
  */
 #include "plistobject.h"
 #include "plongobject.h"
+#include "pfloatobject.h"
 #include "piterobject.h"
 #include "punicodeobject.h"
 #include "psliceobject.h"
@@ -1429,7 +1430,7 @@ plist_ass_item(PsycoObject *po, vinfo_t *a, vinfo_t *i, vinfo_t *v)
         return NULL;
 
     old_value = psyco_get_field_array(po, ob_item, LIST_itemsarray, i);
-    ok = (old_value != NULL) &&
+    ok = (old_value != NULL) && PsycoObject_ComputeOver(po, v, old_value) &&
          psyco_put_field_array(po, ob_item, FPYREF(LIST_itemsarray), i, v);
 
     vinfo_decref(ob_item, po);

@@ -1531,13 +1531,51 @@ le_gil_calls(void **release, void **take)
    see those objects, the check waits for a later call, and compiled code
    calls CPython. A debug, statistics or free-threaded build, a list no
    header describes, or any mismatch, and compiled code calls CPython. */
+#if LE_HAS_NEW_REFERENCE_TRACEMALLOC
+#include "internal/pycore_pymem.h" /* _Py_tracemalloc_config */
+#endif
+
+bool
+le_new_reference_watchers(const int **tracing, void **tracer)
+{
+#if defined(Py_REF_DEBUG) || defined(Py_TRACE_REFS)
+    (void)tracing;
+    (void)tracer;
+    return false;
+#else
+#if LE_HAS_NEW_REFERENCE_TRACEMALLOC
+    *tracing = &_Py_tracemalloc_config.tracing;
+#elif LE_HAS_NEW_REFERENCE_TRACEMALLOC_RUNTIME
+    *tracing = &_PyRuntime.tracemalloc.config.tracing;
+#else
+    *tracing = NULL;
+#endif
+    *tracer = NULL;
+#if LE_HAS_NEW_REFERENCE_TRACED
+#if LE_HAS_DEALLOC_HOOKS
+    *tracer = le_ref_tracer_word();
+#endif
+    if (*tracer == NULL)
+        return false;
+#endif
+    return true;
+#endif
+}
+
+bool
+le_new_reference_watched(void)
+{
+    const int *tracing;
+    void *tracer;
+    return !le_new_reference_watchers(&tracing, &tracer) ||
+           (tracing != NULL && *tracing != 0) ||
+           (tracer != NULL && *(void **)tracer != NULL);
+}
+
 #if (LE_HAS_FLOAT_STATE || LE_HAS_FLOAT_FREELIST_ITEMS || \
      LE_HAS_FREELIST_GENERIC) &&                          \
     !defined(Py_REF_DEBUG) && !defined(Py_TRACE_REFS) &&  \
     !defined(Py_STATS) && !defined(Py_GIL_DISABLED)
-#if LE_HAS_NEW_REFERENCE_TRACEMALLOC
-#include "internal/pycore_pymem.h" /* _Py_tracemalloc_config */
-#endif
 #define FREE_LIST_CHECKED 512 /* objects, more than any list keeps */
 
 static Py_ssize_t
@@ -1622,22 +1660,7 @@ free_list_reached(le_free_list_t *fl)
     fl->tstate_word = le_tstate_current_address();
 #endif
     fl->interp_at = offsetof(PyThreadState, interp);
-#if LE_HAS_NEW_REFERENCE_TRACEMALLOC
-    fl->tracing = &_Py_tracemalloc_config.tracing;
-#elif LE_HAS_NEW_REFERENCE_TRACEMALLOC_RUNTIME
-    fl->tracing = &_PyRuntime.tracemalloc.config.tracing;
-#else
-    fl->tracing = NULL;
-#endif
-    fl->tracer = NULL;
-#if LE_HAS_NEW_REFERENCE_TRACED
-#if LE_HAS_DEALLOC_HOOKS
-    fl->tracer = le_ref_tracer_word();
-#endif
-    if (fl->tracer == NULL)
-        return false;
-#endif
-    return true;
+    return le_new_reference_watchers(&fl->tracing, &fl->tracer);
 }
 
 /* 1 where the list matches, -1 where not, 0 while a tracer is set (the

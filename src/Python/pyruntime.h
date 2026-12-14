@@ -174,6 +174,19 @@ typedef struct {
     void *tracer; /* the ref tracer's word a pop and push test, or NULL */
 } le_free_list_t;
 
+/* What making an object's first reference tells besides its count, for
+   compiled code that does it itself: tracemalloc's flag in *tracing and
+   the ref tracer's word in *tracer, each NULL where CPython has none (as
+   le_free_list_t's); false where compiled code can't test them, or CPython
+   counts or lists every object (a debug build) */
+extern bool
+le_new_reference_watchers(const int **tracing, void **tracer);
+
+/* whether making a first reference must be told to more than its count
+   now, or can't be tested */
+extern bool
+le_new_reference_watched(void);
+
 /* the float list, or NULL where compiled code calls CPython */
 extern const le_free_list_t *
 le_float_free_list(void);

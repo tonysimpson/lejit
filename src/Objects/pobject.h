@@ -1090,6 +1090,22 @@ EXTERNVAR le_layout_t *psyco_gen_block_layout;
 EXTERNFN bool
 PsycoCompact_Borrows(PsycoObject *po);
 
+/* A number written over the one it replaces. PsycoObject_Reusable:
+   whether v is a virtual exact float or int of a run-time value.
+   PsycoObject_ComputeOver: v made real, as compute_vinfo does, to be
+   stored where run-time 'old' is (NULL at run time where a slot is
+   unset), whose reference the caller lets go of straight after; where v
+   is reusable and old, at run time, an object of v's exact type that
+   nothing else holds and that can take the value, the value is written
+   into old, which is then v, its count one more (x64/ipyencoding.c:
+   psyco_float_from_double, psyco_long_from_word), so id() stays old's.
+   Everything the frame borrows that old could be must be owned first
+   (PsycoList_OwnItems). */
+EXTERNFN bool
+PsycoObject_Reusable(vinfo_t *v);
+EXTERNFN bool
+PsycoObject_ComputeOver(PsycoObject *po, vinfo_t *v, vinfo_t *old);
+
 /* A real list's item read borrowed (plistobject.c:plist_item): a run-time
    value with no reference of its own whose array holds, at
    iBORROWED_FROM, the list it was read from, which stays while the item

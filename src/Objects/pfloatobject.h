@@ -62,6 +62,16 @@ PsycoFloat_AS_DOUBLE(PsycoObject *po, vinfo_t *v)
     return psyco_get_const(po, v, FLOAT_ob_fval);
 }
 
+/* virtual float v (psyco_computed_float) made real, to be stored where
+   'old' is (pobject.h:PsycoObject_ComputeOver). le_float_write_over: the
+   same in C, 'value' written into float o (or NULL), which the caller is
+   about to replace by a new float of it, where compiled code would write
+   it; whether it was. */
+EXTERNFN bool
+le_float_write_over(PyObject *o, double value);
+EXTERNFN bool
+PsycoFloat_ComputeOver(PsycoObject *po, vinfo_t *v, vinfo_t *old);
+
 /* Run-time float x (consumed), a new reference a C function made for
    this result alone (as PyFloat_FromDouble does), as a virtual float of
    its double; the object is freed at once. x itself where the frame

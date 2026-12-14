@@ -42,6 +42,14 @@ PsycoLong_IsVirtual(vinfo_t *v)
            v->source == VirtualTime_New(&psyco_computed_bool);
 }
 
+/* virtual int v (psyco_computed_long) made real, to be stored where
+   'old' is (pobject.h:PsycoObject_ComputeOver). le_long_write_over: as
+   pfloatobject.h:le_float_write_over, for an int */
+EXTERNFN bool
+le_long_write_over(PyObject *o, long value);
+EXTERNFN bool
+PsycoLong_ComputeOver(PsycoObject *po, vinfo_t *v, vinfo_t *old);
+
 /* An id int (plongobject.c "id ints"): id() of a compact instance, a
    virtual int whose [iLONG_VALUE] is the address the instance has once
    real and [iID_CELL] its block's weak cell (compact.h:LE_CELL_TARGET),

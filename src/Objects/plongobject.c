@@ -496,7 +496,7 @@ find_small_ints(void)
 }
 
 static bool
-compute_long(PsycoObject *po, vinfo_t *longobj)
+compute_long_over(PsycoObject *po, vinfo_t *longobj, vinfo_t *old)
 {
     vinfo_t *newobj;
     vinfo_t *x = vinfo_getitem(longobj, iLONG_VALUE);
@@ -504,7 +504,7 @@ compute_long(PsycoObject *po, vinfo_t *longobj)
         return false;
     if (is_runtime(x->source) && small_int_count > 0) {
         newobj = psyco_long_from_word(po, x, small_ints, small_int_low,
-                                      small_int_count, small_ints_mortal);
+                                      small_int_count, small_ints_mortal, old);
         if (runtime_condition_f(po, CC_E)) {
             vinfo_decref(newobj, po);
             PycException_Raise(po, vinfo_new(VirtualTime_New(&ERtPython)),
@@ -521,6 +521,40 @@ compute_long(PsycoObject *po, vinfo_t *longobj)
     /* move the resulting non-virtual Python object back into 'longobj' */
     vinfo_move(po, longobj, newobj);
     return true;
+}
+
+static bool
+compute_long(PsycoObject *po, vinfo_t *longobj)
+{
+    return compute_long_over(po, longobj, NULL);
+}
+
+DEFINEFN bool
+le_long_write_over(PyObject *o, long value)
+{
+    unsigned long magnitude =
+        value < 0 ? 0UL - (unsigned long)value : (unsigned long)value;
+    if (o == NULL || Py_TYPE(o) != &PyLong_Type || *(Py_ssize_t *)o != 1 ||
+        magnitude > PyLong_MASK || small_int_count == 0 ||
+        (unsigned long)(value + small_int_low) <
+            (unsigned long)small_int_count ||
+        (le_long_size(o) != 1 && le_long_size(o) != -1) ||
+        le_new_reference_watched())
+        return false;
+    ((PyLongObject *)o)->LE_PyLongObject_digits[0] = (digit)magnitude;
+#if LE_HAS_LONG_VALUE
+    ((PyLongObject *)o)->long_value.lv_tag = value < 0 ? 10 : 8;
+#else
+    ((PyVarObject *)o)->ob_size = value < 0 ? -1 : 1;
+#endif
+    return true;
+}
+
+DEFINEFN bool
+PsycoLong_ComputeOver(PsycoObject *po, vinfo_t *v, vinfo_t *old)
+{
+    extra_assert(v->source == VirtualTime_New(&psyco_computed_long));
+    return compute_long_over(po, v, old);
 }
 
 static PyObject *
