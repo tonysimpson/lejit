@@ -855,9 +855,18 @@ static bool
 compute_parts(PsycoObject *po, vinfo_t *v)
 {
     bool str = is_strparts(v);
-    vinfo_t *r = parts_call(
-        po, str ? (void *)cimpl_str_build : (void *)cimpl_bytes_build,
-        CfCommonNewRefPyObject, v, NULL);
+    long whole = parts_whole(v);
+    vinfo_t *a, *b, *r;
+    if (str && parts_count(v) == 2 && whole == 3 &&
+        !is_virtualtime((a = v->array->items[iPARTS_FIRST])->source) &&
+        !is_virtualtime((b = v->array->items[iPARTS_FIRST + 1])->source))
+        r = psyco_generic_call(po, PyUnicode_Concat,
+                               CfCommonNewRefPyObject | CfNoPython | CfNoBlock,
+                               "vv", a, b);
+    else
+        r = parts_call(
+            po, str ? (void *)cimpl_str_build : (void *)cimpl_bytes_build,
+            CfCommonNewRefPyObject, v, NULL);
     if (r == NULL)
         return false;
     /* the length stays, if known: it is the real string's */
