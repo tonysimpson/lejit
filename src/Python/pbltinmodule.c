@@ -269,6 +269,9 @@ builtin_getattr(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)
         condition_code_t cc;
         if (v == NULL)
             return NULL;
+        /* a virtual value is never none */
+        if (is_virtualtime(v->source))
+            return v;
         if (!is_compiletime(v->source)) {
             cc = integer_non_null(po, v);
             if (cc == CC_ERROR) {
