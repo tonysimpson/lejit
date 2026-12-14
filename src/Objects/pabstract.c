@@ -652,10 +652,7 @@ DEFINEFN vinfo_t *
 PsycoObject_Length(PsycoObject *po, vinfo_t *o)
 {
     vinfo_t *x, *res;
-    po->pr.inline_op = (const void *)PsycoObject_Length;
-    po->pr.inline_a = o;
     res = PsycoObject_Size(po, o);
-    po->pr.inline_op = NULL;
     if (res == NULL)
         return NULL;
     x = PsycoLong_FromSsize_t(po, res);
@@ -997,11 +994,10 @@ PsycoNumber_InlineRest(PsycoObject *po, vinfo_t *v, vinfo_t *w, size_t slot,
 {
     long i;
     int at = inplace ? NUMBER_AT_INPLACE : NUMBER_AT_BINARY;
-    if (!(po->pr.inline_tail & LE_INLINE_CONT_OP) || po->pr.inline_a != v ||
-        po->pr.inline_b != w || po->pr.number_at != at)
+    if (po->pr.number_at != at)
         return -1;
     for (i = 0; i < N_INLINE_OPS; i++)
-        if (inline_ops[i].fn == po->pr.inline_op)
+        if (le_inline_for(po, inline_ops[i].fn, v, w))
             break;
     if (i == N_INLINE_OPS || (inplace ? inline_ops[i].iop_slot
                                       : inline_ops[i].op_slot) != (int)slot)

@@ -315,7 +315,8 @@ typedef struct {
        default the second, a load's name), which a special method's meta
        compares with its own before letting its call take the tail
        (Objects/ptypeobject.c, Objects/pobject.c:call_hook); getattr's
-       default, NULL for hasattr's False, the third */
+       default, NULL for hasattr's False, the third; set with the tail by
+       psyfunc.h:le_inline_set, compared by le_inline_for */
     const void *inline_op;
     vinfo_t *inline_a, *inline_b, *inline_dflt;
     /* where binary_op1 or binary_iop1 is while it calls a slot's meta:

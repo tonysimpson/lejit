@@ -2,6 +2,7 @@
 #define _PSYFUNC_H
 
 #include "psyco.h"
+#include "vcompiler.h"
 #include <compile.h> /* for PyCodeObject */
 
 /* Encode a call to the given Python function, compiling it as needed. */
@@ -57,6 +58,37 @@ struct inline_step_s {
     int nsaved;
     vinfo_t *saved[LE_CONT_MAX_SAVED];
 };
+/* Around an operation 'op' (the Psyco function that compiles it) on 'a'
+   and 'b' (b NULL where it has one operand, or next()'s default): a
+   special method it calls for them may have its body inlined, returning
+   into the instruction with tail 'tail' (pr.inline_tail). After it,
+   le_inline_end puts back 'tail', the tail before le_inline_set (0 for
+   an instruction's own operation), unless a call took it. */
+static inline void
+le_inline_set(PsycoObject *po, int tail, const void *op, vinfo_t *a,
+              vinfo_t *b)
+{
+    po->pr.inline_tail = tail;
+    po->pr.inline_op = op;
+    po->pr.inline_a = a;
+    po->pr.inline_b = b;
+}
+static inline void
+le_inline_end(PsycoObject *po, int tail)
+{
+    if (po->pr.inline_tail != 0)
+        po->pr.inline_tail = tail;
+    po->pr.inline_op = NULL;
+}
+/* whether a special method's meta may let its call take the tail: the
+   instruction is the operation 'op' on 'a' (and 'b' where not NULL), and
+   no call has taken the tail yet */
+static inline bool
+le_inline_for(PsycoObject *po, const void *op, vinfo_t *a, vinfo_t *b)
+{
+    return po->pr.inline_tail != 0 && po->pr.inline_op == op &&
+           po->pr.inline_a == a && (b == NULL || po->pr.inline_b == b);
+}
 /* The direct call f(self, *args) of a special method, compiled
    separately, with 'step' applied to its result; with 'inline_ok' (the
    meta has checked that the instruction's tail is for its operation) its

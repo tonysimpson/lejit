@@ -2439,31 +2439,28 @@ call_hook(PsycoObject *po, PyObject *f, vinfo_t *obj, vinfo_t **args, int n,
           const void *op, bool context)
 {
     struct inline_step_s step;
-    bool load = op == (const void *)PsycoObject_GetAttr;
-    bool inline_ok = po->pr.inline_op == op && po->pr.inline_a == obj &&
-                     (!load || po->pr.inline_b == args[0]);
+    /* a load's, hasattr's and getattr's tail is for the name too */
+    bool named = op == (const void *)PsycoObject_GetAttr ||
+                 op == (const void *)PsycoObject_LookupAttr;
+    bool inline_ok = le_inline_for(po, op, obj, named ? args[0] : NULL);
     vinfo_t *r, *made = NULL;
     step.fn = hook_result_step;
     step.no = 0;
     step.nsaved = 0;
     /* hasattr's or getattr's with a default (PsycoObject_LookupAttrHook):
        the name, then the default, NULL for hasattr's False */
-    if (op == (const void *)PsycoObject_LookupAttr) {
-        inline_ok = po->pr.inline_op == op && po->pr.inline_a == obj &&
-                    po->pr.inline_b == args[0];
-        if (inline_ok && (po->pr.inline_tail & LE_INLINE_CONT_ABSENT)) {
-            step.no = po->pr.inline_dflt == NULL;
-            step.nsaved = 1;
-            if (step.no) {
-                vinfo_t *zero = psyco_vi_Zero();
-                made = PsycoBool_FromLong(po, zero);
-                vinfo_decref(zero, po);
-            }
-            step.saved[0] = step.no ? made : po->pr.inline_dflt;
+    if (inline_ok && op == (const void *)PsycoObject_LookupAttr &&
+        (po->pr.inline_tail & LE_INLINE_CONT_ABSENT)) {
+        step.no = po->pr.inline_dflt == NULL;
+        step.nsaved = 1;
+        if (step.no) {
+            vinfo_t *zero = psyco_vi_Zero();
+            made = PsycoBool_FromLong(po, zero);
+            vinfo_decref(zero, po);
         }
+        step.saved[0] = step.no ? made : po->pr.inline_dflt;
     }
-    if (inline_ok && context && LE_HAS_GETATTR_SETS_ERROR_CONTEXT &&
-        po->pr.inline_tail != 0) {
+    if (inline_ok && context && LE_HAS_GETATTR_SETS_ERROR_CONTEXT) {
         po->pr.inline_tail |= LE_INLINE_CONT_ATTR_ERROR;
         step.nsaved = 2;
         step.saved[0] = obj;
