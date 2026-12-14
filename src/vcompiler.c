@@ -104,6 +104,7 @@ _Static_assert(TIER0_INLINE_DEPTH <= LE_INLINE_DEPTH &&
 /*****************************************************************/
 
 BLOCKALLOC_IMPLEMENTATION(vinfo, vinfo_t, 8192)
+DEFINEVAR unsigned int psyco_vinfo_serial = 0;
 BLOCKALLOC_IMPLEMENTATION(sk, source_known_t, 4096)
 
 /*****************************************************************/
@@ -285,6 +286,8 @@ vinfo_move(PsycoObject *po, vinfo_t *vtarget, vinfo_t *vsource)
 #endif
 
     extra_assert(vsource->array == NullArray);
+    /* a value of its own now: what was known about the old one is not */
+    vtarget->serial = ++psyco_vinfo_serial;
     vtarget->source = src;
     if (is_runtime(src))
         RTVINFO_MOVE(src, vtarget);
@@ -538,6 +541,7 @@ psyco_duplicate(PsycoObject *po)
     result->respawn_proxy = po->respawn_proxy;
     result->mp_serial = po->mp_serial;
     result->loop_from = po->loop_from;
+    result->signs_from = po->signs_from;
     result->loop_passes = po->loop_passes;
     result->block_mp = po->block_mp;
     result->code = po->code;
@@ -1330,6 +1334,7 @@ mp_new_block(PsycoObject *po, mergepoint_t *mp, bool unrolled)
     po->block_mp = unrolled ? NULL : mp;
     po->loop_passes = unrolled ? po->loop_passes + 1 : 0;
     po->loop_from = mp->loop_head ? mp : NULL;
+    po->signs_from = mp->loop_head ? mp : NULL;
     for (i = 0; i < le_code_nlocals(po->pr.co) && i < 64; i++)
         if (LOC_LOCALS_PLUS[i] != NULL &&
             PsycoInstance_IsCompact(LOC_LOCALS_PLUS[i]))
@@ -1430,15 +1435,19 @@ psyco_compile(PsycoObject *po, mergepoint_t *mp, bool continue_compilation)
             return psyco_compile(po, mp, continue_compilation);
         }
 
-        /* a second block at this merge point: at a loop head signs are
-           forgotten, and so are counters' values, which a pass changes, unless
-           the loop is reached from before it and isn't long, for its passes
-           compiled straight (loop_unrolls). Replay-safe for the same
-           reasons as the cap. */
+        /* a later block at this merge point: at a loop head counters'
+           values are forgotten, as a pass changes them, unless the loop is
+           reached from before it and isn't long, for its passes compiled
+           straight (loop_unrolls). The signs known are kept, so a counter
+           that only grows stays non-negative and the code indexing with it
+           needs no test for a negative index, except where a pass of a
+           block begun here with them didn't match it: then they are all
+           forgotten, so a loop head has at most one block more for them.
+           Replay-safe for the same reasons as the cap. */
         else if (mp != NULL && mp->blocks > 0 && mp->loop_head &&
                  (((!po->loop_entry || mp->loop_long) &&
-                   psyco_forget_counters(po)) ||
-                  psyco_forget_signs(po)))
+                   psyco_forget_counters(po, po->signs_from != mp)) ||
+                  (po->signs_from == mp && psyco_forget_signs(po))))
             return psyco_compile(po, mp, continue_compilation);
 
         else if (mp_capped(LE_TIER(po), mp) &&
@@ -1550,7 +1559,7 @@ psyco_compile_code(PsycoObject *po, mergepoint_t *mp)
     po->code = insn_code_label(codebuf->codestart);
 
     if (compile_now && mp != NULL && mp->blocks > 0 && mp->loop_head &&
-        psyco_forget_counters(po))
+        psyco_forget_counters(po, po->signs_from != mp))
         code1 = psyco_compile(po, mp, false);
     else if (compile_now && mp_capped(LE_TIER(po), mp) &&
              psyco_forget_values(po, &mp->entries))

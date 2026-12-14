@@ -4013,6 +4013,7 @@ codebuf_new(PsycoObject *po, global_entries_t *ge, code_t *codestart,
             fpo_build(&b->snapshot, po);
         /* a replay starts from the snapshot alone */
         frozen_unkept_clear(&po->pr);
+        psyco_facts_forget(po);
         if (ge != NULL) {
             if (tp == &CodeBufferShort_Type)
                 psyco_summary_build_short(&b->summary.head, &po->vlocals);

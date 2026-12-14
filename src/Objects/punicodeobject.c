@@ -738,6 +738,9 @@ str_form(PsycoObject *po, vinfo_t *v, int *kind, long *data)
         if (vf == NULL)
             return -1;
         vinfo_setitem(po, v, iSTR_FORM, vf);
+        /* the form says all the state word is read for: kept, it would
+           hold a register through every loop over the string */
+        vinfo_setitem(po, v, FIELD_INDEX(UNICODE_state), NULL);
     }
     form = psyco_atcompiletime(po, vf);
     if (form == -1 && PycException_Occurred(po))

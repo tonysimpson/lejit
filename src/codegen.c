@@ -128,10 +128,170 @@ psyco_vsource_cc(Source source)
     return CC_ALWAYS_FALSE;
 }
 
+static const int inverted_py_op[8];
+
+/*****************************************************************/
+/***   facts from comparisons                                  ***/
+
+/* A run-time comparison of ints and the branch on it tell the path that
+   goes on how the operands compare, until the next merge point, where
+   paths that may not know it join (psyco_facts_forget). So 'while i < n:
+   c = s[i]; ... i += 1' with n = len(s) needs no bounds check for s[i] and
+   no overflow check for i + 1. A fact names its values by address and
+   serial and never reads them, as they may have died since. */
+
+static void
+fact_add(PsycoObject *po, int kind, vinfo_t *lo, unsigned int lo_serial,
+         vinfo_t *hi, unsigned int hi_serial)
+{
+    struct le_fact_s *f = &po->facts[po->facts_next];
+    po->facts_next = (po->facts_next + 1) % LE_FACTS;
+    f->kind = (char)kind;
+    f->lo = lo;
+    f->lo_serial = lo_serial;
+    f->hi = hi;
+    f->hi_serial = hi_serial;
+}
+
+/* whether a fact of that kind about the live 'lo' (and 'hi') holds: lo < hi
+   says lo is below something too */
+static bool
+fact_known(PsycoObject *po, int kind, vinfo_t *lo, vinfo_t *hi)
+{
+    int i;
+    for (i = 0; i < LE_FACTS; i++) {
+        struct le_fact_s *f = &po->facts[i];
+        if (f->lo != lo || f->lo_serial != lo->serial)
+            continue;
+        if (kind == LE_FACT_LT ? f->kind == LE_FACT_LT && f->hi == hi &&
+                                     f->hi_serial == hi->serial
+            : kind == LE_FACT_BELOW
+                ? f->kind == LE_FACT_BELOW || f->kind == LE_FACT_LT
+                : f->kind == kind)
+            return true;
+    }
+    return false;
+}
+
+/* the sign a fact gave the live run-time 'v', put in its source */
+static void
+fact_sign(PsycoObject *po, vinfo_t *v)
+{
+    if (is_runtime(v->source) && !is_rtnonneg(v->source) &&
+        fact_known(po, LE_FACT_NONNEG, v, NULL))
+        assert_nonneg(v);
+}
+
+/* the comparison just emitted, whose result is 'cc' */
+static condition_code_t
+compared_note(PsycoObject *po, vinfo_t *a, vinfo_t *b, long immed, int op,
+              condition_code_t cc)
+{
+    struct le_compared_s *c = &po->compared;
+    if ((int)cc >= CC_TOTAL) {
+        c->at = NULL;
+        return cc;
+    }
+    c->at = po->code;
+    c->a = a;
+    c->a_serial = a->serial;
+    c->b = b;
+    c->b_serial = b != NULL ? b->serial : 0;
+    /* an unsigned comparison is a signed one where b is known >= 0 */
+    c->immed = b == NULL || is_nonneg(b->source) ? immed : -1;
+    c->op = op;
+    c->cc = cc;
+    return cc;
+}
+
+static const int negated_py_op[6] = {
+    /* Py_LT: */ Py_GE,
+    /* Py_LE: */ Py_GT,
+    /* Py_EQ: */ Py_NE,
+    /* Py_NE: */ Py_EQ,
+    /* Py_GT: */ Py_LE,
+    /* Py_GE: */ Py_LT};
+
+/* 'cc_known_true' holds on this path: if the flags are still the last
+   comparison's, what it showed */
+static void
+compared_learn(PsycoObject *po, condition_code_t cc_known_true)
+{
+    struct le_compared_s *c = &po->compared;
+    int base;
+    bool is_unsigned;
+    if (c->at == NULL || c->at != po->code)
+        return;
+    c->at = NULL;
+    base = c->op & COMPARE_BASE_MASK;
+    if (base > Py_GE)
+        return;
+    if (cc_known_true == INVERT_CC(c->cc))
+        base = negated_py_op[base];
+    else if (cc_known_true != c->cc)
+        return;
+    is_unsigned = (c->op & COMPARE_UNSIGNED) != 0;
+    if (c->b == NULL) {
+        long k = c->immed;
+        if (is_unsigned) {
+            /* a <u k for k >= 0: 0 <= a < k */
+            if (k > 0 && (base == Py_LT || (base == Py_LE && k < LONG_MAX))) {
+                fact_add(po, LE_FACT_NONNEG, c->a, c->a_serial, NULL, 0);
+                fact_add(po, LE_FACT_BELOW, c->a, c->a_serial, NULL, 0);
+            }
+            return;
+        }
+        if ((base == Py_GE && k >= 0) || (base == Py_GT && k >= -1))
+            fact_add(po, LE_FACT_NONNEG, c->a, c->a_serial, NULL, 0);
+        else if (base == Py_LT || (base == Py_LE && k < LONG_MAX))
+            fact_add(po, LE_FACT_BELOW, c->a, c->a_serial, NULL, 0);
+        return;
+    }
+    if (base == Py_LT) {
+        /* unsigned, only where b >= 0: then 0 <= a too */
+        if (is_unsigned && c->immed < 0)
+            return;
+        if (is_unsigned)
+            fact_add(po, LE_FACT_NONNEG, c->a, c->a_serial, NULL, 0);
+        fact_add(po, LE_FACT_LT, c->a, c->a_serial, c->b, c->b_serial);
+    }
+    else if (base == Py_GT && !is_unsigned)
+        fact_add(po, LE_FACT_LT, c->b, c->b_serial, c->a, c->a_serial);
+}
+
+/* v1 base_py_op v2 for run-time v1 and v2, where facts tell; else
+   CC_ERROR */
+static condition_code_t
+facts_compare(PsycoObject *po, vinfo_t *v1, vinfo_t *v2, int base_py_op)
+{
+    bool lt12, lt21;
+    fact_sign(po, v1);
+    fact_sign(po, v2);
+    lt12 = fact_known(po, LE_FACT_LT, v1, v2);
+    lt21 = !lt12 && fact_known(po, LE_FACT_LT, v2, v1);
+    /* unsigned, the smaller must be >= 0 */
+    if ((base_py_op & COMPARE_UNSIGNED) &&
+        ((lt12 && !is_nonneg(v1->source)) || (lt21 && !is_nonneg(v2->source))))
+        return CC_ERROR;
+    if (lt21)
+        base_py_op = inverted_py_op[base_py_op & COMPARE_BASE_MASK];
+    else if (!lt12)
+        return CC_ERROR;
+    switch (base_py_op & COMPARE_BASE_MASK) {
+        case Py_LT:
+        case Py_LE:
+        case Py_NE:
+            return CC_ALWAYS_TRUE;
+        default:
+            return CC_ALWAYS_FALSE;
+    }
+}
+
 DEFINEFN
 void
 psyco_resolved_cc(PsycoObject *po, condition_code_t cc_known_true)
 {
+    compared_learn(po, cc_known_true);
     if ((int)cc_known_true < CC_TOTAL) {
         vinfo_t *v;
         int index;
@@ -1441,6 +1601,17 @@ vinfo_t *
 integer_add(PsycoObject *po, vinfo_t *v1, vinfo_t *v2, bool ovf)
 {
     GENERIC_BINARY_HEADER;
+    /* a value below something plus 0 or 1 doesn't overflow */
+    if (ovf && is_compiletime(v2->source) && is_runtime(v1->source) &&
+        (unsigned long)CompileTime_Get(v2->source)->value <= 1 &&
+        fact_known(po, LE_FACT_BELOW, v1, NULL)) {
+        vinfo_t *r;
+        fact_sign(po, v1);
+        r = integer_add(po, v1, v2, false);
+        if (r != NULL && is_runtime(r->source) && is_rtnonneg(v1->source))
+            assert_nonneg(r);
+        return r;
+    }
     if (is_compiletime(v1->source)) {
         long a = CompileTime_Get(v1->source)->value;
         if (a == 0) {
@@ -1810,6 +1981,7 @@ int_cmp_i(PsycoObject *po, vinfo_t *rt1, long immed2, int py_op)
 {
     int base_py_op = py_op & COMPARE_OP_MASK;
     extra_assert(is_runtime(rt1->source));
+    fact_sign(po, rt1);
     /* detect easy cases */
     if (immed2 == 0) {
         if (is_rtnonneg(rt1->source)) /* if we know that rt1>=0 */
@@ -1905,7 +2077,8 @@ int_cmp_i(PsycoObject *po, vinfo_t *rt1, long immed2, int py_op)
         }
     }
     /* end of easy cases */
-    return bint_cmp_i(po, base_py_op, rt1, immed2);
+    return compared_note(po, rt1, NULL, immed2, base_py_op,
+                         bint_cmp_i(po, base_py_op, rt1, immed2));
 }
 
 static const int inverted_py_op[8] = {
@@ -1960,7 +2133,11 @@ integer_cmp(PsycoObject *po, vinfo_t *v1, vinfo_t *v2, int py_op)
         return int_cmp_i(po, v1, CompileTime_Get(v2->source)->value, py_op);
     }
     else {
-        return BINARY_INSTR_CMP(base_py_op);
+        condition_code_t cc = facts_compare(po, v1, v2, base_py_op);
+        if (cc != CC_ERROR)
+            return cc;
+        return compared_note(po, v1, v2, 0, base_py_op,
+                             BINARY_INSTR_CMP(base_py_op));
     }
 }
 

@@ -11,6 +11,10 @@
    (x64/ipyencoding.c) */
 EXTERNFN vinfo_t *
 psyco_thread_word_load(PsycoObject *po, long offset);
+/* whether the byte at 'field' of what that word points to is non-zero,
+   read through a scratch register, so no value is spilled for it */
+EXTERNFN condition_code_t
+psyco_thread_byte_nonzero(PsycoObject *po, long offset, long field);
 
 static inline vinfo_t *
 le_tstate_load(PsycoObject *po)

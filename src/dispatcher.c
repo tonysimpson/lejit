@@ -3491,15 +3491,16 @@ widen_unbound(PsycoObject *po, global_entries_t *ge, int nlocals)
 }
 
 /* The value of each virtual int or bool in the locals that isn't fixed
-   becomes run-time, and not non-negative, so the counters' many
-   combinations of known values collapse into one block (at a loop head's
-   second block, vcompiler.c:psyco_compile, and at the cap). A value something
+   becomes run-time, so the counters' many combinations of known values
+   collapse into one block (at a loop head's later blocks,
+   vcompiler.c:psyco_compile, and at the cap): non-negative where it is
+   and 'keep_signs', else not. A value something
    else holds too gets its own, for small ints only, which computing gives back
    as the same object. Only loads of constants are emitted. Returns whether
    anything changed. */
 /* psyco_forget_counters' work on one local, '*slot' */
 static bool
-forget_counter(PsycoObject *po, vinfo_t **slot)
+forget_counter(PsycoObject *po, vinfo_t **slot, bool keep_signs)
 {
     vinfo_t *a = *slot;
     vinfo_t *w;
@@ -3521,14 +3522,15 @@ forget_counter(PsycoObject *po, vinfo_t **slot)
         vinfo_decref(a, po);
     }
     psyco_unfix(po, w);
-    w->source &= ~RunTime_NonNeg;
+    if (!keep_signs)
+        w->source &= ~RunTime_NonNeg;
     return true;
 }
 
 /* psyco_forget_counters' work on 'g', if it is a generator compiled into
    a loop, paused */
 static bool
-forget_inlgen_counters(PsycoObject *po, vinfo_t *g)
+forget_inlgen_counters(PsycoObject *po, vinfo_t *g, bool keep_signs)
 {
     bool changed = false;
     int j, n;
@@ -3539,25 +3541,26 @@ forget_inlgen_counters(PsycoObject *po, vinfo_t *g)
          g = psyco_gen_inline_delegate(g)) {
         n = psyco_gen_inline_nlocals(g);
         for (j = 0; j < n; j++)
-            changed |= forget_counter(po, psyco_gen_inline_local(g, j));
+            changed |=
+                forget_counter(po, psyco_gen_inline_local(g, j), keep_signs);
     }
     return changed;
 }
 
 DEFINEFN
 bool
-psyco_forget_counters(PsycoObject *po)
+psyco_forget_counters(PsycoObject *po, bool keep_signs)
 {
     bool changed = false;
     int i;
     vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
     for (i = 0; i < le_code_nlocals(po->pr.co); i++)
-        changed |= forget_counter(po, &LOC_LOCALS_PLUS[i]);
+        changed |= forget_counter(po, &LOC_LOCALS_PLUS[i], keep_signs);
     /* and those of a generator compiled into a loop of this frame, paused:
        its loops go round through this one's (psyfunc.c:
        psyco_gen_inline_yield) */
     for (i = 0; i < po->pr.stack_level; i++)
-        changed |= forget_inlgen_counters(po, stack_a[i]);
+        changed |= forget_inlgen_counters(po, stack_a[i], keep_signs);
     return changed;
 }
 
@@ -3781,7 +3784,7 @@ DEFINEFN
 bool
 psyco_forget_values(PsycoObject *po, global_entries_t *ge)
 {
-    bool changed = psyco_forget_counters(po);
+    bool changed = psyco_forget_counters(po, false);
     int i, nlocals;
     long *want;
     char *varies;
