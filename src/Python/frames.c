@@ -9609,6 +9609,10 @@ le_handoff_returned(long *sp, long *saved, long k)
               : NULL;
     *slot = (char *)ret;
     held->handoff_ret = NULL;
+    /* the frame waits in its call while its values are built, which may
+       run Python (a standin's __real__): a walk from here finds it at
+       that call, not in the callee's calls, which are gone */
+    le_thread_state_get()->current_frame = (uintptr_t)sp;
     d = rec->count - 1;
     /* a level inner than the call's, which returned into it, goes on
        nowhere: what a gc lister built for it goes */
