@@ -583,8 +583,7 @@ CASES = [
     ('borrowed_globals_reused', [()], {}),
     ('other_code_extra_user', [()], {}),
     ('recompiled_loops_free', [()], {'compiles_each_call': FRESH}),
-    ('made_functions_free', [()], {'compiles_each_call': FRESH, 'checked': 'reads lejit._core._stats',
-                                   'xfail': 'a fresh function called through a map a consumer standin steps keeps its vinfos'}),
+    ('made_functions_free', [()], {'compiles_each_call': FRESH, 'checked': 'reads lejit._core._stats'}),
     ('started_generators_free', [()], dict(
         {'compiles_each_call': FRESH, 'checked': 'reads lejit._core._stats',
          'warmup': (60, 'dead code waits for the mark code growth asks for: '
