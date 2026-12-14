@@ -17,6 +17,11 @@
    tools/features/strings.py */
 #include "le_strings_gen.h"
 
+/* a cyclic collection can run inside any allocation of a gc object,
+   where CPython doesn't leave it for the eval breaker */
+#define LE_GC_IN_ALLOCATION \
+    (!LE_HAS_TSTATE_EVAL_BREAKER && !LE_HAS_EVAL_BREAKER_GC)
+
 /* the offsets of the CPython fields that hand-written emitted code reads,
    LE_OFS_<struct>__<field>, each checked at compile time for the width
    and kind that code reads, and private structs of CPython's */

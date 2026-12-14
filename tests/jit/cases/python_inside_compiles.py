@@ -1,6 +1,7 @@
-# A collection that starts during a compile, from an allocation the
-# compiler makes, runs a finaliser on the compiling thread: it compiles and
-# runs new code inside the open compile, or walks the frames, the one being
+# A collection that falls due during a compile, from an allocation the
+# compiler makes, runs a finaliser on the compiling thread once the compile
+# has ended (codemanager.h:le_collections_hold) or at the next eval
+# breaker: it compiles and runs new code, or walks the frames, the one
 # compiled for among them.
 import gc
 import sys

@@ -131,10 +131,6 @@ EXTERNFN int
 psyco_frame_popped_from(PyObject *o, PyCodeObject *co, le_frame_t *caller);
 #endif
 
-/* a cyclic collection can run inside any allocation of a gc object,
-   where CPython doesn't leave it for the eval breaker */
-#define LE_GC_IN_ALLOCATION \
-    (!LE_HAS_TSTATE_EVAL_BREAKER && !LE_HAS_EVAL_BREAKER_GC)
 /* what the glue from C into compiled code pushes to align the stack */
 #define LE_GLUE_PAD 0x4e49474cL
 
