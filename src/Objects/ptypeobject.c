@@ -863,10 +863,32 @@ cimpl_len_result(PyObject *res)
 static vinfo_t *
 len_step(PsycoObject *po, vinfo_t *r, long no, vinfo_t **saved, bool inlined)
 {
-    vinfo_t *len, *x;
-    len = psyco_generic_call(
-        po, cimpl_len_result,
-        CfReturnTypeNative | CfNotNegative | CfPyErrIfNeg | CfNoBlock, "v", r);
+    vinfo_t *len = NULL, *x;
+    /* an exact int in a word, not negative, is the length itself */
+    if (r != NULL && Psyco_KnownType(r) == &PyLong_Type) {
+        int k = PsycoLong_Word(po, r, &len);
+        if (k < 0) {
+            vinfo_decref(r, po);
+            return NULL;
+        }
+        if (k > 0) {
+            condition_code_t cc = integer_cmp_i(po, len, 0, Py_LT);
+            if (cc == CC_ERROR) {
+                vinfo_decref(len, po);
+                vinfo_decref(r, po);
+                return NULL;
+            }
+            if (runtime_condition_f(po, cc)) {
+                vinfo_decref(len, po);
+                len = NULL;
+            }
+        }
+    }
+    if (len == NULL)
+        len = psyco_generic_call(
+            po, cimpl_len_result,
+            CfReturnTypeNative | CfNotNegative | CfPyErrIfNeg | CfNoBlock, "v",
+            r);
     vinfo_decref(r, po);
     if (len == NULL || !inlined)
         return len;
