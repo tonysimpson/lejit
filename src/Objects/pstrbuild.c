@@ -1242,6 +1242,24 @@ known_items(vinfo_t *x, vinfo_t ***items)
     return -1;
 }
 
+/* whether v is among the vinfos of 'a' (not under a constant), so that its
+   items' types may be promoted: the instruction starts again, and nothing
+   but these checks is compiled before them */
+static bool
+held_in(vinfo_array_t *a, vinfo_t *v)
+{
+    int i;
+    for (i = 0; i < a->count; i++) {
+        vinfo_t *w = a->items[i];
+        if (w == v)
+            return true;
+        if (w != NULL && w->array != NullArray && !is_compiletime(w->source) &&
+            held_in(w->array, v))
+            return true;
+    }
+    return false;
+}
+
 /* _PyUnicode_JoinArray or _PyBytes_Join of the items, with sep between */
 static vinfo_t *
 join_parts(PsycoObject *po, vinfo_t *sep, vinfo_t *x, PyTypeObject *tp)
@@ -1249,11 +1267,14 @@ join_parts(PsycoObject *po, vinfo_t *sep, vinfo_t *x, PyTypeObject *tp)
     parts_t P = {.n = 0, .whole = 0};
     vinfo_t **items;
     int n = known_items(x, &items), i, r = 1;
+    bool held;
     if (n < 0 || n > PARTS_MAX || Psyco_KnownType(sep) != tp)
         return VINFO_OK;
+    held = held_in(&po->vlocals, x);
     for (i = 0; i < n; i++) {
-        PyTypeObject *itp = Psyco_NeedType(po, items[i]);
-        if (itp == NULL)
+        PyTypeObject *itp = Psyco_KnownType(items[i]);
+        if (itp == NULL && held &&
+            (itp = Psyco_NeedType(po, items[i])) == NULL)
             return NULL;
         if (itp != tp)
             return VINFO_OK;
@@ -1288,10 +1309,8 @@ PsycoUnicode_JoinParts(PsycoObject *po, vinfo_t *sep, vinfo_t *x)
 static vinfo_t *
 str_of(PsycoObject *po, vinfo_t *v)
 {
-    PyTypeObject *tp = Psyco_NeedType(po, v);
+    PyTypeObject *tp = Psyco_KnownType(v);
     vinfo_t *r;
-    if (tp == NULL)
-        return NULL;
     if (tp == &PyLong_Type) {
         switch (PsycoUnicode_DecimalPart(po, v, &r)) {
             case 1:
@@ -1307,9 +1326,7 @@ str_of(PsycoObject *po, vinfo_t *v)
 static vinfo_t *
 format_empty(PsycoObject *po, vinfo_t *v)
 {
-    PyTypeObject *tp = Psyco_NeedType(po, v);
-    if (tp == NULL)
-        return NULL;
+    PyTypeObject *tp = Psyco_KnownType(v);
     if (tp == &PyUnicode_Type) {
         vinfo_incref(v);
         return v;
@@ -1503,10 +1520,7 @@ format_build(PsycoObject *po, format_t *f, vinfo_t **args, bool braces,
     if (f->npieces == 1 && tp == &PyUnicode_Type) {
         vinfo_t *v = args[f->p[0].arg];
         if (f->p[0].conv == 's' || (braces && f->p[0].conv == 0)) {
-            PyTypeObject *vtp = Psyco_NeedType(po, v);
-            if (vtp == NULL)
-                return NULL;
-            if (vtp == &PyUnicode_Type) {
+            if (Psyco_KnownType(v) == &PyUnicode_Type) {
                 vinfo_incref(v);
                 return v;
             }

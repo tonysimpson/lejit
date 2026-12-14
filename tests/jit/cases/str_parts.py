@@ -7,6 +7,7 @@
 # with __str__, __format__ and __repr__ called in CPython's order; kinds
 # 1, 2 and 4 mixed; str subclasses, which take CPython's own way; and a
 # grown string that is aliased, escapes on each pass or widens.
+import collections
 import sys
 
 WORDS = ['ab', '', 'x', 'café', 'Ωμέγα', '日本', '😀😀', 'plain words here']
@@ -319,6 +320,24 @@ def items(a, n):
     return out
 
 
+Key = collections.namedtuple('Key', 'name fd')
+
+
+def values_from_calls(a, n):
+    # values made by a call or an attribute read only the call holds; the
+    # joined items' types checked where the list is held
+    out = []
+    for i in range(n):
+        k = Key(a, i)
+        out.append('{!r} (FD {}) is {}'.format(a, k.fd, k.name))
+        out.append('%s:%d' % (k.name, k.fd))
+        items = [a, k.name, str(k.fd)]
+        out.append('/'.join(items))
+        out.append('-'.join([k.name, a]))
+        out.append(''.join((a, a, k.name)) is a)
+    return out
+
+
 def compares(a, i):
     out = []
     for k in range(i):
@@ -359,5 +378,6 @@ CASES = [
     ('bytes_parts', [(b'ab', b'c', 3), (b'', b'', -1), (b'x', b'', 10)], {}),
     ('bytes_errors', [(b'a',)], {}),
     ('items', [('ab', 12), ('', 3)], {}),
+    ('values_from_calls', [('ab', 3), ('', 2), ('Ω', 2)], {}),
     ('compares', [('ab', 5), ('', 3)], {}),
 ]
