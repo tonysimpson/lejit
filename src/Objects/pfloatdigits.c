@@ -120,13 +120,42 @@ static const char digit_pairs[201] =
     "3"
     "7475767778798081828384858687888990919293949596979899";
 
+/* d's trailing zeros dropped, each adding 1 to *exp10 */
+static inline uint64_t
+without_zeros(uint64_t d, int *exp10)
+{
+    while (d % 100000000 == 0) {
+        d /= 100000000;
+        *exp10 += 8;
+    }
+    if (d % 10000 == 0) {
+        d /= 10000;
+        *exp10 += 4;
+    }
+    if (d % 100 == 0) {
+        d /= 100;
+        *exp10 += 2;
+    }
+    if (d % 10 == 0) {
+        d /= 10;
+        *exp10 += 1;
+    }
+    return d;
+}
+
+/* The copies below are of fixed sizes, which the compiler makes a few
+   moves, longer than needed: what they write past the end is written over
+   or past the result, within LE_DOUBLE_REPR_MAX; what they read past the
+   digits is within 'digits'. */
+#define DIGITS_END 24
+
 DEFINEFN int
 le_double_repr(double x, char *buf)
 {
     uint64_t bits, frac, d;
     unsigned biased;
     int q, exp10, n, decpt;
-    char digits[24], *end = digits + sizeof(digits), *first = end, *p = buf;
+    char digits[DIGITS_END + 24], *first = digits + DIGITS_END, *p = buf;
     memcpy(&bits, &x, sizeof(bits));
     biased = (unsigned)(bits >> 52) & 0x7ff;
     frac = bits & (C_MIN - 1);
@@ -160,7 +189,8 @@ le_double_repr(double x, char *buf)
     }
     else
         d = shortest(q, d, &exp10);
-    /* d's digits, right to left */
+    d = without_zeros(d, &exp10);
+    /* d's digits, right to left, ending at DIGITS_END */
     while (d >= 100) {
         uint64_t rest = d / 100;
         first -= 2;
@@ -173,21 +203,16 @@ le_double_repr(double x, char *buf)
     }
     else
         *--first = (char)('0' + d);
-    while (end[-1] == '0') {
-        end--;
-        exp10++;
-    }
-    n = (int)(end - first);
+    n = (int)(digits + DIGITS_END - first);
     /* the decimal point's place: x is 0.<digits> * 10**decpt */
     decpt = n + exp10;
     if (decpt <= -4 || decpt > 16) {
         int e = decpt - 1;
-        *p++ = first[0];
-        if (n > 1) {
-            *p++ = '.';
-            memcpy(p, first + 1, n - 1);
-            p += n - 1;
-        }
+        p[0] = first[0];
+        p[1] = '.';
+        memcpy(p + 2, first + 1, 16);
+        /* no point after a single digit */
+        p += n > 1 ? n + 1 : 1;
         *p++ = 'e';
         if (e < 0) {
             *p++ = '-';
@@ -203,27 +228,25 @@ le_double_repr(double x, char *buf)
         p += 2;
     }
     else if (decpt <= 0) {
-        *p++ = '0';
-        *p++ = '.';
-        memset(p, '0', -decpt);
-        p += -decpt;
-        memcpy(p, first, n);
+        memcpy(p, "0.000", 5);
+        p += 2 - decpt;
+        memcpy(p, first, 24);
         p += n;
     }
     else if (decpt < n) {
-        memcpy(p, first, decpt);
+        memcpy(p, first, 16);
         p += decpt;
         *p++ = '.';
-        memcpy(p, first + decpt, n - decpt);
+        memcpy(p, first + decpt, 16);
         p += n - decpt;
     }
     else {
-        memcpy(p, first, n);
+        memcpy(p, first, 16);
         p += n;
-        memset(p, '0', decpt - n);
+        memset(p, '0', 16);
         p += decpt - n;
-        *p++ = '.';
-        *p++ = '0';
+        memcpy(p, ".0", 2);
+        p += 2;
     }
     return (int)(p - buf);
 }

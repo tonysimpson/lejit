@@ -14,7 +14,11 @@ every power of 10 and of the points where repr switches to the exponent
 form (1e16, 1e-4), the whole numbers up to 10**8 and below 2**53, and
 random whole numbers below 2**53.
 """
-import argparse, multiprocessing, struct, sys, time
+import argparse, multiprocessing, os, struct, sys, time
+
+# the lejit built in place in this checkout
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
+    os.path.abspath(__file__)))))
 
 BITS, RANDOM, WHOLE, RANDOM_WHOLE, RANDOM_SUBNORMAL = range(5)
 
@@ -75,8 +79,8 @@ def main():
         for job, wrong in pool.imap_unordered(run, todo):
             if wrong:
                 bad += 1
-                print('DIFFERS', job, wrong, flush=True)
-    print('%d doubles in %d runs, %d runs differ, %.0f s'
+                print('FAIL', job, wrong, flush=True)
+    print('ok %d doubles in %d runs, %d runs differ, %.0f s'
           % (total, len(todo), bad, time.time() - t))
     return 1 if bad else 0
 
