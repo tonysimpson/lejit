@@ -597,6 +597,16 @@ pslot_tp_call(PsycoObject *po, vinfo_t *self, vinfo_t *args, vinfo_t *kw)
         default:
             goto generic;
     }
+    /* inlined where the call is its CALL's, its result the call's */
+    if (m != NULL && (kw == NULL || psyco_knowntobe(kw, 0))) {
+        struct inline_step_s step;
+        step.fn = result_step;
+        step.no = 0;
+        step.nsaved = 0;
+        return psyco_call_with_step(
+            po, m, self, &PsycoTuple_GET_ITEM(args, 0), n, &step,
+            (po->pr.inline_tail & LE_INLINE_CONT_CALL) != 0);
+    }
     if (m != NULL)
         return psyco_call_special_n(po, m, self, &PsycoTuple_GET_ITEM(args, 0),
                                     n, kw);
