@@ -291,6 +291,15 @@ le_code_monitored(PyCodeObject *co)
     return (a | b) != 0;
 }
 
+PyObject **
+le_monitoring_callables(int *ntools, int *nevents)
+{
+    PyInterpreterState *interp = PyInterpreterState_Get();
+    *ntools = PY_MONITORING_SYS_PROFILE_ID;
+    *nevents = _PY_MONITORING_EVENTS;
+    return &interp->monitoring_callables[0][0];
+}
+
 #if ALL_CHECKS
 long le_stat_tracing_rechecks = 0; /* read by lejit._core._stats */
 #endif
