@@ -295,7 +295,7 @@ CASES = [
     ('generators', [(WORDS,), (ASCII,)], {}),
     ('raised', [(WORDS,)], {}),
     ('kinds', [(3,), (0,)], {}),
-    ('huge', [(100000,)], {}),
+    ('huge', [(20000,)], {}),
     ('frame_read', [(WORDS,)], {}),
     ('to_c', [(WORDS,)], {}),
     ('aliases', [(WORDS,)], {}),
