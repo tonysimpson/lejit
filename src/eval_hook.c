@@ -167,22 +167,24 @@ LeCode_Run(PyThreadState *tstate, PyObject *codebuf, le_frame_t *f)
 
 /* A call of 'func' from C run with no real frame: its compiled entry
    'codebuf' (le_function_entry), whose code's record is 'x', runs on
-   'args', its 'nwords' words (frameless_words), which the run holds a
-   reference to, as a frame does: a caller may pass one only the call
-   keeps alive (ceval's WITH_EXCEPT_START, the traceback), and the frame
-   has a view only when asked (frames.c:kept_frame). It holds 'func' too,
-   as a frame holds its code: a caller may lend one only a dict keeps,
-   which the call may change (a module's __getattr__ deleting itself). The
-   caller has bound the arguments and made the tests a frame would: no
-   tracing, no cells or free variables, not a generator's code, and,
-   unless 'breaker', no event flagged for the eval_breaker. As ceval, the
+   'args', its 'nwords' words (RUN_ARGC), which the run holds a reference
+   to, as a frame does: a caller may pass one only the call keeps alive
+   (ceval's WITH_EXCEPT_START, the traceback), and the frame has a view
+   only when asked (frames.c:kept_frame). Where 'owned', the caller gives
+   the run its references to them instead. It holds 'func' too, as a
+   frame holds its code: a caller may lend one only a dict keeps, which
+   the call may change (a module's __getattr__ deleting itself). The
+   caller has bound the arguments, made the cells and copied the free
+   variables' (frameless_cells_run), and made the tests a frame would: no
+   tracing, not a generator's code, and, unless 'breaker', no event
+   flagged for the eval_breaker. As ceval, the
    depth is counted at the start. The glue is called here, but for a
    thread not yet listed or a call made with the GIL released, which
    psyco_processor_run handles. */
 static inline __attribute__((always_inline)) PyObject *
 frameless_run(PyThreadState *tstate, CodeBufferObject *codebuf,
               le_code_extra_t *x, PyFunctionObject *func,
-              PyObject *const *args, int nwords, bool breaker)
+              PyObject *const *args, int nwords, bool breaker, bool owned)
 {
     FrameRuntime fr;
     le_depth_t depth;
@@ -191,10 +193,14 @@ frameless_run(PyThreadState *tstate, CodeBufferObject *codebuf,
     le_frame_t *chain;
     int i;
     extra_assert(RUN_ARGC(codebuf) == nwords);
-    if (le_depth_enter(tstate, &depth, false))
+    if (le_depth_enter(tstate, &depth, false)) {
+        if (owned)
+            for (i = 0; i < nwords; i++) Py_XDECREF(args[i]);
         return NULL;
+    }
     Py_INCREF(func);
-    for (i = 0; i < nwords; i++) Py_XINCREF(args[i]);
+    if (!owned)
+        for (i = 0; i < nwords; i++) Py_XINCREF(args[i]);
     psyco_frame_start_register(&fr, tstate);
     if (breaker && le_eval_breaker_at_entry(
                        tstate, (PyCodeObject *)func->func_code, 0) < 0) {
@@ -234,7 +240,7 @@ le_run_frameless(PyThreadState *tstate, PyObject *codebuf,
 {
     return frameless_run(tstate, (CodeBufferObject *)codebuf,
                          le_code_extra_get((PyCodeObject *)func->func_code),
-                         func, args, (int)nargs, true);
+                         func, args, (int)nargs, true, false);
 }
 
 #if LE_HAS_EVAL_FRAME_POPS
@@ -404,19 +410,21 @@ frameless_words(PyCodeObject *co)
 }
 
 /* whether a call of a function of 'co' from C can be run frameless
-   (le_frameless_vectorcall): 0 if not, as with cells, whose cells would
-   have to be made, or a generator, which keeps its frame; 2 where only
-   positional arguments are taken, which a call that gives as many needs
-   nothing bound for, else 1 */
+   (le_frameless_vectorcall): 0 if not, as with a generator, which keeps
+   its frame; 3 where it has cells or free variables, which the call makes
+   or copies (frameless_cells_run); 2 where only positional arguments are
+   taken, which a call that gives as many needs nothing bound for, else
+   1 */
 static char
 frameless_suits(PyCodeObject *co)
 {
     if ((co->co_flags & (CO_OPTIMIZED | CO_NEWLOCALS)) !=
             (CO_OPTIMIZED | CO_NEWLOCALS) ||
         (co->co_flags & (LE_GENERATOR_FLAGS | CO_ITERABLE_COROUTINE)) ||
-        le_code_ncells(co) != 0 || le_code_nfrees(co) != 0 ||
         frameless_words(co) > LE_FRAMELESS_ARGS)
         return 0;
+    if (le_code_ncells(co) != 0 || le_code_nfrees(co) != 0)
+        return 3;
     return frameless_words(co) == co->co_argcount ? 2 : 1;
 }
 #else
@@ -624,9 +632,54 @@ frameless_bound_run(PyThreadState *tstate, le_code_extra_t *x,
     }
     LE_CODE_ENTERED(x); /* entered, as through the hook */
     result = frameless_run(tstate, (CodeBufferObject *)x->entry_point, x, func,
-                           bound, frameless_words(co), false);
+                           bound, frameless_words(co), false, false);
     for (k = 0; k < nheld; k++) Py_DECREF(held[k]);
     return result;
+}
+
+/* A call of a function with cells or free variables, run as
+   le_frameless_vectorcall's on the words its frame would start its code
+   with: the arguments bound, the frame's own cells made and its free
+   variables' cells taken from func_closure, as the frame's start does
+   (mechanisms/code.h:le_code_cells_make), and the locals in between
+   unbound, as many words as the compiled entry takes (RUN_ARGC: just the
+   arguments where it has no other cells). */
+static __attribute__((noinline)) PyObject *
+frameless_cells_run(PyThreadState *tstate, le_code_extra_t *x,
+                    PyFunctionObject *func, PyObject *const *args,
+                    size_t nargsf, PyObject *kwnames)
+{
+    PyCodeObject *co = (PyCodeObject *)func->func_code;
+    CodeBufferObject *codebuf = (CodeBufferObject *)x->entry_point;
+    int nwords = RUN_ARGC(codebuf), nparams = frameless_words(co);
+    PyObject *words[nwords > nparams ? nwords : nparams];
+    Py_ssize_t n = PyVectorcall_NARGS(nargsf);
+    int k;
+    if (kwnames == NULL && n == co->co_argcount && nparams == n) {
+        for (k = 0; k < nparams; k++) {
+            Py_INCREF(args[k]);
+            words[k] = args[k];
+        }
+    }
+    else {
+        PyObject *held[LE_FRAMELESS_ARGS];
+        int nheld = frameless_bind(func, co, words, args, n, kwnames, held);
+        if (nheld < 0) {
+            PyErr_Clear();
+            return function_vectorcall((PyObject *)func, args, nargsf,
+                                       kwnames);
+        }
+        /* the defaults and the *args and **kwargs made are held already */
+        for (k = 0; k < nparams; k++) Py_INCREF(words[k]);
+        for (k = 0; k < nheld; k++) Py_DECREF(held[k]);
+    }
+    for (k = nparams; k < nwords; k++) words[k] = NULL;
+    if (le_code_cells_make(co, func->func_closure, words, nwords) < 0) {
+        for (k = 0; k < nwords; k++) Py_XDECREF(words[k]);
+        return NULL;
+    }
+    LE_CODE_ENTERED(x); /* entered, as through the hook */
+    return frameless_run(tstate, codebuf, x, func, words, nwords, false, true);
 }
 
 /* 'x' is the record of the function's code, which the gate found */
@@ -651,11 +704,14 @@ le_frameless_vectorcall(PyObject *callable, PyObject *const *args,
         PyErr_Clear(); /* frameless_builtins' lookup: the original raises it */
         return function_vectorcall(callable, args, nargsf, kwnames);
     }
-    if (x->frameless != 2 || kwnames != NULL || n != co->co_argcount)
+    if (x->frameless != 2 || kwnames != NULL || n != co->co_argcount) {
+        if (x->frameless == 3)
+            return frameless_cells_run(tstate, x, func, args, nargsf, kwnames);
         return frameless_bound_run(tstate, x, func, args, nargsf, kwnames);
+    }
     LE_CODE_ENTERED(x); /* entered, as through the hook */
     return frameless_run(tstate, (CodeBufferObject *)x->entry_point, x, func,
-                         args, (int)n, false);
+                         args, (int)n, false, false);
 }
 
 /* patches _PyFunction_Vectorcall, the first time: a failure leaves every
