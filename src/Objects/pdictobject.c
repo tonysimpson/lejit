@@ -1185,6 +1185,11 @@ table_find(PsycoObject *po, vinfo_t *v, vinfo_t *key, vinfo_t *hash,
         r = rest;
         if (r == NULL)
             goto fail;
+        /* the rest made key real, and the frame lets go of its block */
+        vinfo_decref(word, po);
+        word = *pword = key_word(po, key);
+        if (word == NULL)
+            goto fail;
         cc = integer_cmp_i(po, r, -3, Py_EQ);
         if (cc == CC_ERROR)
             goto fail;
