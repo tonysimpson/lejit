@@ -5,10 +5,12 @@
 # metaclass's __setattr__, class creation, a base's change, a paused
 # generator, and a class changed until it has no version tags left. New
 # instance attribute names are no change to the class: where CPython tells
-# of one, a change after it is still seen.
+# of one, a change after it is still seen. A frame handed off keeps the
+# frame object its traceback entry gave.
 import abc
 import collections.abc
 import enum
+import sys
 
 
 def _one(self):
@@ -349,6 +351,36 @@ def new_names_between(n):
         out.append((a, b, o.m(), o.late))
     return out
 
+
+class ReadThroughTraceback:
+    m = _one
+
+
+def _raise(n):
+    raise ValueError(n)
+
+
+# the change hands the frame off on the call that compiles it, which runs
+# in the frame ceval made for the call: its locals are read through the
+# frame object of its traceback entry
+def traceback_frame_after(n):
+    o = ReadThroughTraceback()
+    x = 'before'
+    try:
+        _raise(n)
+    except ValueError:
+        tb = sys.exc_info()[2]
+    n = n + 100 + o.m()
+    x = 'after'
+    ReadThroughTraceback.m = _two
+    f = tb.tb_frame
+    del tb
+    seen = f.f_locals
+    r = f is sys._getframe(), seen['n'], seen['x'], o.m()
+    ReadThroughTraceback.m = _one
+    return r
+
+
 CASES = [
     ('dunder_by_finaliser', [(20,)], {}),
     ('type_setattr_between', [(20,)], {}),
@@ -363,4 +395,5 @@ CASES = [
     ('generator_paused', [(20,)], {}),
     ('tags_exhausted', [(2000,)], {}),
     ('new_names_between', [(24,)], {}),
+    ('traceback_frame_after', [(2,), (3,)], {}),
 ]

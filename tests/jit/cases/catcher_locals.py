@@ -556,5 +556,4 @@ CASES = marked(CASES, {
     'after_return': MADE_THEN,
     'walk': DEAD,
     'callee_walk': DEAD,
-    'profiled': MADE_THEN,
 })
