@@ -4506,8 +4506,7 @@ static int
 instance_takes(PsycoObject *po, vinfo_t *o, PyObject *name, vinfo_t *v)
 {
     int r;
-    if (vinfo_would_be_recursive(o, v))
-        return -1;
+    extra_assert(!vinfo_would_be_recursive(o, v));
     r = class_keys_have(po, o, name);
     if (r <= 0)
         return r < 0 ? -2 : -1;
@@ -4869,11 +4868,11 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
                 return false;
         }
     }
-    /* a value holding the virtual instance it is stored into is made real
-       first, and the instance with it: CPython made the holder first, as a
-       rule, and its collector finalises a dead cycle in the order made */
+    /* a store that closes a cycle makes the instance compact, and the
+       value with it below: a virtual can't hold itself, and the cycle
+       finder frees a dead cycle of blocks */
     if (v != NULL && own && PsycoInstance_IsVirtual(obj) &&
-        vinfo_would_be_recursive(obj, v) && !compute_vinfo(v, po))
+        vinfo_would_be_recursive(obj, v) && !instance_compact(po, obj))
         return false;
     /* a virtual instance takes the value where its dict would; a deletion
        of an attribute it has unsets it, and of one it hasn't is CPython's,
@@ -4883,11 +4882,7 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
             slot = -1;
         else if (member >= 0) {
             int present = v == NULL ? instance_present(po, obj, member) : 1;
-            slot = present < 0 ? -2
-                   : present == 0 ||
-                           (v != NULL && vinfo_would_be_recursive(obj, v))
-                       ? -1
-                       : member;
+            slot = present < 0 ? -2 : present == 0 ? -1 : member;
         }
         else if (v != NULL)
             slot = instance_takes(po, obj, name, v);

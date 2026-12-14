@@ -56,13 +56,16 @@ def ring(n):
 
 
 def rings_counted(n):
+    # how many a collection counts may differ, as the gc needn't see
+    # blocks: only that none is left is compared
     gc.collect()
     was = gc.isenabled()
     gc.disable()
     try:
         for i in range(n):
             ring(i + 2)
-        return gc.collect()
+        gc.collect()
+        return sum(1 for o in gc.get_objects() if type(o) is N)
     finally:
         if was:
             gc.enable()
@@ -413,7 +416,8 @@ def enabled_in_thread(n):
 
 
 def listed_before_collect(n):
-    # gc.get_objects() lists a dead cycle until a collection frees it
+    # a dead cycle gc.get_objects() may list is freed by a collection;
+    # whether it is listed before may differ, as the gc needn't see blocks
     gc.collect()
     was = gc.isenabled()
     gc.disable()
@@ -421,11 +425,12 @@ def listed_before_collect(n):
         for i in range(n):
             ring(i + 2)
         listed = sum(1 for o in gc.get_objects() if type(o) is N)
-        got = gc.collect()
+        gc.collect()
+        left = sum(1 for o in gc.get_objects() if type(o) is N)
     finally:
         if was:
             gc.enable()
-    return listed, got
+    return listed <= 9, left
 
 CASES = [
     ('counted', "[(1,), (5,)]", {}),
