@@ -5,9 +5,9 @@
 #include "pobject.h"
 
 /* 'sub in str' for a str or str view 'str' known only at run time and a
-   needle of type str: one call to psearch.c's find helper. 1 with the
-   result (an int 0 or 1, or NULL on an error) in *result; 0 for anything
-   else, with nothing done. */
+   constant one-character str 'sub': one call to psearch.c's find helper. 1
+   with the result (an int 0 or 1, or NULL on an error) in *result; 0 for
+   anything else, with nothing done. */
 EXTERNFN int
 PsycoSearch_Contains(PsycoObject *po, vinfo_t *str, vinfo_t *sub,
                      vinfo_t **result);

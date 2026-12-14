@@ -12,13 +12,15 @@
  *
  * The helpers search the characters with ADJUST_INDICES' bounds and
  * stringlib's rules for empty needles and counts (without overlaps), so
- * results are CPython's: memchr, memrchr and memmem (SIMD in glibc) in
- * one-byte data, a loop for one character in wider data, memcmp for a
- * prefix or suffix, a loop for rfind of a longer needle in bytes, and
- * CPython's own search (PyUnicode_Find, PyUnicode_Count) on a str's root
- * for the rest. Anything else (keywords, needles and bounds of other
- * types, a case map, an int out of range) calls the method itself, which
- * raises CPython's errors.
+ * results are CPython's: memchr and memrchr (SIMD in glibc) for one
+ * character in one-byte data, a loop for one character in wider data,
+ * memcmp for a prefix or suffix, and for longer needles CPython's own
+ * search (PyUnicode_Find, PyUnicode_Count) on a str's root, or for bytes
+ * memmem forwards and a loop backwards. memmem in place of CPython's
+ * search on a short str costs more than it saves ('low' in an 8-character
+ * str: 240 instructions against 184). Anything else (keywords, needles and
+ * bounds of other types, a case map, an int out of range) calls the method
+ * itself, which raises CPython's errors.
  */
 #include "psearch.h"
 #include "pboolobject.h"
@@ -182,7 +184,7 @@ search_find(PyObject *s, Py_ssize_t off, Py_ssize_t n, Py_ssize_t start,
     if (m == 1)
         return search_char(data, kind, start, end,
                            PyUnicode_READ(sub_kind, sub_data, 0), direction);
-    if (kind == PyUnicode_1BYTE_KIND && direction > 0) {
+    if (PyBytes_Check(s) && direction > 0) {
         p = memmem(data + start, end - start, sub_data, m);
         return p == NULL ? 0 : p - data + 1;
     }
@@ -267,7 +269,7 @@ cimpl_search_count(PyObject *s, Py_ssize_t off, Py_ssize_t n, Py_ssize_t start,
     if (m == 1)
         return search_count_char(data, kind, start, end,
                                  PyUnicode_READ(sub_kind, sub_data, 0));
-    if (kind != PyUnicode_1BYTE_KIND)
+    if (!PyBytes_Check(s))
         return PyUnicode_Count(s, sub, off + start, off + end);
     p = data + start;
     last = data + end;
@@ -598,9 +600,14 @@ int
 PsycoSearch_Contains(PsycoObject *po, vinfo_t *str, vinfo_t *sub,
                      vinfo_t **result)
 {
-    PyTypeObject *tp = Psyco_KnownType(sub);
-    /* a needle not known to be a str goes on as it did */
-    if (tp == NULL || !PyType_IsSubtype(tp, &PyUnicode_Type))
+    PyObject *c;
+    /* a one-character constant: anything else goes on as it did, to
+       PyUnicode_Contains */
+    if (!is_compiletime(sub->source))
+        return 0;
+    c = (PyObject *)CompileTime_Get(sub->source)->value;
+    if (!PyUnicode_CheckExact(c) || !PyUnicode_IS_READY(c) ||
+        PyUnicode_GET_LENGTH(c) != 1)
         return 0;
     return search_contains(po, SEARCH_STR, str, sub, result) != 0;
 }
