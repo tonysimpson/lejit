@@ -177,18 +177,7 @@ PsycoObject_Call(PsycoObject *po, vinfo_t *callable_object, vinfo_t *args,
 { /* 'kw' may not be NULL */
     ternaryfunc call;
     PyTypeObject *tp;
-    PyObject *standin = le_standin_of(po, callable_object);
-    vinfo_t **kwvalues;
-    PyObject *kwnames;
-    /* dict(**kw) with no positional argument runs no Python: CPython's
-       own, which takes the keywords as they are */
-    if (standin != NULL &&
-        CompileTime_Get(callable_object->source)->value ==
-            (long)&PyDict_Type &&
-        PsycoTuple_Load(args) == 0 &&
-        (kwnames = PsycoDict_PendingNames(kw, &kwvalues)) != NULL &&
-        PyTuple_GET_SIZE(kwnames) > 0)
-        standin = NULL;
+    PyObject *standin = le_standin_of(po, callable_object, kw);
     if (standin != NULL) {
         vinfo_t *vs, *r;
         Py_INCREF(standin);

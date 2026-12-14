@@ -71,9 +71,10 @@ le_standin_code(PyCodeObject *co);
 /* the builtin whose standin is the class 'cls', or NULL */
 EXTERNFN PyObject *
 le_standin_builtin(PyObject *cls);
-/* the standin compiled code calls in place of 'callable', or NULL */
+/* the standin compiled code calls in place of 'callable' with keywords
+   'kw' (as PsycoObject_Call has them), or NULL */
 EXTERNFN PyObject *
-le_standin_of(PsycoObject *po, vinfo_t *callable);
+le_standin_of(PsycoObject *po, vinfo_t *callable, vinfo_t *kw);
 /* the standin of method 'ml' of 'self', whose type compiled code knows */
 EXTERNFN PyObject *
 le_standin_method(PsycoObject *po, PyMethodDef *ml, vinfo_t *self);

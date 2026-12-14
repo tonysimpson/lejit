@@ -28,8 +28,10 @@ _rebuilt = []
 _OWN = ('__new__', '__init__', '__doc__', '__getattribute__')
 
 
-def standin(builtin, polymorphic_limit=None):
+def standin(builtin, polymorphic_limit=None, keywords=True):
     """Compiled code calls what this decorates in place of 'builtin'.
+    Without 'keywords', a call with keywords is the builtin's own, as the
+    standin would pass it on.
 
     A class mirrors the builtin: its name, its __class__, and each method
     of the builtin it doesn't define, which makes the object real first.
@@ -62,6 +64,6 @@ def standin(builtin, polymorphic_limit=None):
                 setattr(scratch, name, None)
         else:
             code = f.__code__
-        _core._standin(builtin, f, code.co_filename)
+        _core._standin(builtin, f, code.co_filename, keywords)
         return f
     return register

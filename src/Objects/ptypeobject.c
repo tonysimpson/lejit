@@ -44,6 +44,7 @@
 #include "plongobject.h"
 #include "pboolobject.h"
 #include "ptupleobject.h"
+#include "pdictobject.h"
 #include "pmethodobject.h"
 #include "../initialize.h"
 #include "../psyfunc.h"
@@ -989,6 +990,8 @@ generic:
    making blocks real test them at run time */
 #define STANDINS_MAX 64
 static PyObject *standin_builtin[STANDINS_MAX], *standin_obj[STANDINS_MAX];
+/* whether the standin takes a call with keywords, else the builtin does */
+static char standin_keywords[STANDINS_MAX];
 static int nstandins;
 static PyObject *standin_file;
 
@@ -1012,23 +1015,32 @@ le_standin_builtin(PyObject *cls)
 /* a builtin's call is the standin's, but in a standin, whose own calls of
    the builtin (__real__'s) are CPython's. A builtin type may have a class
    standing for its objects and a function standing for its calls (reversed,
-   whose call may give another type's object): the call is the function's. */
+   whose call may give another type's object): the call is the function's.
+   A call with keywords known now is the builtin's where the standin would
+   only pass it on. */
 DEFINEFN PyObject *
-le_standin_of(PsycoObject *po, vinfo_t *callable)
+le_standin_of(PsycoObject *po, vinfo_t *callable, vinfo_t *kw)
 {
-    PyObject *b, *found = NULL;
-    int i;
+    PyObject *b, *names;
+    vinfo_t **values;
+    int i, found = -1;
     if (nstandins == 0 || !is_compiletime(callable->source) ||
         le_standin_code(po->pr.co))
         return NULL;
     b = (PyObject *)CompileTime_Get(callable->source)->value;
     for (i = 0; i < nstandins; i++)
         if (standin_builtin[i] == b) {
-            found = standin_obj[i];
-            if (!PyType_Check(found))
+            found = i;
+            if (!PyType_Check(standin_obj[i]))
                 break;
         }
-    return found;
+    if (found < 0)
+        return NULL;
+    if (!standin_keywords[found] &&
+        (names = PsycoDict_PendingNames(kw, &values)) != NULL &&
+        PyTuple_GET_SIZE(names) > 0)
+        return NULL;
+    return standin_obj[found];
 }
 
 /* the standin of method 'ml' (its C function) of 'self', where compiled
@@ -1065,15 +1077,16 @@ le_standin_named(PsycoObject *po, const char *name)
     return NULL;
 }
 
-/* lejit._core._standin(builtin, standin): compiled code calls standin in
-   place of builtin; every standin's code is in one file, its code
-   objects' co_filename, held for good */
+/* lejit._core._standin(builtin, standin, file, keywords): compiled code
+   calls standin in place of builtin, a call with keywords too only with
+   'keywords'; every standin's code is in one file, its code objects'
+   co_filename, held for good */
 DEFINEFN PyObject *
 le_standin_add(PyObject *self, PyObject *args)
 {
     PyObject *b, *o, *file;
-    int i;
-    if (!PyArg_ParseTuple(args, "OOU", &b, &o, &file))
+    int i, keywords;
+    if (!PyArg_ParseTuple(args, "OOUp", &b, &o, &file, &keywords))
         return NULL;
     if (standin_file != NULL && file != standin_file) {
         PyErr_SetString(PyExc_ValueError,
@@ -1099,6 +1112,7 @@ le_standin_add(PyObject *self, PyObject *args)
     }
     standin_builtin[i] = b;
     standin_obj[i] = o;
+    standin_keywords[i] = (char)keywords;
     if (standin_file == NULL) {
         Py_INCREF(file);
         standin_file = file;
