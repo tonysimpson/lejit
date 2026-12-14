@@ -2822,10 +2822,12 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
         bool refused, entered = true;
         int checked;
         /* the thread state, loaded where a test reads it: a frame inlined
-           in an inlined frame, which has no eval breaker test, reads it
-           only on its rare paths where an eval hook has a setter */
+           in an inlined frame, which has no eval breaker test unless a
+           standin calls it, reads it only on its rare paths where an eval
+           hook has a setter */
         vinfo_t *vts = NULL;
-        if ((!LE_HAS_EVAL_FRAME_SETTER || !inlining || !po->pr.inline_depth) &&
+        if ((!LE_HAS_EVAL_FRAME_SETTER || !inlining || !po->pr.inline_depth ||
+             caller_standin) &&
             (vts = load_tstate(po)) == NULL) {
             array_delete(fncall.inputvinfos, po);
             vinfo_decref(vbuiltins, po);
