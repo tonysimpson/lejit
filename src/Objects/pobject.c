@@ -2345,21 +2345,12 @@ typedef struct {
 #define PROPERTY_get FMUT(DEF_ARRAY(PyObject *, 0))
 
 /* getter(obj), as property_descr_get calls it, for a getter that is a
-   Python function: a direct call of a known one (never inlined: its
-   return would restart the load), else a vectorcall */
+   Python function not known: a vectorcall */
 static vinfo_t *
-call_getter(PsycoObject *po, vinfo_t *obj, PyObject *known, vinfo_t *getter)
+call_getter(PsycoObject *po, vinfo_t *obj, vinfo_t *getter)
 {
     vinfo_t *args = PsycoTuple_New(1, &obj), *v;
-    if (known != NULL) {
-        Py_INCREF(known);
-        getter =
-            vinfo_new(CompileTime_NewSk(sk_new((long)known, SkFlagPyObj)));
-        v = pfunction_simple_call(po, getter, known, args, NULL, false);
-        vinfo_decref(getter, po);
-    }
-    else
-        v = PsycoFunction_RealCall(po, getter, args, NULL, false);
+    v = PsycoFunction_RealCall(po, getter, args, NULL, false);
     vinfo_decref(args, po);
     return v;
 }
@@ -2438,7 +2429,8 @@ hook_result_step(PsycoObject *po, vinfo_t *r, long no, vinfo_t **saved,
 }
 
 /* The call of the Python hook 'f' with 'obj' and 'n' more arguments, the
-   first the name. Its body may be inlined where the instruction being
+   first the name (args[0] is the name even where n is 0: a property's
+   getter). Its body may be inlined where the instruction being
    compiled is the operation 'op' on 'obj' (pr.inline_op), returning into
    its end; with 'context' (a load's __getattr__), an exception it raises
    then gets the AttributeError context error_context gives the call's. */
@@ -2619,7 +2611,9 @@ generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
             return NULL;
         if (runtime_condition_f(po, cc))
             goto generic;
-        return call_getter(po, obj, getter, NULL);
+        /* as a hook's: inlined into the load's instruction */
+        return call_hook(po, getter, obj, &vname, 0, PsycoObject_GetAttr,
+                         true);
     }
     if (dict_first) {
         /* a data descriptor now, or its __get__: CPython's load */
@@ -9407,7 +9401,7 @@ mega_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname)
         return r < 0 ? NULL : v;
     }
     Psyco_AssertType(po, v, &PyFunction_Type);
-    found = call_getter(po, obj, NULL, v);
+    found = call_getter(po, obj, v);
     vinfo_decref(v, po);
     return found;
 }

@@ -4,7 +4,9 @@
 # NotImplemented the reflected method of the other operand runs, then
 # ==/!='s identity or CPython's TypeError. __bool__ in a truth test (if,
 # while, not): its bool decides, and a result that isn't one raises
-# CPython's TypeError.
+# CPython's TypeError. A property's getter in the load: its result is the
+# attribute, called where the load is a method call's, and an
+# AttributeError it raises is the load's.
 import traceback
 
 
@@ -130,7 +132,38 @@ def bad_truths(n):
     return out
 
 
+class P:
+    def __init__(self, v):
+        self.v = v
+
+    @property
+    def p(self):
+        if self.v is None:
+            raise AttributeError('gone')
+        if self.v == 'f':
+            return len
+        return self.v * 2
+
+
+def properties(n):
+    out = []
+    for i in range(n):
+        o = P(None if i % 4 == 0 else ('f' if i % 4 == 1 else i))
+        try:
+            if i % 4 == 1:
+                out.append(o.p('abc'))
+            else:
+                out.append(o.p)
+        except AttributeError as e:
+            # (name and obj: CPython's specialized load leaves them unset)
+            out.append(('AttributeError', str(e)))
+        out.append(getattr(o, 'p', 'dflt') if i % 4 != 1 else 'f')
+        out.append(hasattr(o, 'p'))
+    return out
+
+
 CASES = [
+    ('properties', [(12,)], {}),
     ('truths', [(20,)], {}),
     ('bad_truths', [(9,)], {}),
     ('values', [(30,)], {}),
