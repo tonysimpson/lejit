@@ -549,28 +549,30 @@ le_depth_leave(PyThreadState *ts, le_depth_t *d)
    depth counted, walking only the levels since the last such count
    (frames.c:psyco_levels_uncounted_since), so that deep recursion walks
    each level once, and with room for the callee and a level below it,
-   depth_low placed for the levels left but one from there
-   (le_depth_low_for), never past c_stack_low, and left there.
-   False, with nothing moved, where the callee would take the last level
+   depth_low placed for the levels left from there past the callee's
+   (le_depth_low_for), never past c_stack_low, and left there. The callee
+   stands for 'levels' levels: an inlined frame's entry is the only test
+   for the frames that may be inlined in it.
+   False, with nothing moved, where those levels would take the last one
    or pass the limit, so that it is the real call: the levels walked are
    kept for its entry from C (le_depth_count), which counts them for as
    long as it runs, and the C it calls that counts a level (a type's or a
    C function's call, before 3.12) raises RecursionError there as under
    ceval. */
 static inline bool
-le_depth_move_on(PyThreadState *ts, uintptr_t top)
+le_depth_move_on(PyThreadState *ts, uintptr_t top, int levels)
 {
     le_thread_state *t = le_thread_state_get();
-    int levels = psyco_levels_uncounted_since();
-    long left = le_recursion_room(ts) - levels;
+    int uncounted = psyco_levels_uncounted_since();
+    long left = le_recursion_room(ts) - uncounted;
     uintptr_t low;
-    if (left < 2) {
+    if (left < 1 + levels) {
         t->limit_base = *(uintptr_t *)t->current_frame;
         t->limit_entry = t->entry;
-        t->limit_levels = levels;
+        t->limit_levels = uncounted;
         return false;
     }
-    low = le_depth_low_for(top, left - 1);
+    low = le_depth_low_for(top, left - levels);
     le_thread_depth_low_set(low > t->c_stack_low ? low : t->c_stack_low);
     return true;
 }
