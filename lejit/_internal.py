@@ -1,21 +1,39 @@
 """LeJIT's own: what its standins are made with."""
-import dis
+import opcode
 
 from . import _core
 
+# the loads of one local (3.13+ pairs two in one instruction, which
+# __static_attributes__ covers there)
+_LOAD_FAST = ('LOAD_FAST', 'LOAD_FAST_CHECK', 'LOAD_FAST_BORROW',
+              'LOAD_FAST_AND_CLEAR')
+
+
 def _self_attributes(ns):
     """The names a class's methods store on self, as 3.13+ lists them in
-    __static_attributes__."""
+    __static_attributes__. The bytecode is read with opcode, not dis: dis's
+    imports leave classes in reference cycles for the user's next
+    gc.collect()."""
     names = set(ns.get('__static_attributes__', ()))
     for f in ns.values():
         code = getattr(f, '__code__', None)
         if code is None or not code.co_varnames:
             continue
-        before = None
-        for ins in dis.get_instructions(code):
-            if ins.opname == 'STORE_ATTR' and before == code.co_varnames[0]:
-                names.add(ins.argval)
-            before = ins.argval if ins.opname.startswith('LOAD_FAST') else None
+        raw = code.co_code
+        self_on_top = False
+        extended = 0
+        for i in range(0, len(raw), 2):
+            op, arg = raw[i], raw[i + 1] | extended
+            if op == opcode.EXTENDED_ARG:
+                extended = arg << 8
+                continue
+            extended = 0
+            name = opcode.opname[op]
+            if name == 'STORE_ATTR' and self_on_top:
+                names.add(code.co_names[arg])
+            # self is local 0; a cache entry is no instruction
+            if name != 'CACHE':
+                self_on_top = name in _LOAD_FAST and arg == 0
     return sorted(names)
 
 
