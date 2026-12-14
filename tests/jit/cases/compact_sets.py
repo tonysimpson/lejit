@@ -265,7 +265,27 @@ def real_ids(n):
     return len(seen), same, r() is None, k > 0
 
 
+class S(str):
+    def __eq__(self, o):
+        return str.__eq__(self, o.lower() if isinstance(o, str) else o)
+
+    __hash__ = str.__hash__
+
+
+def equal_str_keys(n):
+    # str keys equal to members but not the same objects, wide ones, and a
+    # str subclass with its own __eq__
+    out = []
+    for i in range(n):
+        s = {'node%d' % k for k in range(8)} | {'wé%d' % i}
+        hits = [''.join(['node', str(k)]) in s for k in range(10)]
+        s.discard(''.join(['wé', str(i)]))
+        out.append((hits, len(s), S('node1') in s, 'node3' in {S('node3')}))
+    return out
+
+
 CASES = [
+    ('equal_str_keys', [(5,)], {}),
     ('added_tested', "[(0,), (1,), (5,), (40,)]", {}),
     ('hashes_and_order', "[(1,), (30,)]", {}),
     ('iterated', "[(0,), (3,), (60,)]", {}),

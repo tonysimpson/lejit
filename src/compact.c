@@ -25,6 +25,7 @@
 #include "compact.h"
 #include "Objects/pobject.h"
 #include "Objects/ptypeobject.h"
+#include "Objects/punicodeobject.h"
 #include "segments.h"
 #include "Python/frames.h"
 #include "Python/frameproxy.h"
@@ -336,8 +337,9 @@ ops_give(PyObject *o)
 }
 
 /* each link block c holds, given to 'see': every word of an object
-   part, tagged where it is one */
-static void
+   part, tagged where it is one; inlined so that the finder's own 'see'
+   is too */
+static inline __attribute__((always_inline)) void
 block_links(le_compact_t *c, void (*see)(uintptr_t, void *), void *arg)
 {
     le_layout_t *l;
@@ -843,6 +845,7 @@ static void
 cycles_find(bool whole)
 {
     le_compact_t **looked;
+    uintptr_t *counts;
     found_t found = {NULL, 0, 0, false};
     held_t held;
     size_t n, i, ngarbage = 0;
@@ -854,14 +857,18 @@ cycles_find(bool whole)
     n = found.n;
     /* out of memory: nothing found this time */
     looked = n > 0 && !found.failed
-                 ? realloc(found.at, 2 * n * sizeof(*looked))
+                 ? realloc(found.at, 3 * n * sizeof(*looked))
                  : NULL;
     if (looked == NULL)
         free(found.at);
     else {
         held.stack = looked + n;
         held.n = 0;
-        for (i = 0; i < n; i++) looked[i]->head |= LOOKED;
+        counts = (uintptr_t *)(looked + 2 * n);
+        for (i = 0; i < n; i++) {
+            looked[i]->head |= LOOKED;
+            counts[i] = looked[i]->meta;
+        }
         for (i = 0; i < n; i++) block_links(looked[i], count_by, (void *)-1L);
         for (i = 0; i < n; i++)
             if (looked[i]->meta != 0)
@@ -873,7 +880,7 @@ cycles_find(bool whole)
             hold_reached(&held);
         }
         /* the counts as they were */
-        for (i = 0; i < n; i++) block_links(looked[i], count_by, (void *)1L);
+        for (i = 0; i < n; i++) looked[i]->meta = counts[i];
         for (i = 0; i < n; i++) {
             le_compact_t *c = looked[i];
             if (!(c->head & HELD))
@@ -4857,6 +4864,12 @@ compare_in_c(uintptr_t start, bool raw, uintptr_t key, int *eq)
     if ((!raw && word_object(start) == NULL) || b == NULL) {
         /* a block, of a class that compares identity, and they differ */
         *eq = 0;
+        return true;
+    }
+    /* two exact str, as set_lookkey compares them (unicode_eq) */
+    if (!raw && PyUnicode_CheckExact(b) && (a = word_object(start)) != NULL &&
+        PyUnicode_CheckExact(a)) {
+        *eq = le_unicode_eq(a, b);
         return true;
     }
     a = key_object(start, raw);

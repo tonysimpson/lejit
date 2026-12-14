@@ -556,10 +556,11 @@ builtin_format(PsycoObject *po, vinfo_t *module, vinfo_t *vargs)
                                    module, vargs);
 }
 
-/* next(g) of a generator is its step (psyfunc.c:psyco_gen_next), and
+/* next(g) of a generator is its step (psyfunc.c:psyco_gen_next),
    next() of an instance of a class with a Python __next__ calls it, a
-   StopIteration from it giving the default as builtin_next does; next()
-   of anything else is CPython's */
+   StopIteration from it giving the default as builtin_next does, and
+   next() of a C iterator is its tp_iternext; next() of anything else is
+   CPython's */
 static vinfo_t *
 builtin_next(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)
 {
@@ -602,6 +603,20 @@ builtin_next(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)
                 break;
             default:
                 return NULL;
+        }
+        /* a C iterator's step (a static class's is never
+           _PyObject_NextNotImplemented), its end a StopIteration made
+           only where something sees it, as FOR_ITER's */
+        if (!(tp->tp_flags & Py_TPFLAGS_HEAPTYPE) && tp->tp_iternext != NULL) {
+            r = PsycoIter_Next(po, ARG(0));
+            if (r != NULL || nargs == 1)
+                return r;
+            if (runtime_NON_NULL_t(
+                    po, PycException_Matches(po, PyExc_StopIteration)) != true)
+                return NULL;
+            PycException_Clear(po);
+            vinfo_incref(ARG(1));
+            return ARG(1);
         }
     }
     return PsycoCFunction_CallFast(po, cfunc_builtin_next, METH_FASTCALL, self,

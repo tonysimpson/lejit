@@ -2,7 +2,7 @@
 # loop, next() and iter() call them as CPython does, a StopIteration
 # from __next__ ending a for loop and giving next()'s default, and
 # anything else (another exception, a __next__ that isn't a function, a
-# missing one, an __iter__ that returns no iterator) as CPython's.
+# missing one, an __iter__ that returns no iterator, or raises) as CPython's.
 import sys
 import traceback
 
@@ -220,6 +220,54 @@ def iters(n):
     return out
 
 
+class IterRaises:
+    def __iter__(self):
+        raise ValueError('no iterator')
+
+
+class Pairs:
+    # holds the iterators of what it is given, as zip does
+    def __init__(self, a, b):
+        self.its = (iter(a), iter(b))
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        its = self.its
+        return (next(its[0]), next(its[1]))
+
+
+def loop(it):
+    out = []
+    for x in it:
+        out.append(x)
+    return out
+
+
+def for_iters(n):
+    # a for loop's __iter__, inlined into GET_ITER: what it returns
+    # checked, an exception it raises with its frame in the traceback,
+    # and an instance holding iterators of slices
+    out = []
+    for k in range(n):
+        items = [str(i) for i in range(k + 3)]
+        for pair in Pairs(items[:-1], items[1:]):
+            out.append(pair)
+        for x in IterOther(k):
+            out.append(x)
+        for x in IterGen(k):
+            out.append(x)
+        out.append(msg(loop, IterBad()))
+        try:
+            for x in IterRaises():
+                out.append(x)
+        except ValueError as e:
+            tb = e.__traceback__
+            out.append([(fs.name, fs.line) for fs in traceback.extract_tb(tb)])
+    return out
+
+
 def replaced(n):
     class R:
         def __init__(self):
@@ -303,6 +351,7 @@ CASES = [
     ('error_traceback', [(3,)], {}),
     ('nexts', [(3,)], {}),
     ('iters', [(3,)], {}),
+    ('for_iters', [(4,)], {}),
     ('replaced', [(5,)], {}),
     ('traced', [(3,)], {}),
 ]

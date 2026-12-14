@@ -367,6 +367,23 @@ def dataclass_slots(n):
     return out
 
 
+def fresh_slot_classes(n):
+    # a class made per pass, often where the last one was freed, with its
+    # slots named and ordered differently each time; instances made real
+    out = []
+    for i in range(n):
+        names = ('a', 'b', 'c') if i % 2 else ('c', 'a')
+        C = type('C%d' % (i % 3), (), {'__slots__': names})
+        o = C()
+        o.a = i
+        o.c = -i
+        held = [o]
+        out.append((type(held[0]).__name__, o.a, o.c, getattr(o, 'b', None)))
+        del C, o, held
+        gc.collect()
+    return out
+
+
 CASES = [
     ('adds', [(5,), (200,)], {}),
     ('unset_reads', [(6,)], {}),
@@ -388,4 +405,5 @@ CASES = [
     ('fractions', [(30,)], {}),
     ('maybe_unset', [(12,)], {}),
     ('dataclass_slots', [(3,)], {}),
+    ('fresh_slot_classes', [(12,)], {}),
 ]

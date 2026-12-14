@@ -106,13 +106,32 @@ PyAPI_FUNC(int) _PyGen_SetStopIterationValue(PyObject *);
    its set's least recently used way is wanted while no reader holds it, or the
    code collection runs (le_record_thaws_forget). The set is picked by a
    multiplicative hash of the whole address, as records often lie a page apart
-   in their code buffers. */
+   in their code buffers. Which words of a frame a record's values are in
+   depends on the record alone, so their list (record_words) is kept with
+   its thawed state: the collector traverses paused generators over and
+   over. */
 #define THAW_SET_BITS 7
 #define THAW_WAYS 2
+
+/* the words of a record's values (record_collect_all): each by its offset
+   from the record's data (le_record_data), once, owned if any level says
+   so */
+typedef struct {
+    int off;
+    char form, owned;
+} rec_word_t;
+typedef struct {
+    rec_word_t *v;
+    int n, size;
+    bool failed; /* out of memory: some are missing */
+} rec_words_t;
+
 typedef struct {
     le_call_record_t *r; /* NULL once its code is freed */
     vinfo_array_t *a;
     int users;
+    bool listed; /* 'words' holds the record's words */
+    rec_words_t words;
 } thaw_t;
 /* each set's ways, most recently used first */
 static thaw_t thaws[1 << THAW_SET_BITS][THAW_WAYS];
@@ -133,6 +152,17 @@ thaw_to_front(thaw_t *set, int way)
     return used.a;
 }
 
+/* the way 't' no longer holds a thawed state */
+static void
+thaw_drop(thaw_t *t)
+{
+    array_delete(t->a, NULL);
+    t->a = NULL;
+    PyMem_Free(t->words.v);
+    memset(&t->words, 0, sizeof(t->words));
+    t->listed = false;
+}
+
 DEFINEFN vinfo_array_t *
 le_record_thaw(le_call_record_t *r)
 {
@@ -149,7 +179,7 @@ le_record_thaw(le_call_record_t *r)
     if (way < 0)
         return psyco_thaw(r->frozen);
     if (set[way].a != NULL)
-        array_delete(set[way].a, NULL);
+        thaw_drop(&set[way]);
     set[way].r = r;
     set[way].a = psyco_thaw(r->frozen);
     set[way].users = 1;
@@ -163,10 +193,8 @@ le_record_thaw_done(le_call_record_t *r, vinfo_array_t *a)
     int way;
     for (way = 0; way < THAW_WAYS; way++) {
         if (set[way].a == a) {
-            if (--set[way].users == 0 && set[way].r == NULL) {
-                array_delete(a, NULL);
-                set[way].a = NULL;
-            }
+            if (--set[way].users == 0 && set[way].r == NULL)
+                thaw_drop(&set[way]);
             return;
         }
     }
@@ -180,10 +208,8 @@ le_record_thaws_forget(void)
     thaw_t *end = t + sizeof(thaws) / sizeof(thaw_t);
     for (; t < end; t++) {
         t->r = NULL;
-        if (t->users == 0 && t->a != NULL) {
-            array_delete(t->a, NULL);
-            t->a = NULL;
-        }
+        if (t->users == 0 && t->a != NULL)
+            thaw_drop(t);
     }
 }
 
@@ -1210,10 +1236,28 @@ fv_add(frame_values_t *fv, long key, void *value, int form, int owned)
     fv->v[fv->n++].owned = owned;
 }
 
-/* adds the run-time words of 'vi', in the frame whose record's data is
-   at 'data', to 'fv': a Python value where 'object' or owned */
 static void
-record_collect(vinfo_t *vi, char *data, bool object, frame_values_t *fv)
+words_add(rec_words_t *w, long off, int form, int owned)
+{
+    int i;
+    for (i = 0; i < w->n; i++)
+        if (w->v[i].off == off) {
+            w->v[i].owned |= owned;
+            return;
+        }
+    if (le_grow(&w->v, &w->size, w->n + 1, 32, sizeof *w->v) < 0) {
+        w->failed = true;
+        return;
+    }
+    w->v[w->n].off = (int)off;
+    w->v[w->n].form = (char)form;
+    w->v[w->n++].owned = (char)owned;
+}
+
+/* adds the words of 'vi' to 'w': a Python value's where 'object' or
+   owned */
+static void
+record_collect(vinfo_t *vi, bool object, rec_words_t *w)
 {
     int i;
     if (vi == NULL)
@@ -1223,17 +1267,17 @@ record_collect(vinfo_t *vi, char *data, bool object, frame_values_t *fv)
             /* a block's word outside a compact value: an id int's cell */
             if (getstack(vi->source) != RUNTIME_STACK_NONE &&
                 (object || !(vi->source & RunTime_NoRef))) {
-                char *at = data + getstack(vi->source);
-                fv_add(fv, (long)at, *(void **)at,
-                       Psyco_KnownType(vi) == &le_block_type ? LE_FORM_COMPACT
-                                                             : LE_FORM_REAL,
-                       !(vi->source & RunTime_NoRef));
+                words_add(w, getstack(vi->source),
+                          Psyco_KnownType(vi) == &le_block_type
+                              ? LE_FORM_COMPACT
+                              : LE_FORM_REAL,
+                          !(vi->source & RunTime_NoRef));
             }
             /* what the compiler knows it holds, as a tuple built of items
                it still owns until the tuple's last use */
             if (vi->array != NULL)
                 for (i = 0; i < vi->array->count; i++)
-                    record_collect(vi->array->items[i], data, false, fv);
+                    record_collect(vi->array->items[i], false, w);
             return;
         case VirtualTime:
             if (vi->array == NULL)
@@ -1245,30 +1289,26 @@ record_collect(vinfo_t *vi, char *data, bool object, frame_values_t *fv)
                                  : NULL;
                 if (b != NULL && is_runtime(b->source) &&
                     getstack(b->source) != RUNTIME_STACK_NONE) {
-                    char *at = data + getstack(b->source);
-                    fv_add(fv, (long)at, *(void **)at, LE_FORM_COMPACT,
-                           !(b->source & RunTime_NoRef));
+                    words_add(w, getstack(b->source), LE_FORM_COMPACT,
+                              !(b->source & RunTime_NoRef));
                 }
                 return;
             }
             for (i = 0; i < vi->array->count; i++)
-                record_collect(vi->array->items[i], data, false, fv);
+                record_collect(vi->array->items[i], false, w);
             return;
         default:
             return;
     }
 }
 
-/* adds every value of every level of the record 'r' of the machine frame
-   whose frame base is 'base' to 'fv': each level's locals, the
-   compiler's own words between them and its value stack (only those it
-   owns: the rest may be raw), and its value stack up to its first
-   unset item */
+/* adds the words of every value of every level of the record 'r', thawed
+   as 'a', to 'w': each level's locals, the compiler's own words between
+   them and its value stack (only those it owns: the rest may be raw), and
+   its value stack up to its first unset item */
 static void
-record_values(le_call_record_t *r, char *base, frame_values_t *fv)
+record_collect_all(le_call_record_t *r, vinfo_array_t *a, rec_words_t *w)
 {
-    vinfo_array_t *a = le_record_thaw(r);
-    char *data = le_record_data(r, base);
     int k, i;
     for (k = 0; k < r->count; k++) {
         PyCodeObject *co = le_record_code(r, k);
@@ -1282,10 +1322,71 @@ record_values(le_call_record_t *r, char *base, frame_values_t *fv)
         for (i = 0; i < n; i++) {
             if (i >= stack_base && vl[i] == NULL)
                 break;
-            record_collect(vl[i], data, i < nl || i >= stack_base, fv);
+            record_collect(vl[i], i < nl || i >= stack_base, w);
         }
     }
+}
+
+/* the words of record 'r', kept with its thawed state; where that can't
+   be kept, or some are missing for lack of memory, they are listed in
+   'spare' instead, whose list the caller frees */
+static const rec_words_t *
+record_words(le_call_record_t *r, rec_words_t *spare)
+{
+    thaw_t *set = thaw_set(r);
+    vinfo_array_t *a;
+    rec_words_t *w = spare;
+    int way;
+    if (set[0].r == r && set[0].listed)
+        return &set[0].words;
+    for (way = 1; way < THAW_WAYS; way++)
+        if (set[way].r == r && set[way].listed) {
+            thaw_to_front(set, way);
+            return &set[0].words;
+        }
+    a = le_record_thaw(r);
+    /* le_record_thaw puts a state it keeps first */
+    if (set[0].r == r && set[0].a == a && !set[0].listed)
+        w = &set[0].words;
+    record_collect_all(r, a, w);
+    if (w != spare && w->failed) {
+        *spare = *w;
+        memset(w, 0, sizeof(*w));
+        w = spare;
+    }
+    else if (w != spare)
+        set[0].listed = true;
     le_record_thaw_done(r, a);
+    return w;
+}
+
+/* adds every value of every level of the record 'r' of the machine frame
+   whose frame base is 'base' to the empty 'fv' */
+static void
+record_values(le_call_record_t *r, char *base, frame_values_t *fv)
+{
+    char *data = le_record_data(r, base);
+    rec_words_t spare = {NULL, 0, 0, false};
+    const rec_words_t *w = record_words(r, &spare);
+    int i;
+    fv->failed = w->failed;
+    /* each word is listed once */
+    if (le_grow(&fv->v, &fv->size, w->n, 32, sizeof *fv->v) < 0)
+        fv->failed = true;
+    else
+        for (i = 0; i < w->n; i++) {
+            void *value = *(void **)(data + w->v[i].off);
+            frame_value_t *out = &fv->v[fv->n];
+            if (value == NULL)
+                continue;
+            out->key = (long)(data + w->v[i].off);
+            out->value = value;
+            out->form = w->v[i].form;
+            out->owned = w->v[i].owned;
+            fv->n++;
+        }
+    if (spare.v != NULL) /* most never use it */
+        PyMem_Free(spare.v);
 }
 
 DEFINEFN int
@@ -10185,18 +10286,22 @@ le_gen_refs(le_gen_words_t *w, void (*give)(PyObject *))
         r = le_gen_record(w);
     base = LE_GEN_FRAME_BASE(w->stack);
     if (r != NULL) {
-        frame_values_t fv = {NULL, 0, 0, false};
-        record_values(r, base, &fv);
+        char *data = le_record_data(r, base);
+        rec_words_t spare = {NULL, 0, 0, false};
+        const rec_words_t *words = record_words(r, &spare);
         /* what it counts; a block it holds uncounted something else
            holds */
-        for (i = 0; i < fv.n; i++)
-            if (!fv.v[i].owned || fv.v[i].value == NULL)
+        for (i = 0; i < words->n; i++) {
+            void *value = *(void **)(data + words->v[i].off);
+            if (!words->v[i].owned || value == NULL)
                 continue;
-            else if (fv.v[i].form == LE_FORM_COMPACT)
-                give((PyObject *)((uintptr_t)fv.v[i].value | LE_COMPACT_TAG));
+            if (words->v[i].form == LE_FORM_COMPACT)
+                give((PyObject *)((uintptr_t)value | LE_COMPACT_TAG));
             else
-                give((PyObject *)fv.v[i].value);
-        PyMem_Free(fv.v);
+                give((PyObject *)value);
+        }
+        if (spare.v != NULL)
+            PyMem_Free(spare.v);
     }
     /* ceval's frame; running, its locals alone: its stack depth is kept
        only while it is paused */

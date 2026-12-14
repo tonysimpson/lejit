@@ -123,6 +123,9 @@
    or the default, as the call's result
    (pycompiler.c:psyco_pycompiler_mainloop) */
 #define LE_INLINE_CONT_ABSENT (1 << 27)
+/* GET_ITER's __iter__ (with _OP): its result pushed, with the index
+   GET_ITER leaves above it where it leaves one */
+#define LE_INLINE_CONT_GET_ITER (1 << 28)
 
 /* A generator or coroutine compiled into its consumer has two more
    slots, after its free variables and before the stack: what YIELD_VALUE

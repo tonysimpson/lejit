@@ -9613,7 +9613,15 @@ compile_iteration(PsycoObject *po, int opcode, int oparg, int target,
         /* where GET_ITER leaves an index or NULL above the iterator, the
            iterator is always a real one, so the index is NULL */
         case GET_ITER:
+            /* a Python __iter__ may be inlined, its body returning into
+               the instruction's end */
+            po->pr.inline_tail =
+                LE_INLINE_CONT_OP | LE_INLINE_CONT_GET_ITER | 1;
+            po->pr.inline_op = (const void *)PsycoObject_GetIter;
+            po->pr.inline_a = TOP();
             x = PsycoObject_GetIter(po, TOP());
+            po->pr.inline_tail = 0;
+            po->pr.inline_op = NULL;
             if (x == NULL)
                 break;
             POP_DECREF();
@@ -11905,6 +11913,9 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                         PUSH_WITH_NULL(x);
                     else
                         PUSH(x);
+                    if ((tail & LE_INLINE_CONT_GET_ITER) &&
+                        LE_HAS_GET_ITER_INDEX)
+                        PUSH(psyco_vi_Zero());
                 }
                 goto fine;
             }

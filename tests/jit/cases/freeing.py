@@ -530,7 +530,44 @@ def callee_outlives_constants():
 
 FRESH = 'makes new code'
 
+MODULE_SRC = '''
+class Holder:
+    pass
+def f(a):
+    return a * 2
+holder = Holder()
+holder.fn = f
+def g(n):
+    t = 0
+    for i in range(n):
+        t += holder.fn(i)
+    return t
+'''
+
+
+def code_dies_after_module_global():
+    # g's code holds the module's 'holder' as a constant; once the module
+    # drops it and f, f's code dies, though holder was alive at every scan
+    # while the module held it
+    import sys
+    m = types.ModuleType('lejit_freeing_module')
+    sys.modules[m.__name__] = m
+    try:
+        exec(MODULE_SRC, m.__dict__)
+        ref = weakref.ref(m.f.__code__)
+        total = m.g(20) + m.g(30)
+        gc.collect()
+        alive = ref() is not None
+        m.holder.fn = None
+        del m.f, m.holder, m.g, m.Holder
+        gc.collect()
+        return total, alive, ref() is None
+    finally:
+        del sys.modules[m.__name__]
+
+
 CASES = [
+    ('code_dies_after_module_global', [()], {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
     ('code_dies_with_shared_globals', [()], {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
     ('code_dies_with_own_globals', [()], {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
     ('own_namespace_calls', [()], {'compiles_each_call': FRESH, 'interpreted': 'calls exec', 'checked': 'reads lejit._core._stats'}),

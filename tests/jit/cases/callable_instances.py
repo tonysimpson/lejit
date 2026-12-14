@@ -102,10 +102,35 @@ def tracebacks(n):
     return out
 
 
+class Twice:
+    def __init__(self, f):
+        self.f = f
+
+    def __call__(self, x):
+        if x < 0:
+            raise ValueError(x)
+        return self.f(self.f(x))
+
+
+def fresh_instances(n):
+    # a call of an instance made for it, inlined into its CALL, inside an
+    # expression, nested, and raising
+    out = []
+    for i in range(n):
+        out.append(Adder(i)(1) + Twice(Adder(2))(i) * 2)
+        try:
+            out.append(1 + Twice(Adder(0))(i - 1))
+        except ValueError as e:
+            out.append(('ValueError', e.args,
+                        [fs.name for fs in traceback.extract_tb(e.__traceback__)]))
+    return out
+
+
 CASES = [
     ('calls', [(0,), (3,)], {}),
     ('on_instance_ignored', [(3,)], {}),
     ('replaced_on_class', [(6,)], {}),
     ('errors', [(2,)], {}),
     ('tracebacks', [(2,)], {}),
+    ('fresh_instances', [(3,)], {}),
 ]

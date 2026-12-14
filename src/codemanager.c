@@ -2203,6 +2203,8 @@ pindex_find(code_t *p)
 }
 
 #define SCAN_MAX_NODES ((size_t)1 << 20)
+/* the nodes a scan that doesn't prune module globals may reach */
+#define SCAN_UNPRUNED_NODES ((size_t)1 << 14)
 enum { NODE_GC, NODE_CODE, NODE_PRUNED, NODE_PIECE };
 typedef struct {
     void *o; /* a piece's le_piece_t */
@@ -2218,7 +2220,8 @@ static struct {
     size_t *stack;
     size_t nstack;
     int stackcap;
-    bool failed;
+    size_t max;
+    bool failed, capped;
 } scan;
 
 /* where frames run is not known */
@@ -2291,8 +2294,12 @@ scan_node(void *o, char kind)
         else
             return -1;
     }
-    if (scan.n >= SCAN_MAX_NODES || le_grow(&scan.nodes, &scan.cap, scan.n + 1,
-                                            1024, sizeof *scan.nodes) < 0) {
+    if (scan.n >= scan.max) {
+        scan.failed = scan.capped = true;
+        return -1;
+    }
+    if (le_grow(&scan.nodes, &scan.cap, scan.n + 1, 1024, sizeof *scan.nodes) <
+        0) {
         scan.failed = true;
         return -1;
     }
@@ -2415,7 +2422,7 @@ keys_alive(le_piece_t *p)
    promotion cases found dead in *cases; their count (and *ncases), or -1
    if the scan didn't finish */
 static long
-scan_find(PyCodeObject ***out, le_piece_t ***cases, long *ncases)
+scan_find(PyCodeObject ***out, le_piece_t ***cases, long *ncases, bool prune)
 {
     le_code_extra_t *x;
     le_piece_t *p;
@@ -2428,9 +2435,19 @@ scan_find(PyCodeObject ***out, le_piece_t ***cases, long *ncases)
     while (modules != NULL && PyDict_Check(modules) &&
            PyDict_Next(modules, &pos, &k, &m))
         if (PyModule_Check(m)) {
+            PyObject *d = PyModule_GetDict(m), *name, *value;
+            Py_ssize_t at = 0;
             scan_node(m, NODE_PRUNED);
-            if (PyModule_GetDict(m) != NULL)
-                scan_node(PyModule_GetDict(m), NODE_PRUNED);
+            if (d == NULL)
+                continue;
+            scan_node(d, NODE_PRUNED);
+            /* what a module's globals hold is alive too: pruned, its
+               graph isn't walked, which finds the same garbage, since
+               what it reaches is alive. A code object is left to be
+               found as one. */
+            while (prune && PyDict_Next(d, &at, &name, &value))
+                if (PyObject_IS_GC(value) && !PyCode_Check(value))
+                    scan_node(value, NODE_PRUNED);
         }
     for (x = le_code_extras; x != NULL; x = x->next)
         if (x->pieces != NULL)
@@ -2987,7 +3004,15 @@ code_collect(bool tick, bool touch)
     }
     le_gen_paused_each(found_paused, NULL);
     /* the scan */
-    n = scan_find(&dead_co, &cases, &nc);
+    /* a scan that reaches far is done again with module globals pruned,
+       which costs a node for each of them */
+    scan.max = SCAN_UNPRUNED_NODES;
+    n = scan_find(&dead_co, &cases, &nc, false);
+    if (n < 0 && scan.capped) {
+        scan_clear();
+        scan.max = SCAN_MAX_NODES;
+        n = scan_find(&dead_co, &cases, &nc, true);
+    }
     scan_clear();
     LE_STAT(le_stat_scans[0]++);
     if (n < 0) {

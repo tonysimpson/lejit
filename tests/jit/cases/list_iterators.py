@@ -89,7 +89,32 @@ def make(items, index):
     return it
 
 
+def builtin_next_ends():
+    # next() of C iterators: the end a StopIteration as CPython's, caught,
+    # given as the default, or seen with its args; a not-iterator's error
+    out = []
+    for i in range(5):
+        it = iter([i, i + 1])
+        out.append((next(it), next(it), next(it, 'done'), next(it, None)))
+        t = iter((1,))
+        next(t)
+        try:
+            next(t)
+        except StopIteration as e:
+            out.append(('stop', e.args, e.value, type(e.__context__)))
+        r = iter(range(i))
+        out.append([next(r, -1) for _ in range(3)])
+        try:
+            next([1])
+        except TypeError as e:
+            out.append(str(e))
+        d = iter({1: 2})
+        out.append((next(d), next(d, 'x')))
+    return out
+
+
 CASES = [
+    ('builtin_next_ends', [()], {}),
     ('forced', [(3, 0), (3, 2), (3, 4), (0, 0)], {}),
     ('exhausted', [(1, 2), ('x', None)], {}),
     ('growing', [(0,), (3,)], {}),
