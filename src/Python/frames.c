@@ -4979,6 +4979,25 @@ static PyMethodDef *clear_cpython, clear_def;
 static traverseproc frame_traverse_cpython;
 
 #if LE_HAS_INTERPRETER_FRAME
+/* CPython's traverse of 'f'. A shadow (shadow_begin) of a frame the
+   object owns names the object as its frame's, which an owned frame
+   never does: that is hidden for the call, or the object would count as
+   referring to itself, and a collection would clear it while compiled
+   code holds it. */
+static int
+traverse_cpython(PyFrameObject *f, visitproc visit, void *arg)
+{
+    le_frame_t *frame = le_frame_of(f);
+    PyFrameObject *named = frame->frame_obj;
+    int r;
+    if (frame->owner != FRAME_OWNED_BY_FRAME_OBJECT || named != f)
+        return frame_traverse_cpython((PyObject *)f, visit, arg);
+    frame->frame_obj = NULL;
+    r = frame_traverse_cpython((PyObject *)f, visit, arg);
+    frame->frame_obj = named;
+    return r;
+}
+
 static int
 count_visit(PyObject *o, void *arg)
 {
@@ -5020,7 +5039,7 @@ frame_traverse(PyObject *o, visitproc visit, void *arg)
     PyFrameObject *f = (PyFrameObject *)o;
     int r;
     if (!framed_now(f))
-        return frame_traverse_cpython(o, visit, arg);
+        return traverse_cpython(f, visit, arg);
     le_frame_of(f)->owner = FRAME_OWNED_BY_THREAD;
     r = frame_traverse_cpython(o, visit, arg);
     le_frame_of(f)->owner = FRAME_OWNED_BY_FRAME_OBJECT;
@@ -5041,7 +5060,7 @@ framed_traverse(PyFrameObject *f, visitproc visit, void *arg)
     le_frame_of(f)->owner = FRAME_OWNED_BY_THREAD;
     frame_traverse_cpython((PyObject *)f, count_visit, &s.skip);
     le_frame_of(f)->owner = FRAME_OWNED_BY_FRAME_OBJECT;
-    return frame_traverse_cpython((PyObject *)f, skip_visit, &s);
+    return traverse_cpython(f, skip_visit, &s);
 #else
     (void)f;
     (void)visit;
