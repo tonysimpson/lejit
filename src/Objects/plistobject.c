@@ -352,6 +352,35 @@ clist_slice(PsycoObject *po, vinfo_t *list, le_layout_t *l, vinfo_t *i,
     return r;
 }
 
+/* PsycoList_Unpack of a real list: its size compared with n, then its
+   items read with their references */
+static int
+real_unpack(PsycoObject *po, vinfo_t *list, int n, vinfo_array_t *out)
+{
+    int i;
+    condition_code_t cc;
+    vinfo_t *ob_item, *size = psyco_get_field(po, list, VAR_size);
+    if (size == NULL)
+        return -1;
+    cc = integer_cmp_i(po, size, n, Py_NE);
+    vinfo_decref(size, po);
+    if (cc == CC_ERROR)
+        return -1;
+    if (runtime_condition_f(po, cc))
+        return 0; /* CPython's error */
+    ob_item = psyco_get_field(po, list, LIST_ob_item);
+    if (ob_item == NULL)
+        return -1;
+    for (i = 0; i < n; i++) {
+        out->items[i] =
+            psyco_get_nth_field(po, ob_item, FPYREF(LIST_itemsarray), i);
+        if (out->items[i] == NULL)
+            break;
+    }
+    vinfo_decref(ob_item, po);
+    return i == n ? 1 : -1;
+}
+
 DEFINEFN
 int
 PsycoList_Unpack(PsycoObject *po, vinfo_t *list, int n, vinfo_array_t *out)
@@ -371,7 +400,8 @@ PsycoList_Unpack(PsycoObject *po, vinfo_t *list, int n, vinfo_array_t *out)
         return 1;
     }
     if (!PsycoInstance_IsCompact(list))
-        return 0;
+        return is_virtualtime(list->source) ? 0
+                                            : real_unpack(po, list, n, out);
     live = PsycoCompact_Check(po, list, &l);
     if (live <= 0)
         return live;
