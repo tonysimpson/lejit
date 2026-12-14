@@ -952,6 +952,27 @@ items_hash(PsycoObject *po, vinfo_t *items)
     return acc;
 }
 
+DEFINEFN bool
+PsycoTuple_HashTypesKnown(PsycoObject *po, vinfo_t *t)
+{
+    vinfo_t *items;
+    int known =
+        tuple_hash_kind == TUPLE_HASH_UNKNOWN ? 0 : items_of(po, t, &items);
+    int n, i;
+    bool ok = true;
+    if (known <= 0)
+        return known == 0;
+    n = PsycoTuple_Load(items);
+    for (i = 0; ok && i < n; i++) {
+        vinfo_t *item = PsycoTuple_GET_ITEM(items, i);
+        PyTypeObject *tp = Psyco_NeedType(po, item);
+        ok = tp != NULL &&
+             (tp != &PyTuple_Type || PsycoTuple_HashTypesKnown(po, item));
+    }
+    vinfo_decref(items, po);
+    return ok;
+}
+
 static vinfo_t *
 ptuple_hash(PsycoObject *po, vinfo_t *t)
 {

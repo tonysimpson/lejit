@@ -9157,6 +9157,11 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
                     goto fine;
                 }
             }
+            for (i = oparg; i > 0; i--)
+                if (!PsycoDict_KeyTypesKnown(po, NTOP(2 * i)))
+                    break;
+            if (i > 0)
+                break;
             map = PsycoDict_NewTable(po, oparg);
             if (map != NULL) {
                 for (i = oparg; i > 0; i--)

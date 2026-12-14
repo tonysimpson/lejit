@@ -45,6 +45,13 @@ PsycoDict_NewTable(PsycoObject *po, long presize);
 EXTERNFN bool
 PsycoDict_TableStore(PsycoObject *po, vinfo_t *d, vinfo_t *key,
                      vinfo_t *value);
+/* the types a table dict's hash of 'key' needs, promoted (none where the
+   table form is off): as a promotion restarts the instruction, called
+   before anything that can't be done twice, as a display does for every
+   key before making its dict; false to stop (the promotion, or an
+   error) */
+EXTERNFN bool
+PsycoDict_KeyTypesKnown(PsycoObject *po, vinfo_t *key);
 /* whether v is a shaped dict: made real, as a virtual instance is made
    compact or real, before anything that may run Python (pobject.c) */
 EXTERNFN bool

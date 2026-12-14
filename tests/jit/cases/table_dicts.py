@@ -112,6 +112,18 @@ def displays(n):
     return out
 
 
+def display_hashed_once(n):
+    # a later key's types found while compiling the display: an earlier
+    # key's __hash__ still runs once
+    out = []
+    for i in range(n):
+        Key.log.clear()
+        x = _through(i if i % 2 else 'x')
+        d = {Key('a', 1): 1, (x, i): 2, Key('b', 2): 3, (i, x): 4}
+        out.append((len(d), list(Key.log)))
+    return out
+
+
 def iteration(n):
     out = []
     for i in range(n):
@@ -351,6 +363,7 @@ CASES = [
     ('run_time_keys', [(6,)], {}),
     ('grows_and_shrinks', [(4,)], {}),
     ('displays', [(4,)], {}),
+    ('display_hashed_once', [(4,)], {}),
     ('iteration', [(5,)], {}),
     ('changed_while_iterated', [(4,)], {}),
     ('python_hash_keys', [(5,)], {}),
