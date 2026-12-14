@@ -58,7 +58,8 @@ def held_elsewhere(n):
         p = None
     del ORDER[:]
     pairs = a = b = None
-    got.append(ORDER[:])
+    # the list's items are freed together, in no promised order
+    got.append(sorted(ORDER[:-2]) + ORDER[-2:])
     return got
 
 

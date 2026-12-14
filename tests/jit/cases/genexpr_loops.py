@@ -123,19 +123,20 @@ def stops_early(n):
     out = [any(w.name == 'w1' for w in ws), all(w.name != 'w1' for w in ws),
            list(LOG)]
     del ws
-    out.append(list(LOG))
+    # freed together with the list: in no promised order
+    out.append(sorted(LOG))
     return out
 
 
 def iterable_dies(n):
     # the iterable made only for the generator dies with it, as in CPython
-    # (the order its items die in is another matter, so the first is sorted)
+    # (the order its items die in is another matter, so it is sorted)
     LOG.clear()
     out = [list(len(w.name) for w in [Noted('a'), Noted('b')][:n]),
            sorted(LOG)]
     LOG.clear()
     out.append(any(True for w in [Noted('c'), Noted('d')]))
-    out.append(list(LOG))
+    out.append(sorted(LOG))
     return out
 
 
