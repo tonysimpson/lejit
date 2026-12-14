@@ -9383,7 +9383,7 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
             }
 
             if (vtp == &PyList_Type) {
-                /* a virtual or compact list's items, as they are */
+                /* a list's items: a virtual one's as they are */
                 vinfo_array_t *array = array_new(oparg);
                 int known = PsycoList_Unpack(po, v, oparg, array);
                 if (known != 0) {
