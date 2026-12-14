@@ -943,13 +943,13 @@ typedef struct {
 } members_entry_t;
 static members_entry_t members_table[MEMBERS_ENTRIES];
 
-static int
-class_members(PyTypeObject *tp, PyMemberDef **defs)
+/* tp's entry, filled; NULL where its tag can't stand for its state */
+static members_entry_t *
+members_entry(PyTypeObject *tp)
 {
     members_entry_t *e;
-    int n;
     if (!version_tag_valid(tp) || !mega_witness_tagged())
-        return class_members_scan(tp, defs);
+        return NULL;
     e = &members_table[((size_t)tp >> 4 ^ tp->tp_version_tag) &
                        (MEMBERS_ENTRIES - 1)];
     if (e->tp != tp || e->tag != tp->tp_version_tag ||
@@ -960,10 +960,18 @@ class_members(PyTypeObject *tp, PyMemberDef **defs)
         e->tag = tp->tp_version_tag;
         e->renewals = mega_renewals;
     }
-    n = e->n;
-    if (n > 0)
-        memcpy(defs, e->defs, n * sizeof(PyMemberDef *));
-    return n;
+    return e;
+}
+
+static int
+class_members(PyTypeObject *tp, PyMemberDef **defs)
+{
+    members_entry_t *e = members_entry(tp);
+    if (e == NULL)
+        return class_members_scan(tp, defs);
+    if (e->n > 0)
+        memcpy(defs, e->defs, e->n * sizeof(PyMemberDef *));
+    return e->n;
 }
 
 /* whether heap class tp's instances have no members: nothing but the
@@ -8904,7 +8912,13 @@ static int __attribute__((noinline, cold))
 member_fill(PyObject *obj, Py_ssize_t s, PyObject *value)
 {
     PyMemberDef *defs[INST_SLOTS_MAX];
-    int m = layout_members(Py_TYPE(obj), defs);
+    members_entry_t *e = members_entry(Py_TYPE(obj));
+    int m;
+    if (e != NULL && s < e->n) {
+        *(PyObject **)((char *)obj + e->defs[s]->offset) = value;
+        return 0;
+    }
+    m = layout_members(Py_TYPE(obj), defs);
     if (s >= m)
         return instance_fill_rest(obj, s, m, value);
     *(PyObject **)((char *)obj + defs[s]->offset) = value;
