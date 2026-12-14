@@ -1346,8 +1346,6 @@ strbuf_add(PsycoObject *po, vinfo_t **obj, vinfo_t **alen, vinfo_t *p,
     PyObject *text = NULL;
     inline_strbuf_t s;
     s.src = s.start = s.count = NULL;
-    if (is_compiletime(p->source))
-        text = (PyObject *)CompileTime_Get(p->source)->value;
     if (PsycoUnicode_KeyParts(p, &s.src, &s.start, &s.count, &map)) {
         extra_assert(map == -1);
     }
@@ -1356,12 +1354,16 @@ strbuf_add(PsycoObject *po, vinfo_t **obj, vinfo_t **alen, vinfo_t *p,
         s.start = zero = psyco_vi_Zero();
         s.count = p->array->items[iUNICODE_LENGTH];
     }
-    else if (text == NULL || !PyUnicode_IS_ASCII(text) ||
-             PyUnicode_GET_LENGTH(text) < 1 ||
-             PyUnicode_GET_LENGTH(text) > 8) {
-        /* a run-time str, or a constant not stored as one word */
-        text = NULL;
-        s.src = p;
+    else {
+        if (is_compiletime(p->source))
+            text = (PyObject *)CompileTime_Get(p->source)->value;
+        /* a constant of one to eight ASCII characters is stored as one
+           word */
+        if (text == NULL || !PyUnicode_IS_ASCII(text) ||
+            PyUnicode_GET_LENGTH(text) < 1 || PyUnicode_GET_LENGTH(text) > 8) {
+            text = NULL;
+            s.src = p;
+        }
     }
     if (!compute_vinfo(*obj, po) || !compute_vinfo(*alen, po) ||
         (s.src != NULL && !compute_vinfo(s.src, po))) {
@@ -1563,7 +1565,7 @@ PsycoUnicode_BuildString(PsycoObject *po, vinfo_t **items, int n,
         return 0;
     /* a grown str first grows on, where a constant part not empty makes
        the result a new string, as CPython's join gives */
-    if (is_strbuf(items[0])) {
+    if (n > 1 && is_strbuf(items[0])) {
         bool grows = false;
         for (i = 1; i < n; i++)
             if (is_compiletime(items[i]->source) &&
