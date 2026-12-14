@@ -188,13 +188,18 @@ le_thread_state_list(PyThreadState *tstate);
    and each entry from C into compiled code (a thread whose first Python
    is a compiled function called from C): this thread's is listed under
    its current thread state, which a new thread, or one given a new
-   thread state since, isn't. */
+   thread state since, isn't (le_thread_state_enter_as where the caller has
+   it). */
+static inline void
+le_thread_state_enter_as(PyThreadState *tstate)
+{
+    if (le_thread_state_here.tstate != tstate)
+        le_thread_state_list(tstate);
+}
 static inline void
 le_thread_state_enter(void)
 {
-    PyThreadState *tstate = PyThreadState_GET();
-    if (le_thread_state_here.tstate != tstate)
-        le_thread_state_list(tstate);
+    le_thread_state_enter_as(PyThreadState_GET());
 }
 
 /* the one of the thread whose state is 'tstate', or NULL if LeJIT hasn't

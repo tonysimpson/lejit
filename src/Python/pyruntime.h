@@ -21,7 +21,22 @@ le_audit_hook_words(void **runtime_head, void **interp_hooks);
    one for every thread (mechanisms/tstate.h) */
 extern bool
 le_tstate_thread_offset(long *offset);
+/* that offset once le_tstate_thread_offset has found it, else 0 */
+extern long le_tstate_at;
+/* the running thread's state, in one move from the thread pointer where
+   le_tstate_at is known: PyThreadState_GET() is a call of libpython's,
+   which reaches its own thread-local through __tls_get_addr */
+static inline PyThreadState *
+le_tstate_here(void)
+{
+    PyThreadState *ts;
+    if (__builtin_expect(le_tstate_at == 0, 0))
+        return PyThreadState_GET();
+    __asm__("mov %%fs:(%1), %0" : "=r"(ts) : "r"(le_tstate_at));
+    return ts;
+}
 #else
+#define le_tstate_here() PyThreadState_GET()
 /* the word that holds the running thread's state (mechanisms/tstate.h) */
 extern void *
 le_tstate_current_address(void);

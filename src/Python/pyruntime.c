@@ -213,6 +213,8 @@ tstate_tls_find(long *offset)
     return true;
 }
 
+long le_tstate_at = 0;
+
 /* the offset of the running thread's state from the thread pointer, or
    false where it isn't one offset for every thread; found once */
 bool
@@ -220,8 +222,11 @@ le_tstate_thread_offset(long *offset)
 {
     static int found = 0; /* 1 found, -1 not */
     static long at;
-    if (found == 0)
+    if (found == 0) {
         found = tstate_tls_find(&at) ? 1 : -1;
+        if (found > 0)
+            le_tstate_at = at;
+    }
     *offset = at;
     return found > 0;
 }
