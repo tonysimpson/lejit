@@ -21,6 +21,13 @@
  * str: 240 instructions against 184). Anything else (keywords, needles and
  * bounds of other types, a case map, an int out of range) calls the method
  * itself, which raises CPython's errors.
+ *
+ * On a run-time exact str whose characters compiled code reads
+ * (punicodeobject.c "forms"), with no start or end: one character's 'in',
+ * find and index call memchr (or its like for wider characters) on the
+ * characters directly, and startswith and endswith with a constant of at
+ * most 8 bytes compare one word inline. A character read from a string
+ * (punicodeobject.c "characters") is a needle as its code point.
  */
 #include "psearch.h"
 #include "pbytesobject.h"
@@ -396,6 +403,11 @@ search_needle(PsycoObject *po, int type, int op, vinfo_t *sub, vinfo_t **ch)
     bool tail = op == SEARCH_STARTSWITH || op == SEARCH_ENDSWITH;
     int k;
     *ch = NULL;
+    if (type == SEARCH_STR && !tail && PsycoUnicode_CharCode(sub) != NULL) {
+        *ch = PsycoUnicode_CharCode(sub);
+        vinfo_incref(*ch);
+        return 1;
+    }
     if (is_compiletime(sub->source)) {
         o = (PyObject *)CompileTime_Get(sub->source)->value;
         if (!tail && const_char(type, o, &c)) {
@@ -431,6 +443,224 @@ search_needle(PsycoObject *po, int type, int op, vinfo_t *sub, vinfo_t **ch)
     return cc == CC_ERROR ? -1 : 0;
 }
 
+/* memchr for two-byte characters */
+static const Py_UCS2 *
+cimpl_ucs2chr(const Py_UCS2 *p, Py_UCS4 ch, Py_ssize_t n)
+{
+    const Py_UCS2 *end = p + n;
+    for (; p < end; p++)
+        if (*p == ch)
+            return p;
+    return NULL;
+}
+
+/* For self a run-time exact str whose characters compiled code reads
+   (punicodeobject.c "forms") and ch a word, a character: 1 with *found
+   the address of the first ch in the characters or 0, as memchr,
+   cimpl_ucs2chr or wmemchr gives it, called directly, *base the address
+   of the characters and *shift log2 of their width; *found a constant 0
+   where ch can't be in them. 0 for any other self, -1 on an error or a
+   promotion. */
+static int
+search_char_direct(PsycoObject *po, vinfo_t *self, vinfo_t *ch, vinfo_t **base,
+                   vinfo_t **found, int *shift)
+{
+    int kind;
+    long data;
+    vinfo_t *len;
+    void *f;
+    condition_code_t cc;
+    if (!is_runtime(self->source))
+        return 0;
+    switch (PsycoUnicode_Form(po, self, &kind, &data)) {
+        case -1:
+            return -1;
+        case 0:
+            return 0;
+    }
+    *base = NULL;
+    *shift = kind == PyUnicode_1BYTE_KIND   ? 0
+             : kind == PyUnicode_2BYTE_KIND ? 1
+                                            : 2;
+    if (kind != PyUnicode_4BYTE_KIND) {
+        long top = kind == PyUnicode_1BYTE_KIND ? 0xff : 0xffff;
+        if (is_compiletime(ch->source))
+            cc = CompileTime_Get(ch->source)->value <= top ? CC_ALWAYS_TRUE
+                                                           : CC_ALWAYS_FALSE;
+        else if (kind == PyUnicode_1BYTE_KIND)
+            cc = integer_cmp_i(po, ch, top, Py_LE | COMPARE_UNSIGNED);
+        else
+            cc = CC_ALWAYS_TRUE; /* cimpl_ucs2chr compares all of ch */
+        if (cc == CC_ERROR)
+            return -1;
+        if (!runtime_condition_t(po, cc)) {
+            *found = psyco_vi_Zero();
+            return 1;
+        }
+    }
+    len = psyco_get_const(po, self, UNICODE_length);
+    if (len == NULL)
+        return -1;
+    *base = integer_add_i(po, self, data, true);
+    if (*base == NULL)
+        return -1;
+    f = kind == PyUnicode_1BYTE_KIND   ? (void *)memchr
+        : kind == PyUnicode_2BYTE_KIND ? (void *)cimpl_ucs2chr
+                                       : (void *)wmemchr;
+    *found =
+        psyco_generic_call(po, f, CfReturnTypePtr | CfNoPython | CfNoBlock,
+                           "vvv", *base, ch, len);
+    if (*found == NULL) {
+        vinfo_decref(*base, po);
+        return -1;
+    }
+    return 1;
+}
+
+/* find or index of one character: 1 with *result the index, or for
+   index not found the method's ValueError; 0 for what
+   search_char_direct doesn't take, -1 on an error */
+static int
+search_find_direct(PsycoObject *po, int op, vinfo_t *self, vinfo_t *vargs,
+                   vinfo_t *ch, vinfo_t **result)
+{
+    vinfo_t *base, *found, *d, *pos;
+    int shift, k = search_char_direct(po, self, ch, &base, &found, &shift);
+    condition_code_t cc;
+    *result = NULL;
+    if (k != 1)
+        return k;
+    cc = integer_cmp_i(po, found, 0, Py_EQ);
+    if (cc == CC_ERROR)
+        goto done;
+    if (runtime_condition_f(po, cc)) {
+        *result =
+            op == SEARCH_INDEX
+                ? search_by_method(po, SEARCH_STR, op, self, vargs)
+                : PsycoLong_FROM_LONG(po, vinfo_new(CompileTime_New(-1)));
+        goto done;
+    }
+    d = integer_sub(po, found, base, false);
+    pos = d == NULL || shift == 0 ? d : integer_urshift_i(po, d, shift);
+    if (shift != 0)
+        vinfo_xdecref(d, po);
+    if (pos != NULL)
+        *result = PsycoLong_FROM_LONG(po, pos);
+done:
+    vinfo_xdecref(base, po);
+    vinfo_decref(found, po);
+    return 1;
+}
+
+/* s.startswith(k) or s.endswith(k), direction -1 or 1, for s a run-time
+   exact str whose characters compiled code reads and k a constant exact
+   str of at most 8 bytes in s's width: one word read and compared under
+   a mask, and the length. Kinds are canonical, so a k wider than s is
+   never in it. The word is read from the start of the characters, or
+   ends at their end: inside the object either way, as the characters
+   are 8-aligned and allocations are rounded to 8. 1 with *result a
+   bool, 0 for anything else, -1 on an error or a promotion. */
+static int
+search_tail_direct(PsycoObject *po, vinfo_t *self, vinfo_t *sub,
+                   long direction, vinfo_t **result)
+{
+    PyObject *k;
+    int kind;
+    long data, bytes;
+    Py_ssize_t n, i;
+    uint64_t word = 0, mask;
+    vinfo_t *len, *at, *w, *x, *t, *vk;
+    condition_code_t cc;
+    *result = NULL;
+    if (!is_compiletime(sub->source) || !is_runtime(self->source))
+        return 0;
+    k = (PyObject *)CompileTime_Get(sub->source)->value;
+    if (!PyUnicode_CheckExact(k) || !PyUnicode_IS_READY(k))
+        return 0;
+    n = PyUnicode_GET_LENGTH(k);
+    switch (PsycoUnicode_Form(po, self, &kind, &data)) {
+        case -1:
+            return -1;
+        case 0:
+            return 0;
+    }
+    if (n == 0)
+        return 0; /* true but for start and end: the helper */
+    if (PyUnicode_KIND(k) > kind) {
+        *result = PsycoBool_FromCondition(po, CC_ALWAYS_FALSE);
+        return 1;
+    }
+    bytes = n * kind;
+    if (bytes > 8)
+        return 0;
+    for (i = 0; i < n; i++) {
+        uint64_t c = PyUnicode_READ_CHAR(k, i);
+        word |= c << (8 * kind * i);
+    }
+    mask = bytes == 8 ? ~(uint64_t)0 : ((uint64_t)1 << (8 * bytes)) - 1;
+    if (direction > 0) {
+        word <<= 8 * (8 - bytes);
+        mask <<= 8 * (8 - bytes);
+    }
+    len = psyco_get_const(po, self, UNICODE_length);
+    if (len == NULL)
+        return -1;
+    if (direction < 0) {
+        at = self;
+        vinfo_incref(at);
+    }
+    else {
+        /* self plus the characters' size, the word read 8 back from
+           there */
+        if (kind == PyUnicode_1BYTE_KIND) {
+            t = len;
+            vinfo_incref(t);
+        }
+        else {
+            vk = vinfo_new(CompileTime_New(kind / 2));
+            t = integer_lshift(po, len, vk);
+            vinfo_decref(vk, po);
+        }
+        at = t == NULL ? NULL : integer_add(po, self, t, false);
+        vinfo_xdecref(t, po);
+        if (at == NULL)
+            return -1;
+        data -= 8;
+    }
+    t = psyco_vi_Zero();
+    w = psyco_get_field_array(po, at, DEF_ARRAY(long, data), t);
+    vinfo_decref(t, po);
+    vinfo_decref(at, po);
+    if (w == NULL)
+        return -1;
+    vk = vinfo_new(CompileTime_New((long)word));
+    x = integer_xor(po, w, vk);
+    vinfo_decref(vk, po);
+    vinfo_decref(w, po);
+    if (x != NULL && mask != ~(uint64_t)0) {
+        vk = vinfo_new(CompileTime_New((long)mask));
+        t = integer_and(po, x, vk);
+        vinfo_decref(vk, po);
+        vinfo_decref(x, po);
+        x = t;
+    }
+    /* and the length at least n: (len - n) >> 63 is all ones if not */
+    t = integer_add_i(po, len, -n, true);
+    w = t == NULL ? NULL : integer_rshift_i(po, t, 63);
+    vinfo_xdecref(t, po);
+    t = w == NULL || x == NULL ? NULL : integer_or(po, x, w);
+    vinfo_xdecref(w, po);
+    vinfo_xdecref(x, po);
+    if (t == NULL)
+        return -1;
+    cc = integer_cmp_i(po, t, 0, Py_EQ);
+    vinfo_decref(t, po);
+    if (cc == CC_ERROR)
+        return -1;
+    *result = PsycoBool_FromCondition(po, cc);
+    return 1;
+}
+
 /* The method 'op' of self with the arguments vargs (a tuple). 0 for what
    the helpers don't take, with nothing done. */
 static int
@@ -445,7 +675,21 @@ search_call(PsycoObject *po, int type, int op, vinfo_t *self, vinfo_t *vargs,
     if (nargs < 1 || nargs > 3)
         return 0;
     sub = PsycoTuple_GET_ITEM(vargs, 0);
+    if (type == SEARCH_STR && tail && nargs == 1) {
+        k = search_tail_direct(po, self, sub, direction, result);
+        if (k != 0)
+            return k;
+    }
     k = search_needle(po, type, op, sub, &ch);
+    if (k == 1 && ch != NULL && type == SEARCH_STR && nargs == 1 &&
+        (op == SEARCH_FIND || op == SEARCH_INDEX)) {
+        k = search_find_direct(po, op, self, vargs, ch, result);
+        if (k != 0) {
+            vinfo_decref(ch, po);
+            return k;
+        }
+        k = 1;
+    }
     if (k == 1 && nargs >= 2)
         k = PsycoSlice_Index(po, PsycoTuple_GET_ITEM(vargs, 1), 0, &start);
     if (k == 1 && nargs >= 3)
@@ -586,6 +830,23 @@ search_contains(PsycoObject *po, int type, vinfo_t *seq, vinfo_t *sub,
     if (is_compiletime(seq->source))
         return 0; /* folded, or a set of characters */
     k = search_needle(po, type, SEARCH_FIND, sub, &ch);
+    if (k == 1 && ch != NULL && type == SEARCH_STR) {
+        vinfo_t *base, *found;
+        int shift;
+        k = search_char_direct(po, seq, ch, &base, &found, &shift);
+        if (k != 0) {
+            vinfo_decref(ch, po);
+            if (k < 0)
+                return -1;
+            vinfo_xdecref(base, po);
+            cc = integer_cmp_i(po, found, 0, Py_NE);
+            vinfo_decref(found, po);
+            if (cc != CC_ERROR)
+                *result = psyco_vinfo_condition(po, cc);
+            return 1;
+        }
+        k = 1;
+    }
     if (k == 1 && !search_haystack(type, seq, &s, &off, &n)) {
         vinfo_xdecref(ch, po);
         k = 0;
@@ -619,8 +880,10 @@ PsycoSearch_Contains(PsycoObject *po, vinfo_t *str, vinfo_t *sub,
                      vinfo_t **result)
 {
     PyObject *c;
-    /* a one-character constant: anything else goes on as it did, to
-       PyUnicode_Contains */
+    /* a character or a one-character constant: anything else goes on as
+       it did, to PyUnicode_Contains */
+    if (PsycoUnicode_CharCode(sub) != NULL)
+        return search_contains(po, SEARCH_STR, str, sub, result) != 0;
     if (!is_compiletime(sub->source))
         return 0;
     c = (PyObject *)CompileTime_Get(sub->source)->value;

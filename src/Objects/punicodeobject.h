@@ -51,10 +51,11 @@ PsycoUnicode_ForceKey(PsycoObject *po, vinfo_t *v);
 
 /* A str key not built, as the copies of lookdict_unicode and
    lookdict_unicode_nodummy read it (the str_key representation): its
-   characters, ASCII, and its length. */
+   characters, of its canonical kind, their kind and its length. */
 typedef struct {
     const Py_UCS1 *data;
     Py_ssize_t length;
+    int kind;
 } le_strkey_t;
 
 /* a view or a case map: true with (borrowed) its root, start and length,
@@ -63,10 +64,19 @@ EXTERNFN bool
 PsycoUnicode_KeyParts(vinfo_t *v, vinfo_t **root, vinfo_t **start,
                       vinfo_t **len, long *map);
 
+/* the same for a dict key: also a character whose code point may be from
+   256 up, with 'root' its code point, 'start' and 'len' its length, and
+   'map' LE_KEY_CHAR. A character known to be below 256 is not one: made
+   real, it is CPython's cached string, whose hash is kept. */
+#define LE_KEY_CHAR 2
+EXTERNFN bool
+PsycoUnicode_DictKeyParts(vinfo_t *v, vinfo_t **root, vinfo_t **start,
+                          vinfo_t **len, long *map);
+
 /* at run time, such a key of root[start:start + len] with its hash as
-   unicode_hash would give it, the characters of a case map written into
-   'buf' (LE_KEY_BUF bytes); 0 where it can't be read so (root not compact
-   ASCII, a case map longer than the buffer) */
+   unicode_hash would give it, the characters of a case map or a
+   character written into 'buf' (LE_KEY_BUF bytes); 0 where it can't be
+   read so (root not compact ASCII, a case map longer than the buffer) */
 #define LE_KEY_BUF 128
 EXTERNFN int
 PsycoUnicode_KeyChars(le_strkey_t *k, Py_hash_t *hash, char *buf,
@@ -85,6 +95,15 @@ PsycoUnicode_IsChar(vinfo_t *v);
    range(0x110000) */
 EXTERNFN vinfo_t *
 PsycoUnicode_Char(PsycoObject *po, vinfo_t *code);
+/* the code point of a character (borrowed), or NULL */
+EXTERNFN vinfo_t *
+PsycoUnicode_CharCode(vinfo_t *v);
+/* str_form's answer for v: 1 with the kind of its characters and their
+   offset in it, read once and kept (an exact compact str, constant or
+   run time); 0 where compiled code doesn't read them; -1 on an error or
+   a promotion */
+EXTERNFN int
+PsycoUnicode_Form(PsycoObject *po, vinfo_t *v, int *kind, long *data);
 /* the code point of a character known to be below 256 (borrowed), or
    NULL */
 EXTERNFN vinfo_t *
