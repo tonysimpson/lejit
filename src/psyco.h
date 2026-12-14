@@ -646,9 +646,9 @@ typedef struct le_code_extra_s {
     co_report_t *merge_points; /* NULL if not built yet; owned */
     PyObject *entry_point;     /* codebuf, Py_None if compiling failed, NULL if
                                   not tried; owned */
-    PyObject *entry_globals;   /* the globals it was compiled for: borrowed, so
-                                  maybe dead and reused (vcompiler.c says why
-                                  that is safe) */
+    PyObject *entry_globals;   /* the globals it was compiled for: borrowed;
+                                  NULL once they are freed where dicts can
+                                  be watched (le_code_globals_freed) */
     PyObject *entry_builtins;  /* and its f_builtins: borrowed,
                                   the compiled code owns it */
     long serial;               /* never reused, unlike the code object's
@@ -746,6 +746,10 @@ le_code_extra_code(le_code_extra_t *x)
    report, which they compile with, stays. Its code object lives. */
 EXTERNFN void
 le_code_extra_freed(le_code_extra_t *x, le_piece_t *p);
+/* the globals dict 'globals' is being freed: code compiled for it is
+   never entered again, as another dict may come at its address */
+EXTERNFN void
+le_code_globals_freed(PyObject *globals);
 /* the compiler is set up: lejit._core's first _start did it (lejit.c) */
 EXTERNVAR int le_set_up;
 /* releases the record and its compiled code; its code object is dead.

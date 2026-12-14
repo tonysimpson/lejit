@@ -3468,6 +3468,8 @@ dict_event(PyDict_WatchEvent event, PyObject *dict, PyObject *key,
     if (dict_counts_size != 0)
         dict_event_count(dict);
 #endif
+    if (event == PyDict_EVENT_DEALLOCATED)
+        le_code_globals_freed(dict);
     if (spot_links == 0)
         return 0;
     if (event != PyDict_EVENT_ADDED && event != PyDict_EVENT_MODIFIED &&
