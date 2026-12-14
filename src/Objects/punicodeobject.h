@@ -77,47 +77,4 @@ EXTERNFN int
 PsycoUnicode_BuildParts(PsycoObject *po, vinfo_t **items, int n,
                         vinfo_t **result);
 
-/* a one-character str not made yet, its code point a word
-   (punicodeobject.c "characters") */
-EXTERNFN bool
-PsycoUnicode_IsChar(vinfo_t *v);
-/* such a character of code point 'code', a word known to be in
-   range(0x110000) */
-EXTERNFN vinfo_t *
-PsycoUnicode_Char(PsycoObject *po, vinfo_t *code);
-/* ord() of a character or a one-character exact str: a new reference to
-   the code point; (vinfo_t *)1 where it isn't read here */
-EXTERNFN vinfo_t *
-PsycoUnicode_Ord(PsycoObject *po, vinfo_t *v);
-/* 'ch in k', ch a character and k a constant str or frozenset: a known
-   int; (vinfo_t *)1 where it isn't answered here */
-EXTERNFN vinfo_t *
-PsycoUnicode_CharIn(PsycoObject *po, vinfo_t *ch, PyObject *k);
-/* the next character of a str iterator over 'seq' at 'index': 1 with *r
-   the character, 0 at the end, 2 where it isn't read here, -1 */
-EXTERNFN int
-PsycoUnicode_IterChar(PsycoObject *po, vinfo_t *seq, vinfo_t *index,
-                      vinfo_t **r);
-
-/* the longest constant compared word by word, in bytes */
-#define EQ_WORDS_MAX 16
-/* 'v holds n units equal to k's, of 'bytes' bytes' (at most EQ_WORDS_MAX),
-   for v whose units start at offset 'data', 8-aligned, and are followed by
-   at least one more byte, and 'len' its length in units: the length and one
-   or two words compared at once. An aligned word holding a byte of v never
-   crosses into another page, so the first word can be read whatever v's
-   length, and the bytes past v's end are masked or make the lengths differ
-   anyway; the second is read only where the lengths are equal (else the
-   first again). A condition code. */
-EXTERNFN condition_code_t
-PsycoWords_Eq(PsycoObject *po, vinfo_t *v, vinfo_t *len, long data,
-              const void *k, Py_ssize_t n, long bytes);
-/* 'code in cps', the n sorted distinct code points cps: a known int, 1 if
-   in. In each window of CHAR_TABLE_MAX code points, one is an int compare,
-   a run of them a range test, others a table of bytes kept with the code;
-   (vinfo_t *)1 where they need more than a few windows. */
-#define CHAR_TABLE_MAX 1024
-EXTERNFN vinfo_t *
-PsycoCode_In(PsycoObject *po, vinfo_t *code, const Py_UCS4 *cps, Py_ssize_t n);
-
 #endif /* _PSY_UNICODEOBJECT_H */

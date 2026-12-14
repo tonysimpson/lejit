@@ -45,23 +45,6 @@ PsycoListIter_New(PsycoObject *po, vinfo_t *list)
 EXTERNFN vinfo_t *
 PsycoTupleIter_NEW(PsycoObject *po, vinfo_t *tuple);
 
-/* a str iterator over 'seq', an exact str (a reference is taken), of
-   the type CPython's iter() gives it: the ASCII iterator where 'ascii'
-   and the build has one */
-EXTERNFN vinfo_t *
-PsycoStrIter_New(PsycoObject *po, vinfo_t *seq, bool ascii);
-/* whether str iterators have seqiterobject's layout, so the above can be
-   made */
-EXTERNFN bool
-PsycoStrIter_Known(void);
-
-/* the same for an exact bytes, where bytes iterators have
-   seqiterobject's layout (PsycoBytesIter_Known) */
-EXTERNFN vinfo_t *
-PsycoBytesIter_New(PsycoObject *po, vinfo_t *seq);
-EXTERNFN bool
-PsycoBytesIter_Known(void);
-
 /* whether v is a virtual sequence, list or tuple iterator */
 EXTERNFN bool
 PsycoSeqIter_IsVirtual(vinfo_t *v);
