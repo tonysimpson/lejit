@@ -91,6 +91,7 @@ PyAPI_FUNC(int) _PyGen_SetStopIterationValue(PyObject *);
 #include "genreal.h"
 #include "frameproxy.h"
 #include "pbltinmodule.h"
+#include "../psyfunc.h"
 #include "../Objects/ptupleobject.h"
 /* dlsym */
 #include <dlfcn.h>
@@ -5281,6 +5282,9 @@ holds_changing(vinfo_t *vi, int depth)
     if (vi == NULL || !is_virtualtime(vi->source) ||
         psyco_block_word(vi) != NULL)
         return false;
+    if ((PsycoGenexpr_Check(vi) && PsycoGenexpr_RunsAsCall(vi)) ||
+        psyco_gen_word(vi) != NULL)
+        return false;
     if (VirtualTime_Get(vi->source)->direct_hands_off)
         return true;
     for (i = 0; depth < 4 && i < vi->array->count; i++)
@@ -7954,6 +7958,82 @@ resume_fill(struct resume_s *st, long lasti, long nstack)
     return true;
 }
 
+/* A standin's frame (Objects/ptypeobject.h:le_standin_code) that a
+   hand-off gives ceval stands for C code, as compiled it does: the trace
+   and profile functions see none of its events, and the traceback entry
+   it adds is dropped as its exception leaves it. The thread's functions
+   have a filter in front while it runs, which passes on every event but
+   its frame's; their objects stay, which sys.gettrace() gives. From 3.12
+   those functions are called from sys.monitoring's events, and its code
+   is instrumented as any frame's that ceval runs past RESUME, since
+   ceval reads the tools of a running frame's code: a sys.monitoring tool
+   of its own sees its events. */
+static int
+standin_trace(PyObject *obj, PyFrameObject *frame, int what, PyObject *arg)
+{
+    Py_tracefunc f = (Py_tracefunc)le_thread_state_get()->standin_trace;
+    return le_standin_code(le_pyframe_code(frame)) ? 0
+                                                   : f(obj, frame, what, arg);
+}
+
+static int
+standin_profile(PyObject *obj, PyFrameObject *frame, int what, PyObject *arg)
+{
+    Py_tracefunc f = (Py_tracefunc)le_thread_state_get()->standin_profile;
+    return le_standin_code(le_pyframe_code(frame)) ? 0
+                                                   : f(obj, frame, what, arg);
+}
+
+/* the filters put in front, where none is yet: whether they were */
+static bool
+standin_hidden(PyThreadState *ts)
+{
+    le_thread_state *t = le_thread_state_get();
+    if (ts->c_tracefunc == standin_trace ||
+        ts->c_profilefunc == standin_profile)
+        return false;
+    t->standin_trace = (void *)ts->c_tracefunc;
+    t->standin_profile = (void *)ts->c_profilefunc;
+    if (ts->c_tracefunc != NULL)
+        ts->c_tracefunc = standin_trace;
+    if (ts->c_profilefunc != NULL)
+        ts->c_profilefunc = standin_profile;
+    return true;
+}
+
+/* the filters taken away, where a function wasn't set since */
+static void
+standin_shown(PyThreadState *ts)
+{
+    le_thread_state *t = le_thread_state_get();
+    if (ts->c_tracefunc == standin_trace)
+        ts->c_tracefunc = (Py_tracefunc)t->standin_trace;
+    if (ts->c_profilefunc == standin_profile)
+        ts->c_profilefunc = (Py_tracefunc)t->standin_profile;
+    t->standin_trace = t->standin_profile = NULL;
+}
+
+/* the entries at the head of the traceback of the exception set, which
+   standins' frames added, dropped */
+static void
+standin_traceback_dropped(void)
+{
+    PyObject *t, *v, *tb, *next;
+    PyErr_Fetch(&t, &v, &tb);
+    if (v != NULL && !PyExceptionInstance_Check(v))
+        PyErr_NormalizeException(&t, &v, &tb);
+    while (tb != NULL && le_standin_code(le_pyframe_code(
+                             ((PyTracebackObject *)tb)->tb_frame))) {
+        next = (PyObject *)((PyTracebackObject *)tb)->tb_next;
+        Py_XINCREF(next);
+        Py_DECREF(tb);
+        tb = next;
+    }
+    if (v != NULL && PyExceptionInstance_Check(v))
+        PyException_SetTraceback(v, tb != NULL ? tb : Py_None);
+    PyErr_Restore(t, v, tb);
+}
+
 /* the second half: ceval runs the frame; its result, 'st' freed */
 static PyObject *
 resume_eval(struct resume_s *st)
@@ -7965,6 +8045,8 @@ resume_eval(struct resume_s *st)
     int marked;
     PyObject *result;
     PyFrameObject *kept_back;
+    bool standin = le_standin_code(le_frame_code(frame)),
+         hidden = standin && standin_hidden(ts);
     hook_t trace = {ts->c_tracefunc, ts->c_traceobj};
     hook_t profile = {ts->c_profilefunc, ts->c_profileobj};
     /* ceval gives a frame it throws into a 'call' event too */
@@ -8041,6 +8123,10 @@ resume_eval(struct resume_s *st)
         ts->c_profilefunc = profile.func;
         ts->c_profileobj = profile.obj;
     }
+    if (hidden)
+        standin_shown(ts);
+    if (standin && result == NULL)
+        standin_traceback_dropped();
     if (st->base != NULL) {
         struct hidden_s **h = &hidden_frames;
         while (*h != &st->hidden) h = &(*h)->next;
@@ -8078,13 +8164,21 @@ static int suspended_real = 0;
    the coroutine's own. The exception moves to the coroutine's state 'mine',
    and the caller's goes back. */
 static void
+exc_take_at(PyObject **saved, _PyErr_StackItem *mine,
+            _PyErr_StackItem *theirs);
+
+static void
 coro_exc_take(struct resume_s *st, long level, long nstack,
               _PyErr_StackItem *mine, _PyErr_StackItem *theirs)
 {
-    PyObject **saved;
-    if (level < 0)
-        return;
-    saved = &st->values[st->nvalues - nstack + level];
+    if (level >= 0)
+        exc_take_at(&st->values[st->nvalues - nstack + level], mine, theirs);
+}
+
+/* the same, the exception saved at 'saved' */
+static void
+exc_take_at(PyObject **saved, _PyErr_StackItem *mine, _PyErr_StackItem *theirs)
+{
 #if LE_HAS_EXC_INFO_VALUE_ONLY
     Py_XSETREF(mine->exc_value, theirs->exc_value);
     /* none is NULL, as compiled code's POP_EXCEPT leaves it
@@ -8295,35 +8389,68 @@ le_handoff_original(code_t **at)
     return r != NULL && r->handoff_ret != NULL ? r->handoff_ret : *at;
 }
 
-/* adds the run-time words in 'vi' and its fields that the frame owns a
-   reference in, read against 'data', to 'fv': a compact block's word as
-   LE_FORM_COMPACT. False if one is not on the stack, or a compact
-   instance's block is borrowed. */
+/* the values a walk for the references a frame owns has seen: one list
+   outside compact instances and links, another inside them */
+struct owned_seen {
+    vinfo_t **v;
+    int n, size;
+};
+
 static bool
-owned_collect(vinfo_t *vi, char *data, frame_values_t *fv, vinfo_t ***seen,
-              int *n, int *size)
+owned_seen_first(struct owned_seen *s, vinfo_t *vi, bool *failed)
 {
     int i;
+    for (i = 0; i < s->n; i++)
+        if (s->v[i] == vi)
+            return false;
+    if (le_grow(&s->v, &s->size, s->n + 1, 32, sizeof *s->v) < 0) {
+        *failed = true;
+        return false;
+    }
+    s->v[s->n++] = vi;
+    return true;
+}
+
+/* adds the run-time words in 'vi' and its fields that the frame owns a
+   reference in, read against 'data', to 'fv': a compact block's word as
+   LE_FORM_COMPACT. False if one is not on the stack, or, outside a compact
+   instance ('inside' false), a compact instance's block is borrowed. A
+   compact instance's fields may hold references of the frame's own, words
+   read from its block and kept owned (a function's cell its inlined call
+   holds): they are found apart, as a compact instance among them may
+   borrow its block. */
+static bool
+owned_collect(vinfo_t *vi, char *data, frame_values_t *fv,
+              struct owned_seen *seen, struct owned_seen *seen_inside,
+              bool inside)
+{
+    int i;
+    bool failed = false;
+    vinfo_t *b = NULL;
     if (vi == NULL)
         return true;
-    for (i = 0; i < *n; i++)
-        if ((*seen)[i] == vi)
-            return true;
-    if (le_grow(seen, size, *n + 1, 32, sizeof **seen) < 0)
-        return false;
-    (*seen)[(*n)++] = vi;
+    if (!owned_seen_first(inside ? seen_inside : seen, vi, &failed))
+        return !failed;
     if (is_virtualtime(vi->source) &&
         (PsycoInstance_IsCompact(vi) || PsycoCompact_IsLink(vi))) {
         /* its block, read as its real object (handoff_values), owned */
-        vinfo_t *b = psyco_block_word(vi);
-        if (b == NULL || !is_runtime(b->source) || !has_rtref(b->source) ||
-            getstack(b->source) == RUNTIME_STACK_NONE)
+        b = psyco_block_word(vi);
+        if (b != NULL && is_runtime(b->source) && has_rtref(b->source) &&
+            getstack(b->source) != RUNTIME_STACK_NONE) {
+            fv_add(fv, (long)(data + getstack(b->source)),
+                   *(void **)(data + getstack(b->source)), LE_FORM_COMPACT, 1);
+            if (fv->failed)
+                return false;
+        }
+        /* or one its caller gave it (codegen.c:owned_walk) */
+        else if ((!inside &&
+                  !(b != NULL && is_runtime(b->source) &&
+                    !has_rtref(b->source) && PsycoCompact_Given(vi))) ||
+                 (b != NULL && is_runtime(b->source) && has_rtref(b->source)))
             return false;
-        fv_add(fv, (long)(data + getstack(b->source)),
-               *(void **)(data + getstack(b->source)), LE_FORM_COMPACT, 1);
-        return !fv->failed;
+        inside = true;
     }
-    if (is_runtime(vi->source) && has_rtref(vi->source)) {
+    else if (is_runtime(vi->source) && has_rtref(vi->source)) {
         if (getstack(vi->source) == RUNTIME_STACK_NONE)
             return false;
         fv_add(fv, (long)(data + getstack(vi->source)),
@@ -8336,7 +8463,9 @@ owned_collect(vinfo_t *vi, char *data, frame_values_t *fv, vinfo_t ***seen,
     }
     if (vi->array != NULL)
         for (i = 0; i < vi->array->count; i++)
-            if (!owned_collect(vi->array->items[i], data, fv, seen, n, size))
+            if (vi->array->items[i] != b &&
+                !owned_collect(vi->array->items[i], data, fv, seen,
+                               seen_inside, inside))
                 return false;
     return true;
 }
@@ -8361,14 +8490,15 @@ static bool
 handoff_owned(le_call_record_t *r, char *base, frame_values_t *fv)
 {
     vinfo_array_t *a = le_record_thaw(r);
-    vinfo_t **seen = NULL;
-    int i, n = 0, size = 0;
+    struct owned_seen seen = {NULL, 0, 0}, seen_inside = {NULL, 0, 0};
+    int i;
     bool ok = true;
     for (i = 0; i < a->count && ok; i++)
-        ok = owned_collect(a->items[i], le_record_data(r, base), fv, &seen, &n,
-                           &size);
+        ok = owned_collect(a->items[i], le_record_data(r, base), fv, &seen,
+                           &seen_inside, false);
     le_record_thaw_done(r, a);
-    PyMem_Free(seen);
+    PyMem_Free(seen.v);
+    PyMem_Free(seen_inside.v);
     return ok;
 }
 
@@ -8526,9 +8656,11 @@ le_hand_off_thread(le_thread_state *t)
 {
     le_walk_t w;
     bool more;
-    for (more = le_walk_first(&w, t->tstate, t); more; more = le_walk_next(&w))
-        /* each machine frame once, at its own level, the outermost of its
-           record */
+    /* each machine frame once, at its own level, the outermost of its
+       record; a standin's too, which le_walk_next passes over: a
+       generator it steps goes on in ceval with it */
+    for (walk_start(&w, t->tstate, t), more = walk_step(&w); more;
+         more = walk_step(&w))
         if (w.rec != NULL && w.level == w.rec->count - 1 &&
             handoff_add(&w, true) < 0)
             return -1;
@@ -8853,6 +8985,13 @@ typedef struct {
     /* the frame object compiled code holds in the level (record_held), or
        NULL */
     PyFrameObject *held;
+    /* a generator compiled into the loop of the level out: its real
+       object, made for the hand-off, a tiny stack for it if it pauses in
+       ceval, and publish's marker in its frame before the frame was
+       built */
+    PyObject *gen;
+    char *gen_stack;
+    void *marker;
 } handoff_level_t;
 
 /* the place ceval goes on from in level 'level' of record 'r' */
@@ -8861,8 +9000,11 @@ handoff_lasti(le_call_record_t *r, int level)
 {
     PyCodeObject *co = le_record_code(r, level);
     int at = r->frame[level].f_lasti;
+    /* a step's place is moved where its generator's outcome says
+       (step_outcome) */
     if (r->frame[level].takeover == LE_TAKEOVER_AFTER ||
-        r->frame[level].takeover == LE_TAKEOVER_FREED)
+        r->frame[level].takeover == LE_TAKEOVER_FREED ||
+        r->frame[level].takeover == LE_TAKEOVER_STEP)
         return at;
 #if LE_HAS_OPCODE_CALL
     /* ceval keeps KW_NAMES's names outside the frame, for the CALL after
@@ -8959,6 +9101,12 @@ handoff_levels_free(handoff_level_t *lv, int d)
             PyMem_Free(lv[j].st);
         }
         Py_CLEAR(lv[j].held);
+        if (lv[j].gen_stack != NULL)
+            le_gen_stack_free(lv[j].gen_stack);
+        lv[j].gen_stack = NULL;
+        if (lv[j].gen != NULL)
+            coro_finish(lv[j].gen);
+        lv[j].gen = NULL;
     }
 }
 
@@ -8990,6 +9138,468 @@ call_units(le_call_record_t *r, int level)
 }
 #endif
 
+static PyObject *
+gen_ceval_run(PyObject *g, struct resume_s *st, bool running, bool *paused);
+#if !LE_HAS_EXCEPTION_TABLE
+static void
+handled_moved(PyGenObject *gen, PyObject **saved);
+#endif
+
+/* the generator 'g', whose frame 'f' ceval has left paused, in ceval's
+   hands from now on, as a handed-off generator is: its record on the tiny
+   stack 'stack' of its own, which only that record needs, its frame object
+   the record's (taken from 'lv', the level that kept it, if any), its later
+   steps ceval's (le_gen_handoff_resumed); 'marker' publish's, put back
+   in its frame's place, CPython's place then kept in the record */
+static void
+gen_in_ceval(PyObject *g, PyFrameObject *f, frame_level_t *lv, char *stack,
+             void *marker)
+{
+    le_gen_words_t *w;
+    le_frame_rec_t *fr;
+#if LE_HAS_INTERPRETER_FRAME
+    _Py_CODEUNIT *place = LE_FRAME_PLACE(le_frame_of(f));
+    /* the words are found through the marker */
+    *gen_place_at(g) = (_Py_CODEUNIT *)marker;
+#else
+    (void)marker;
+    Py_CLEAR(f->f_back);
+#endif
+    w = le_gen_real_words(g);
+    w->stack = stack;
+    LE_GEN_TOP(stack)->owner = w;
+    if (!level_carried(lv != NULL && lv->frame == f ? lv : NULL, f,
+                       LE_GEN_FRAME_BASE(stack)) ||
+        (fr = rec_at(LE_GEN_FRAME_BASE(stack))) == NULL)
+        psyco_fatal_msg("a generator handed to ceval has no record");
+    fr->gen = g;
+    fr->in_ceval = 1;
+#if LE_HAS_INTERPRETER_FRAME
+    fr->place = place;
+#endif
+    w->call = le_gen_handoff_stub;
+}
+
+/* the generator 'g', whose frame 'f' of code 'co' ceval ran to its end,
+   finished as gen_send_ex leaves it; 'stack' not needed */
+static void
+gen_ran_out(PyObject *g, PyFrameObject *f, PyCodeObject *co, char *stack,
+            void *marker)
+{
+    le_gen_stack_free(stack);
+#if LE_HAS_INTERPRETER_FRAME
+    *gen_place_at(g) = (_Py_CODEUNIT *)marker;
+    /* its frame the frame object's, where ceval hasn't given it */
+    le_gen_frame_give_back((PyGenObject *)g);
+#else
+    (void)marker;
+    f->f_gen = NULL;
+#endif
+    gen_frame_left(g, co);
+    le_gen_real_finished(g);
+}
+
+/* ceval runs the frame of the generator 'g' that 'st' says, filled, as a
+   step of it from where compiled code left it running ('lv' the level that
+   kept its frame object, if any; 'stack' a tiny stack for it, 'marker'
+   publish's, read before its frame was built): its result, and in
+   '*paused' whether it yielded, the generator then in ceval's hands
+   (gen_in_ceval), else finished. 'st' goes. */
+static PyObject *
+gen_level_run(PyObject *g, struct resume_s *st, frame_level_t *lv, char *stack,
+              void *marker, bool *paused)
+{
+    PyFrameObject *f = st->f;
+    PyCodeObject *co = le_frame_code(st->frame);
+    PyObject *result;
+    Py_INCREF(f);
+    Py_INCREF(g); /* the run may drop every other reference */
+    result = gen_ceval_run(g, st, true, paused);
+    if (*paused)
+        gen_in_ceval(g, f, lv, stack, marker);
+    else
+        gen_ran_out(g, f, co, stack, marker);
+    Py_DECREF(f);
+    Py_DECREF(g);
+    return result;
+}
+
+/* the frame 'frame' to go on at the instruction after the one at 'lasti'
+   (bytes), as resume_fill places it */
+static void
+frame_place(le_frame_t *frame, int lasti)
+{
+    le_frame_set_lasti(frame, le_lasti_of(lasti));
+#if LE_HAS_FRAME_INSTR_PTR
+    LE_FRAME_PLACE(frame)++;
+#endif
+}
+
+/* the top item of the stack of 'st', filled, taken off: a new
+   reference */
+static PyObject *
+resume_pop(struct resume_s *st)
+{
+    le_frame_t *frame = st->frame;
+    PyObject *v;
+    st->nstack--;
+    v = le_frame_word_take(
+        frame, le_code_nlocalsplus(le_frame_code(frame)) + st->nstack);
+#if LE_HAS_INTERPRETER_FRAME
+    le_gen_frame_set_depth(frame, st->nstack);
+#else
+    le_frame_set_stack_depth(st->f, st->nstack);
+#endif
+    return v;
+}
+
+DEFINEFN PyObject *
+le_gen_paused_new(PyFunctionObject *func, int place, PyObject **values,
+                  int depth)
+{
+    PyCodeObject *co = (PyCodeObject *)func->func_code;
+    int i, nlocals = le_code_nlocalsplus(co), n = nlocals + depth;
+    /* the yield's, or before a YIELD_FROM, which ceval runs again */
+    int lasti = place - LE_UNIT;
+    struct resume_s *st;
+    PyObject *g = NULL;
+    char *stack = NULL;
+    void *marker;
+    st = PyMem_Malloc(sizeof(struct resume_s) + n * sizeof(PyObject *));
+    if (st == NULL || (g = le_gen_new_running(func)) == NULL ||
+        (stack = le_gen_stack_new(LE_GEN_STACK_UNCOUNTED)) == NULL)
+        goto error;
+    memset(st, 0, offsetof(struct resume_s, values));
+    st->f = psyco_build_pyframe(co, func->func_globals, func);
+    if (st->f == NULL)
+        goto error;
+    le_frame_set_builtins(le_frame_of(st->f),
+                          handoff_builtins(func->func_globals, func));
+    marker = gen_marker(g);
+#if LE_HAS_INTERPRETER_FRAME
+    frame_obj_onto(st->f, (le_frame_t *)((char *)g + LE_GEN_FRAME_OFS));
+#else
+    st->f->f_gen = g; /* borrowed, as CPython's */
+    {
+        /* the loops around its yield, as its code fixes them */
+        int blocks[3 * LE_MAXBLOCKS],
+            nb = psyco_code_blocks(co, place, blocks);
+        for (i = 0; i < nb; i++)
+            psyco_resume_block(st, blocks[3 * i], blocks[3 * i + 1],
+                               blocks[3 * i + 2]);
+    }
+#endif
+    memcpy(st->values, values, n * sizeof(PyObject *));
+    st->nvalues = n;
+    if (!resume_fill(st, lasti, depth))
+        OUT_OF_MEMORY(); /* resume_fill fails only making a frame */
+#if LE_HAS_INTERPRETER_FRAME
+    le_gen_frame_pause(st->frame, lasti / LE_UNIT, depth);
+#elif LE_HAS_FRAME_STATE
+    st->f->f_state = FRAME_SUSPENDED;
+#endif
+    gen_in_ceval(g, st->f, NULL, stack, marker);
+    le_gen_publish(g);
+    Py_DECREF(st->f);
+    PyMem_Free(st);
+    return g;
+error:
+    for (i = 0; i < n; i++) Py_XDECREF(values[i]);
+    if (stack != NULL)
+        le_gen_stack_free(stack);
+    if (g != NULL)
+        coro_finish(g);
+    PyMem_Free(st);
+    if (!PyErr_Occurred())
+        PyErr_NoMemory();
+    return NULL;
+}
+
+/* the generator compiled into level 'level' of record 'r' (thawed 'a'),
+   running in the level inside it: its vinfo_t on that level's stack, or
+   NULL */
+static vinfo_t *
+step_gen_vinfo(le_call_record_t *r, vinfo_array_t *a, int level)
+{
+    PyCodeObject *co = le_record_code(r, level);
+    int n, i, stack_base;
+    vinfo_t **vl = le_record_level_vlocals(r, a, level, &n);
+    vl += INDEX_LOC_LOCALS_PLUS;
+    n -= INDEX_LOC_LOCALS_PLUS;
+    stack_base = n - co->co_stacksize;
+    if (stack_base < le_code_nlocalsplus(co))
+        stack_base = le_code_nlocalsplus(co);
+    for (i = stack_base; i < n && vl[i] != NULL; i++)
+        if (PsycoInlineGen_Check(vl[i]) &&
+            PsycoInlineGen_Place(vl[i]) == INLGEN_RUNNING)
+            return vl[i];
+    return NULL;
+}
+
+/* UNPACK_SEQUENCE of 'n' finished as ceval's unpack_iterable finishes it,
+   over the generator on the stack of 'st' under which are the items taken
+   so far, which the generator then 'yielded' (NULL if it returned), as
+   compiled code left it (pycompiler.c:unpack_iterated): the items pushed
+   in their place, last first; false with the error set, the two taken
+   off */
+static bool
+unpack_finished(struct resume_s *st, int n, PyObject *yielded)
+{
+    PyObject *gen = resume_pop(st), *got = resume_pop(st), *v;
+    PyObject **items = PyMem_Malloc((n + 2) * sizeof(PyObject *));
+    Py_ssize_t k = 0, i;
+    bool ok = false;
+    if (items == NULL) {
+        PyErr_NoMemory();
+        Py_XDECREF(yielded);
+        goto done;
+    }
+    for (i = 0; i < PyTuple_GET_SIZE(got) && k <= n; i++) {
+        items[k] = PyTuple_GET_ITEM(got, i);
+        Py_INCREF(items[k++]);
+    }
+    if (yielded != NULL)
+        items[k++] = yielded;
+    while (yielded != NULL && k < n && (v = PyIter_Next(gen)) != NULL)
+        items[k++] = v;
+    if (k == n && yielded != NULL && (v = PyIter_Next(gen)) != NULL)
+        items[k++] = v;
+    if (PyErr_Occurred())
+        ;
+    else if (k < n)
+        PyErr_Format(PyExc_ValueError, LE_MSG_UNPACK_NOT_ENOUGH, n, (int)k);
+    else if (k > n)
+        PyErr_Format(PyExc_ValueError, LE_MSG_UNPACK_TOO_MANY, n);
+    else {
+        for (i = n; i--;) resume_push(st, items[i]);
+        k = 0;
+        ok = true;
+    }
+    for (i = 0; i < k; i++) Py_DECREF(items[i]);
+done:
+    PyMem_Free(items);
+    Py_DECREF(gen);
+    Py_DECREF(got);
+    return ok;
+}
+
+/* how level 'l' of record 'rec', which steps the generator compiled into
+   its loop (LE_TAKEOVER_STEP), goes on in ceval after that generator's
+   step, which yielded 'result' (with 'paused'), returned it, or raised
+   (NULL, the error set): its frame, filled, set for ceval to go on, as
+   CPython's instruction leaves it, 'result' taken. 1 to run it; 0 where it
+   pauses at once as the generator's yield pauses it (a YIELD_FROM), the
+   value its step yields in '*yielded'. */
+static int
+step_outcome(le_call_record_t *rec, handoff_level_t *l, PyObject *result,
+             bool paused, PyObject **yielded)
+{
+    struct resume_s *st = l->st;
+    le_code_t c = le_code(l->co);
+    int start = rec->frame[l->level].f_lasti + LE_UNIT;
+    le_instr_t in;
+    le_prev(c, &start);
+    in = le_instr(c, start);
+    if (in.op == UNPACK_SEQUENCE) {
+        if ((result != NULL && !paused) ||
+            (result == NULL && !PyErr_Occurred())) {
+            Py_XDECREF(result);
+            result = NULL;
+        }
+        if (result == NULL && PyErr_Occurred()) {
+            Py_XDECREF(resume_pop(st));
+            Py_XDECREF(resume_pop(st));
+        }
+        else if (unpack_finished(st, in.arg, result))
+            return 1;
+        result = NULL;
+    }
+    if (result == NULL) {
+        st->throwflag = 1;
+        PyErr_Fetch(&st->exc[0], &st->exc[1], &st->exc[2]);
+        return 1;
+    }
+    switch (in.op) {
+#if LE_HAS_OPCODE_SEND
+        case SEND:
+            Py_XDECREF(resume_pop(st)); /* the value sent */
+            if (!paused) {
+                /* where CPython goes with what it returned */
+                if (!LE_HAS_OPCODE_END_SEND)
+                    Py_XDECREF(resume_pop(st));
+                frame_place(st->frame, in.target - LE_UNIT);
+            }
+            resume_push(st, result);
+            return 1;
+#endif
+#if LE_HAS_OPCODE_YIELD_FROM
+        case YIELD_FROM:
+            Py_XDECREF(resume_pop(st)); /* the value sent */
+            if (paused) {
+                /* paused at it, which ceval runs again when resumed */
+                frame_place(st->frame, start - LE_UNIT);
+                *yielded = result;
+                return 0;
+            }
+            Py_XDECREF(resume_pop(st));
+            resume_push(st, result);
+            return 1;
+#endif
+        default:
+            /* FOR_ITER: the value pushed; ended, run again over the
+               finished generator, which ends the loop as ceval does */
+            if (paused) {
+                resume_push(st, result);
+            }
+            else {
+                Py_DECREF(result);
+                frame_place(st->frame, start - LE_UNIT);
+            }
+            return 1;
+    }
+}
+
+/* level 'l', a generator compiled into its loop, begun (level_begin):
+   its frame is its generator's, through a frame object; false if there is
+   no memory */
+static bool
+gen_level_begin(handoff_level_t *l, PyObject *builtins)
+{
+    struct resume_s *st = l->st;
+#if LE_HAS_INTERPRETER_FRAME
+    if (st->f == NULL) {
+        st->f = psyco_build_pyframe(l->co, l->globals, l->func);
+        if (st->f == NULL)
+            return false;
+        le_frame_set_builtins(le_frame_of(st->f), builtins);
+    }
+    frame_obj_onto(st->f, (le_frame_t *)((char *)l->gen + LE_GEN_FRAME_OFS));
+#else
+    (void)builtins;
+    st->f->f_gen = l->gen; /* borrowed, as CPython's */
+#endif
+    return true;
+}
+
+/* level 'l' of record 'rec', a generator compiled into its loop, running
+   in a handler: the exception that handles, the thread's, moves into the
+   generator, and the one the handler saved on its stack back to the
+   thread, as ceval keeps a generator's (coro_exc_take) */
+static void
+gen_exc_take(le_call_record_t *rec, handoff_level_t *l)
+{
+    PyGenObject *gen = (PyGenObject *)l->gen;
+#if LE_HAS_EXCEPTION_TABLE
+    long at = psyco_handled_saved(l->co, rec->frame[l->level].f_lasti);
+    if (at >= 0)
+        exc_take_at(&l->values[l->nlocals + at], &gen->gi_exc_state,
+                    PyThreadState_GET()->exc_info);
+#else
+    le_record_frame_t *rl = &rec->frame[l->level];
+    int i;
+    for (i = 0; i < rl->nblocks; i++)
+        if (rl->blocks[3 * i] == EXCEPT_HANDLER) {
+            handled_moved(gen, l->values + l->nlocals + rl->blocks[3 * i + 2]);
+            break;
+        }
+#endif
+}
+
+DEFINEVAR bool le_gen_words_giving = false;
+
+/* each generator made real for the hand-off (psyco_direct_once_get)
+   among the values 'a' holds, read against 'data', given to the caller
+   that shares it through its identity word, where one does
+   (le_gen_word_give); the words given counted in 'given', to be taken
+   back (words_taken_back) if one can't be. False with MemoryError. */
+typedef struct {
+    uintptr_t **v;
+    int n, size;
+} words_given_t;
+
+static bool
+words_given(vinfo_array_t *a, char *data, words_given_t *given, int depth)
+{
+    int i;
+    for (i = 0; i < a->count; i++) {
+        vinfo_t *vi = a->items[i], *vw;
+        PyObject *g;
+        if (vi == NULL || !is_virtualtime(vi->source))
+            continue;
+        if ((vw = psyco_gen_word(vi)) != NULL &&
+            (g = psyco_direct_once_get(vi)) != NULL) {
+            uintptr_t *word = (uintptr_t *)direct_read_vinfo(vw, data);
+            bool ok;
+            int k;
+            /* held in several places, given once */
+            for (k = 0; k < given->n && given->v[k] != word; k++);
+            if (k < given->n) {
+                Py_DECREF(g);
+                continue;
+            }
+            ok = *word == 0 &&
+                 le_grow(&given->v, &given->size, given->n + 1, 8,
+                         sizeof *given->v) >= 0 &&
+                 le_gen_word_give(word, g) == 0;
+            Py_DECREF(g);
+            if (!ok) {
+                if (!PyErr_Occurred())
+                    PyErr_NoMemory();
+                return false;
+            }
+            given->v[given->n++] = word;
+        }
+        if (depth < 8 && !words_given(vi->array, data, given, depth + 1))
+            return false;
+    }
+    return true;
+}
+
+static void
+words_taken_back(words_given_t *given)
+{
+    while (given->n > 0) {
+        uintptr_t *word = given->v[--given->n];
+        Le_DECREF(*word | LE_COMPACT_TAG);
+        *word = 0;
+    }
+}
+
+/* whether a tool is on for the code of a generator compiled into a
+   frame's loop, or not yet stepped, among the values 'a' holds: ceval
+   gives its events once the frame hands it over real */
+static bool
+gens_traced_in(PyThreadState *ts, vinfo_array_t *a, int depth)
+{
+    int i;
+    for (i = 0; i < a->count; i++) {
+        vinfo_t *vi = a->items[i];
+        vinfo_t *code = NULL;
+        if (vi == NULL || !is_virtualtime(vi->source))
+            continue;
+        if (PsycoInlineGen_Check(vi))
+            code = vi->array->items[iINLGEN_CODE];
+        else if (PsycoGenexpr_Check(vi) && vi->array->count > iGENEXPR_CODE)
+            code = vi->array->items[iGENEXPR_CODE];
+        if (code != NULL && is_compiletime(code->source) &&
+            le_tracing_now(
+                ts, (PyCodeObject *)CompileTime_Get(code->source)->value))
+            return true;
+        if (depth < 8 && gens_traced_in(ts, vi->array, depth + 1))
+            return true;
+    }
+    return false;
+}
+
+static bool
+gens_traced(PyThreadState *ts, le_call_record_t *rec)
+{
+    vinfo_array_t *a = le_record_thaw(rec);
+    bool on = gens_traced_in(ts, a, 0);
+    le_record_thaw_done(rec, a);
+    return on;
+}
+
 DEFINEFN le_handoff_return_t
 le_handoff_returned(long *sp, long *saved, long k)
 {
@@ -9019,7 +9629,7 @@ le_handoff_returned(long *sp, long *saved, long k)
     uintptr_t cf;
     vinfo_array_t *thawed;
     int i, j, d, from, once;
-    bool raised, ok;
+    bool raised, ok, paused = false;
     if (held == NULL || held->handoff_ret == NULL)
         psyco_fatal_msg("a hand-off's call returned unknown");
     ret = held->handoff_ret;
@@ -9074,7 +9684,7 @@ le_handoff_returned(long *sp, long *saved, long k)
         for (i = 0; i <= d; i++)
             if (le_tracing_now(ts, le_record_code(rec, i)))
                 break;
-        if (i > d) {
+        if (i > d && !gens_traced(ts, rec)) {
             rec_snapshots_drop(held);
             return r;
         }
@@ -9094,7 +9704,32 @@ le_handoff_returned(long *sp, long *saved, long k)
     memset(lv, 0, (d + 1) * sizeof(handoff_level_t));
     thawed = le_record_thaw(rec);
     once = psyco_direct_once_begin();
-    for (j = from; j <= d; j++) {
+    le_gen_words_giving = true;
+    /* a generator compiled into a level's loop, running in the level
+       inside it, is made real first: the level's frame becomes its
+       generator's frame, and the level out holds that object */
+    ok = true;
+    for (j = from + 1; j <= d && ok; j++) {
+        vinfo_t *vg;
+        PyObject *func;
+        if (rec->frame[d - j + 1].takeover != LE_TAKEOVER_STEP)
+            continue;
+        vg = step_gen_vinfo(rec, thawed, d - j + 1);
+        func = vg == NULL ? NULL
+                          : direct_xobj_vinfo(vg->array->items[iINLGEN_FUNC],
+                                              le_record_data(rec, base));
+        ok = func != NULL && PyFunction_Check(func) &&
+             (lv[j].gen = le_gen_new_running((PyFunctionObject *)func)) !=
+                 NULL &&
+             (lv[j].gen_stack = le_gen_stack_new(LE_GEN_STACK_UNCOUNTED)) !=
+                 NULL;
+        Py_XDECREF(func);
+        if (ok) {
+            lv[j].marker = gen_marker(lv[j].gen);
+            psyco_direct_once_put(vg, lv[j].gen);
+        }
+    }
+    for (j = ok ? from : d + 1; j <= d; j++) {
         handoff_level_t *l = &lv[j];
         int kept;
         l->level = d - j;
@@ -9131,6 +9766,7 @@ le_handoff_returned(long *sp, long *saved, long k)
             PyMem_Free(l->values);
             l->values = NULL;
             psyco_direct_once_end(once);
+            le_gen_words_giving = false;
             le_record_thaw_done(rec, thawed);
             handoff_levels_free(lv, j);
             if (raised)
@@ -9152,7 +9788,38 @@ le_handoff_returned(long *sp, long *saved, long k)
             goto replayed;
         }
     }
+    if (ok) {
+        words_given_t given = {NULL, 0, 0};
+        ok = words_given(thawed, le_record_data(rec, base), &given, 0);
+        if (!ok)
+            words_taken_back(&given);
+        PyMem_Free(given.v);
+    }
+    if (!ok) {
+        /* a generator couldn't be made, or given to the caller sharing
+           it: as a value that can't be had */
+        psyco_direct_once_end(once);
+        le_gen_words_giving = false;
+        le_record_thaw_done(rec, thawed);
+        handoff_levels_free(lv, d);
+        if (raised)
+            PyErr_Restore(exc[0], exc[1], exc[2]);
+        if (!held->body && PyErr_Occurred() &&
+            PyErr_ExceptionMatches(PyExc_MemoryError)) {
+            PyErr_Clear();
+            PyErr_NoMemory();
+            if (handoff_owned(rec, base, &fv))
+                owned_drop(&fv);
+            else
+                PyMem_Free(fv.v);
+            result = NULL;
+            goto returned;
+        }
+        PyErr_Clear();
+        goto replayed;
+    }
     psyco_direct_once_end(once);
+    le_gen_words_giving = false;
     le_record_thaw_done(rec, thawed);
     if (lv[d].nstack > rec->frame[0].stacktop) {
         /* a compiled callee's return is in its context k, which may be a
@@ -9214,6 +9881,8 @@ le_handoff_returned(long *sp, long *saved, long k)
                    : level_begin(base, j, &lv[j], builtins);
         if (lv[j].st == NULL)
             break;
+        if (lv[j].gen != NULL && !gen_level_begin(&lv[j], builtins))
+            break;
     }
     for (i = from; i <= d; i++) Py_CLEAR(lv[i].held);
     owned_drop(&fv);
@@ -9232,6 +9901,11 @@ le_handoff_returned(long *sp, long *saved, long k)
         result = NULL;
         goto returned;
     }
+    /* the exception a generator's handler handles is its generator's,
+       innermost first, as compiled code made each the thread's in turn */
+    for (j = d; j >= from; j--)
+        if (lv[j].gen != NULL)
+            gen_exc_take(rec, &lv[j]);
     /* filled outermost first: a frame on the thread's data stack is
        popped by ceval before the next out */
 #if LE_HAS_FRAME_INSTR_PTR
@@ -9308,6 +9982,9 @@ le_handoff_returned(long *sp, long *saved, long k)
 #else
     for (j = 1; j <= d; j++) {
         PyFrameObject *back = lv[j].st->f->f_back;
+        /* a generator's is linked as it runs (gen_ceval_run) */
+        if (lv[j].gen != NULL)
+            continue;
         Py_INCREF(lv[j - 1].st->f);
         lv[j].st->f->f_back = lv[j - 1].st->f;
         Py_XDECREF(back);
@@ -9322,7 +9999,11 @@ le_handoff_returned(long *sp, long *saved, long k)
     }
 #endif
     for (j = d; j >= from; j--) {
-        if (j < d) {
+        bool steps =
+            j < d && rec->frame[lv[j].level].takeover == LE_TAKEOVER_STEP;
+        frame_level_t *kept = rec_at(base) == held ? &held->level[j] : NULL;
+        PyObject *yielded = NULL;
+        if (j < d && !steps) {
             if (result != NULL)
                 resume_push(lv[j].st, result);
             else {
@@ -9336,12 +10017,36 @@ le_handoff_returned(long *sp, long *saved, long k)
 #if LE_HAS_FRAME_INSTR_PTR
         LE_FRAME_PLACE(lv[j].st->frame) += lv[j].call_units;
 #endif
-        result = resume_eval(lv[j].st);
+        if (steps && !step_outcome(rec, &lv[j], result, paused, &yielded)) {
+            /* paused at once where the generator's yield pauses it, in
+               ceval's hands from now on */
+#if LE_HAS_FRAME_STATE && !LE_HAS_INTERPRETER_FRAME
+            lv[j].st->f->f_state = FRAME_SUSPENDED;
+#endif
+            gen_in_ceval(lv[j].gen, lv[j].st->f, kept, lv[j].gen_stack,
+                         lv[j].marker);
+            lv[j].gen_stack = NULL;
+            le_gen_publish(lv[j].gen);
+            Py_DECREF(lv[j].st->f);
+            PyMem_Free(lv[j].st);
+            result = yielded;
+            paused = true;
+        }
+        else if (lv[j].gen != NULL) {
+            result = gen_level_run(lv[j].gen, lv[j].st, kept, lv[j].gen_stack,
+                                   lv[j].marker, &paused);
+            lv[j].gen_stack = NULL;
+        }
+        else {
+            result = resume_eval(lv[j].st);
+            paused = false;
+        }
         if (rec_at(base) == held) {
             held->level[lv[j].level].running = NULL;
             held->level[lv[j].level].follow = 0;
         }
     }
+    for (j = from; j <= d; j++) Py_CLEAR(lv[j].gen);
     /* 'held' is read no more unless it is still the frame's: the frames
        ceval ran can have ended it, and its memory be another's */
     if (from) {
@@ -9350,15 +10055,22 @@ le_handoff_returned(long *sp, long *saved, long k)
 #if !LE_HAS_INTERPRETER_FRAME
         Py_CLEAR(body_st->f->f_back);
 #endif
-        if (result != NULL)
+#if LE_HAS_FRAME_INSTR_PTR
+        LE_FRAME_PLACE(body_st->frame) += lv[0].call_units;
+#endif
+        if (rec->frame[d].takeover == LE_TAKEOVER_STEP) {
+            /* its loop over a generator compiled into it, which can't
+               pause it at once */
+            PyObject *yielded = NULL;
+            lv[0].level = d;
+            (void)step_outcome(rec, &lv[0], result, paused, &yielded);
+        }
+        else if (result != NULL)
             resume_push(body_st, result);
         else {
             body_st->throwflag = 1;
             PyErr_Fetch(&body_st->exc[0], &body_st->exc[1], &body_st->exc[2]);
         }
-#if LE_HAS_FRAME_INSTR_PTR
-        LE_FRAME_PLACE(body_st->frame) += lv[0].call_units;
-#endif
         return gen_call_goes_on(held, base, out, body_st, marker, saved, r);
     }
 returned:

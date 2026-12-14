@@ -549,6 +549,10 @@ EXTERNFN PyObject *
 le_weakref_richcompare(le_compact_t *a, le_compact_t *b, int op);
 EXTERNFN le_compact_t *
 LeBlock_New(le_layout_t *layout);
+/* a block of that layout made real as 'r' already, which it holds a
+   reference to; NULL with a MemoryError */
+EXTERNFN le_compact_t *
+LeBlock_NewReal(le_layout_t *layout, PyObject *r);
 EXTERNFN PyObject *
 le_compact_real(le_compact_t *c);
 /* le_compact_view: an object made now as block c's real object would be,

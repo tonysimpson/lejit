@@ -91,6 +91,9 @@ typedef struct le_thread_state_s {
        An entry from C in between keeps it (x64/iprocessor.c:
        psyco_processor_run). */
     uintptr_t released_call[3];
+    /* while a standin's frame runs in ceval, the trace and profile
+       functions its filters stand in front of (frames.c:standin_hidden) */
+    void *standin_trace, *standin_profile;
 } le_thread_state;
 
 /* the offsets from the thread pointer of this thread's current_frame,

@@ -1078,6 +1078,20 @@ le_gen_iter_taken_at_call(PyCodeObject *co)
     return false;
 }
 
+DEFINEFN int
+le_gen_word_give(uintptr_t *word, PyObject *g)
+{
+    le_layout_t *layout = le_gen_layout(code_of(g));
+    le_compact_t *c;
+    if (layout == NULL || (c = LeBlock_NewReal(layout, g)) == NULL) {
+        PyErr_NoMemory();
+        return -1;
+    }
+    /* as compiled code holds a block: untagged */
+    *word = (uintptr_t)c;
+    return 0;
+}
+
 DEFINEFN void
 le_gen_real_finished(PyObject *g)
 {

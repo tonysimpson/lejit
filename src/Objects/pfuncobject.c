@@ -20,6 +20,7 @@
 #include "pdictobject.h"
 #include "ptupleobject.h"
 #include "../segments.h"
+#include "../Python/frames.h"
 #include "../initialize.h"
 
 /***************************************************************/
@@ -339,6 +340,14 @@ PsycoGenexpr_Check(vinfo_t *v)
            VirtualTime_Get(v->source) == &psyco_pending_genexpr;
 }
 
+DEFINEFN bool
+PsycoGenexpr_RunsAsCall(vinfo_t *v)
+{
+    vinfo_t *u = v->array->items[iGENEXPR_UNTESTED];
+    return is_compiletime(u->source) &&
+           CompileTime_Get(u->source)->value == GENEXPR_RUNS_AS_CALL;
+}
+
 static source_virtual_t psyco_inline_gen;
 
 static bool
@@ -358,6 +367,86 @@ compute_inline_gen(PsycoObject *po, vinfo_t *v)
         return false;
     vinfo_move(po, v, g);
     return true;
+}
+
+/* The run-time forms of a generator compiled into its loop, read from a
+   record (Python/frames.c:le_handoff_returned): ended, a finished
+   generator of its function; paused, a real generator paused at its yield,
+   its frame built from its words and in ceval's hands from then on
+   (Python/frames.c:le_gen_paused_new). Running, its frame is a level of
+   the record, from which the hand-off makes it. None is built for a frame
+   read's view (le_direct_reader): a read that needs it hands the frame
+   over. */
+static PyObject *
+direct_compute_inline_gen(vinfo_t *v, char *data)
+{
+    long place = PsycoInlineGen_Place(v);
+    PyCodeObject *co;
+    PyObject *func, *g, **values;
+    vinfo_t *x;
+    int nplus, depth, k, n, item;
+    if (le_direct_reader != NULL || place == INLGEN_RUNNING ||
+        (psyco_gen_word(v) != NULL && !le_gen_words_giving))
+        return NULL;
+    func = direct_xobj_vinfo(v->array->items[iINLGEN_FUNC], data);
+    if (func == NULL)
+        return NULL;
+    if (place == INLGEN_ENDED) {
+        g = le_gen_new_finished(func);
+        Py_DECREF(func);
+        return g;
+    }
+    co = (PyCodeObject *)CompileTime_Get(v->array->items[iINLGEN_CODE]->source)
+             ->value;
+    nplus = le_code_nlocalsplus(co);
+    depth = psyco_gen_inline_depth(v);
+    n = nplus + depth;
+    values = PyMem_Malloc((n + 1) * sizeof(PyObject *));
+    if (values == NULL) {
+        Py_DECREF(func);
+        return PyErr_NoMemory();
+    }
+    for (k = 0; k < n; k++) {
+        item = INDEX_LOC_LOCALS_PLUS +
+               (k < nplus ? k : nplus + GENEXPR_SLOTS + k - nplus);
+        values[k] = NULL;
+        /* an unbound local is NULL; a value that can't be built leaves
+           the generator compiled */
+        if ((x = psyco_gen_inline_frame_item(v, item)) != NULL &&
+            (values[k] = direct_xobj_vinfo(x, data)) == NULL &&
+            (PyErr_Occurred() || is_virtualtime(x->source))) {
+            while (k--) Py_XDECREF(values[k]);
+            PyMem_Free(values);
+            Py_DECREF(func);
+            return NULL;
+        }
+    }
+    g = le_gen_paused_new((PyFunctionObject *)func, (int)place, values, depth);
+    PyMem_Free(values);
+    Py_DECREF(func);
+    return g;
+}
+
+/* a pending generator's run-time form: the generator its call makes */
+static PyObject *
+direct_compute_genexpr(vinfo_t *v, char *data)
+{
+    PyObject *f, *a, *it = NULL, *g = NULL;
+    if (le_direct_reader != NULL || PsycoGenexpr_RunsAsCall(v) ||
+        (psyco_gen_word(v) != NULL && !le_gen_words_giving))
+        return NULL;
+    f = direct_xobj_vinfo(v->array->items[iGENEXPR_FUNC], data);
+    if (f == NULL)
+        return NULL;
+    a = direct_xobj_vinfo(v->array->items[iGENEXPR_ARGS], data);
+    if (a != NULL && v->array->items[iGENEXPR_ITER] != NULL)
+        it = direct_xobj_vinfo(v->array->items[iGENEXPR_ITER], data);
+    if (a != NULL && (it != NULL || v->array->items[iGENEXPR_ITER] == NULL))
+        g = le_gen_new_real_tuple(f, a, it);
+    Py_DECREF(f);
+    Py_XDECREF(a);
+    Py_XDECREF(it);
+    return g;
 }
 
 DEFINEFN void
@@ -1044,8 +1133,12 @@ psy_funcobject_init(void)
        they must be forced out of virtual-time across function calls */
     INIT_SVIRTUAL_NOCALL(psyco_computed_function, compute_function, 1);
     /* a generator has an identity: made real before any call */
-    INIT_SVIRTUAL_NOCALL(psyco_pending_genexpr, compute_genexpr, 1);
+    INIT_SVIRTUAL(psyco_pending_genexpr, compute_genexpr,
+                  direct_compute_genexpr, 0, 1, NW_FORCE);
+    psyco_pending_genexpr.direct_hands_off = true;
     /* a weight of nothing: at a merge point the nested weight's limit would
        make it real */
-    INIT_SVIRTUAL_NOCALL(psyco_inline_gen, compute_inline_gen, 0);
+    INIT_SVIRTUAL(psyco_inline_gen, compute_inline_gen,
+                  direct_compute_inline_gen, 0, 0, NW_FORCE);
+    psyco_inline_gen.direct_hands_off = true;
 }

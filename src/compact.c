@@ -2519,6 +2519,17 @@ head_real(le_compact_t *c, le_layout_t *l, PyObject *r)
     c->head = (uintptr_t)r | LE_COMPACT_TAG;
 }
 
+DEFINEFN le_compact_t *
+LeBlock_NewReal(le_layout_t *layout, PyObject *r)
+{
+    le_compact_t *c = LeBlock_New(layout);
+    if (c == NULL)
+        return NULL;
+    Py_INCREF(r);
+    head_real(c, layout, r);
+    return c;
+}
+
 static PyObject *
 standin_real(le_compact_t *c, le_layout_t *l);
 

@@ -509,4 +509,12 @@ frozen_unkept_clear(pyc_data_t *pr)
     pr->instances = instances;
 }
 
+#if !LE_HAS_EXCEPTION_TABLE
+/* The blocks of a generator compiled into its consumer's loop at 'pos',
+   the start or a yield's resumption, as its code fixes them: each a type,
+   handler and level in 'blocks' (3 * LE_MAXBLOCKS); their count */
+EXTERNFN int
+psyco_code_blocks(PyCodeObject *co, int pos, int *blocks);
+#endif
+
 #endif /* _PYCOMPILER_H */
