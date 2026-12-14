@@ -588,41 +588,58 @@ struct owned_walk {
     vinfo_t **seen;
     int n, size;
     const long *reg_pos; /* as record_build's */
+    /* those seen inside a compact instance or a link
+       (frames.c:owned_collect) */
+    vinfo_t **seen_inside;
+    int n_inside, size_inside;
 };
 
 static bool
 record_gives(vinfo_t *vi, const long *reg_pos, int level);
 
 /* whether the record gives every reference the frame owns in 'vi' and
-   its fields (record_gives); a compact instance's or a link's block
-   owned, not borrowed (a block made real lets go of the blocks it links
-   to) */
+   its fields (record_gives); outside a compact instance ('inside' false),
+   a compact instance's or a link's block owned, not borrowed (a block
+   made real lets go of the blocks it links to) */
 static bool
-owned_walk(struct owned_walk *w, vinfo_t *vi)
+owned_walk(struct owned_walk *w, vinfo_t *vi, bool inside)
 {
+    vinfo_t ***seen = inside ? &w->seen_inside : &w->seen;
+    int *n = inside ? &w->n_inside : &w->n;
     int i;
+    vinfo_t *b = NULL;
     if (vi == NULL)
         return true;
-    for (i = 0; i < w->n; i++)
-        if (w->seen[i] == vi)
+    for (i = 0; i < *n; i++)
+        if ((*seen)[i] == vi)
             return true;
-    if (le_grow(&w->seen, &w->size, w->n + 1, 32, sizeof *w->seen) < 0)
+    if (le_grow(seen, inside ? &w->size_inside : &w->size, *n + 1, 32,
+                sizeof **seen) < 0)
         return false;
-    w->seen[w->n++] = vi;
+    (*seen)[(*n)++] = vi;
     /* a compact instance's or a link's block may be the word being
        dropped, already gone from it as it is made real */
     if (is_virtualtime(vi->source) &&
         (PsycoInstance_IsCompact(vi) || PsycoCompact_IsLink(vi))) {
         /* its block, which the hand-off reads as its real object */
-        vinfo_t *b = psyco_block_word(vi);
-        return b != NULL && has_rtref(b->source) && owned_walk(w, b);
+        b = psyco_block_word(vi);
+        if (b != NULL && has_rtref(b->source)) {
+            if (!owned_walk(w, b, inside))
+                return false;
+        }
+        else if (!inside)
+            return false;
+        /* its fields may hold words read from its block that the frame
+           owns */
+        inside = true;
     }
-    if (is_runtime(vi->source) && has_rtref(vi->source) &&
-        !record_gives(vi, w->reg_pos, 0))
+    else if (is_runtime(vi->source) && has_rtref(vi->source) &&
+             !record_gives(vi, w->reg_pos, 0))
         return false;
     if (vi->array != NULL)
         for (i = 0; i < vi->array->count; i++)
-            if (!owned_walk(w, vi->array->items[i]))
+            if (vi->array->items[i] != b &&
+                !owned_walk(w, vi->array->items[i], inside))
                 return false;
     return true;
 }
@@ -632,12 +649,13 @@ owned_walk(struct owned_walk *w, vinfo_t *vi)
 static bool
 resume_owned(PsycoObject *po, const long *reg_pos)
 {
-    struct owned_walk w = {NULL, 0, 0, reg_pos};
+    struct owned_walk w = {NULL, 0, 0, reg_pos, NULL, 0, 0};
     int i;
     bool ok = true;
     for (i = 0; i < po->vlocals.count && ok; i++)
-        ok = owned_walk(&w, po->vlocals.items[i]);
+        ok = owned_walk(&w, po->vlocals.items[i], false);
     PyMem_Free(w.seen);
+    PyMem_Free(w.seen_inside);
     return ok;
 }
 

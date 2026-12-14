@@ -8296,35 +8296,65 @@ le_handoff_original(code_t **at)
     return r != NULL && r->handoff_ret != NULL ? r->handoff_ret : *at;
 }
 
-/* adds the run-time words in 'vi' and its fields that the frame owns a
-   reference in, read against 'data', to 'fv': a compact block's word as
-   LE_FORM_COMPACT. False if one is not on the stack, or a compact
-   instance's block is borrowed. */
+/* the values a walk for the references a frame owns has seen: one list
+   outside compact instances and links, another inside them */
+struct owned_seen {
+    vinfo_t **v;
+    int n, size;
+};
+
 static bool
-owned_collect(vinfo_t *vi, char *data, frame_values_t *fv, vinfo_t ***seen,
-              int *n, int *size)
+owned_seen_first(struct owned_seen *s, vinfo_t *vi, bool *failed)
 {
     int i;
+    for (i = 0; i < s->n; i++)
+        if (s->v[i] == vi)
+            return false;
+    if (le_grow(&s->v, &s->size, s->n + 1, 32, sizeof *s->v) < 0) {
+        *failed = true;
+        return false;
+    }
+    s->v[s->n++] = vi;
+    return true;
+}
+
+/* adds the run-time words in 'vi' and its fields that the frame owns a
+   reference in, read against 'data', to 'fv': a compact block's word as
+   LE_FORM_COMPACT. False if one is not on the stack, or, outside a compact
+   instance ('inside' false), a compact instance's block is borrowed. A
+   compact instance's fields may hold references of the frame's own, words
+   read from its block and kept owned (a function's cell its inlined call
+   holds): they are found apart, as a compact instance among them may
+   borrow its block. */
+static bool
+owned_collect(vinfo_t *vi, char *data, frame_values_t *fv,
+              struct owned_seen *seen, struct owned_seen *seen_inside,
+              bool inside)
+{
+    int i;
+    bool failed = false;
+    vinfo_t *b = NULL;
     if (vi == NULL)
         return true;
-    for (i = 0; i < *n; i++)
-        if ((*seen)[i] == vi)
-            return true;
-    if (le_grow(seen, size, *n + 1, 32, sizeof **seen) < 0)
-        return false;
-    (*seen)[(*n)++] = vi;
+    if (!owned_seen_first(inside ? seen_inside : seen, vi, &failed))
+        return !failed;
     if (is_virtualtime(vi->source) &&
         (PsycoInstance_IsCompact(vi) || PsycoCompact_IsLink(vi))) {
         /* its block, read as its real object (handoff_values), owned */
-        vinfo_t *b = psyco_block_word(vi);
-        if (b == NULL || !is_runtime(b->source) || !has_rtref(b->source) ||
-            getstack(b->source) == RUNTIME_STACK_NONE)
+        b = psyco_block_word(vi);
+        if (b != NULL && is_runtime(b->source) && has_rtref(b->source) &&
+            getstack(b->source) != RUNTIME_STACK_NONE) {
+            fv_add(fv, (long)(data + getstack(b->source)),
+                   *(void **)(data + getstack(b->source)), LE_FORM_COMPACT, 1);
+            if (fv->failed)
+                return false;
+        }
+        else if (!inside ||
+                 (b != NULL && is_runtime(b->source) && has_rtref(b->source)))
             return false;
-        fv_add(fv, (long)(data + getstack(b->source)),
-               *(void **)(data + getstack(b->source)), LE_FORM_COMPACT, 1);
-        return !fv->failed;
+        inside = true;
     }
-    if (is_runtime(vi->source) && has_rtref(vi->source)) {
+    else if (is_runtime(vi->source) && has_rtref(vi->source)) {
         if (getstack(vi->source) == RUNTIME_STACK_NONE)
             return false;
         fv_add(fv, (long)(data + getstack(vi->source)),
@@ -8337,7 +8367,9 @@ owned_collect(vinfo_t *vi, char *data, frame_values_t *fv, vinfo_t ***seen,
     }
     if (vi->array != NULL)
         for (i = 0; i < vi->array->count; i++)
-            if (!owned_collect(vi->array->items[i], data, fv, seen, n, size))
+            if (vi->array->items[i] != b &&
+                !owned_collect(vi->array->items[i], data, fv, seen,
+                               seen_inside, inside))
                 return false;
     return true;
 }
@@ -8362,14 +8394,15 @@ static bool
 handoff_owned(le_call_record_t *r, char *base, frame_values_t *fv)
 {
     vinfo_array_t *a = le_record_thaw(r);
-    vinfo_t **seen = NULL;
-    int i, n = 0, size = 0;
+    struct owned_seen seen = {NULL, 0, 0}, seen_inside = {NULL, 0, 0};
+    int i;
     bool ok = true;
     for (i = 0; i < a->count && ok; i++)
-        ok = owned_collect(a->items[i], le_record_data(r, base), fv, &seen, &n,
-                           &size);
+        ok = owned_collect(a->items[i], le_record_data(r, base), fv, &seen,
+                           &seen_inside, false);
     le_record_thaw_done(r, a);
-    PyMem_Free(seen);
+    PyMem_Free(seen.v);
+    PyMem_Free(seen_inside.v);
     return ok;
 }
 

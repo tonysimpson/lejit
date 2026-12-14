@@ -306,6 +306,24 @@ def freed(n, which):
     return r, events
 
 
+# a frame holding a compact function whose cell an inlined call of it
+# read gives ceval its reference to the cell along with the function
+def tool_on_off():
+    sys.settrace(lambda *a: None)
+    sys.settrace(None)
+
+
+def calls_then_hands_off(f):
+    r = f()
+    tool_on_off()
+    return r
+
+
+def closure_called(n):
+    f = lambda: n
+    return calls_then_hands_off(f) + f()
+
+
 # ceval given a frame at the start of a line, where it takes the place
 # to go on from for its last instruction run, gives a 'line' event for it
 # that CPython doesn't (3.12) or misses one CPython gives (3.13 on)
@@ -325,6 +343,7 @@ CASES = [
     ('backs', [(3,)], {}),
     ('kept_after', [(3,)], {}),
     ('shared_list', [(3,)], {}),
+    ('closure_called', [(3,)], {}),
 ]
 
 # accepted differences of snapshot frames (snapshot_frames.py)
