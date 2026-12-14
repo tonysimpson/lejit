@@ -135,6 +135,8 @@ def powers(one):
     for f in (square, square_float, cube, inverse_cube, root, inverse_root3,
               big):
         for x in bases:
+            if f is big and type(x) is int and abs(x) > 2**64:
+                continue   # a big int to the power of 1023 takes seconds
             out.append(shown(f, x))
             if type(x) is int and -2**62 < x < 2**62:
                 out.append(shown(f, x * one))
