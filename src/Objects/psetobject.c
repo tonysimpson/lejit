@@ -16,6 +16,7 @@
  */
 #include "psetobject.h"
 #include "plongobject.h"
+#include "punicodeobject.h"
 #include "../compact.h"
 #include "../Python/pycompiler.h"
 #include "../initialize.h"
@@ -865,6 +866,15 @@ static vinfo_t *
 pset_contains(PsycoObject *po, vinfo_t *a, vinfo_t *el)
 {
     vinfo_t *found;
+    /* a character in a constant frozenset of str */
+    if (PsycoUnicode_IsChar(el) && is_compiletime(a->source) &&
+        PyFrozenSet_CheckExact(
+            (PyObject *)CompileTime_Get(a->source)->value)) {
+        found = PsycoUnicode_CharIn(
+            po, el, (PyObject *)CompileTime_Get(a->source)->value);
+        if (found != (vinfo_t *)1)
+            return found;
+    }
     if (PsycoInstance_IsCompact(a))
         switch (cset_op(po, a, el, LE_SET_FIND, &found)) {
             case 1:
