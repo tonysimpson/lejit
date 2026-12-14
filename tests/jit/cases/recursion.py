@@ -516,6 +516,48 @@ def levels_left_usable():
     return out
 
 
+async def awaited_below():
+    return 1
+
+
+def coro_below(k, z=0):
+    if k:
+        return coro_below(k - 1, z=z)
+    return awaited_below()
+
+
+def plain_below(k, z=0):
+    if k:
+        return plain_below(k - 1, z=z)
+    return k
+
+
+# each depth from the last one that returned: the first that raises
+def first_too_deep(f, lo, hi):
+    for k in range(lo, hi):
+        try:
+            made = f(k)
+        except RecursionError:
+            return k
+        if hasattr(made, 'close'):
+            made.close()
+    return None
+
+
+# RecursionError at CPython's depth from recursion that went down, came
+# back and goes down again, a level deeper each time, by keyword calls:
+# the levels a walk counted out from a frame of an earlier descent are
+# not used for the frame a later one put in its place
+def deeper_each_time():
+    old = sys.getrecursionlimit()
+    try:
+        sys.setrecursionlimit(150)
+        return [first_too_deep(f, 80, 200)
+                for f in (coro_below, plain_below)]
+    finally:
+        sys.setrecursionlimit(old)
+
+
 def _c_shares_count():
     try:
         import lejit._core
@@ -548,6 +590,7 @@ CASES = [
     ('overflow_handled_twice', [()], {}),
     ('recursion_through_exceptions', [()], {}),
     ('inlined_levels_counted', [()], {}),
+    ('deeper_each_time', [()], {}),
     ('c_stack_limit', [()], {
         'skip': "the collector's walk of a million nested real generators "
                 "(frames.c:le_gen_refs) is quadratic"}),

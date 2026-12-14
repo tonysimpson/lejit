@@ -1084,6 +1084,28 @@ counted_glue(const le_walk_t *w, long **step)
     return NULL;
 }
 
+DEFINEFN void
+psyco_walked_forget(le_thread_state *t)
+{
+    if (t->walked_base == 0)
+        return;
+    *(uintptr_t *)t->walked_base = t->walked_words[0];
+    t->walked_base = 0;
+}
+
+/* the thread whose remembered count le_walked_stub at 'at' is for */
+static le_thread_state *
+walked_owner(code_t **at)
+{
+    le_thread_state *t;
+    for (t = le_thread_state_next(NULL); t != NULL;
+         t = le_thread_state_next(t))
+        if (t->walked_base == (uintptr_t)at)
+            return t;
+    psyco_fatal_msg("a remembered count's stub has no thread");
+    return NULL;
+}
+
 DEFINEFN int
 psyco_levels_uncounted_since(void)
 {
@@ -1106,7 +1128,6 @@ psyco_levels_uncounted_since(void)
         else if (inner < 0 && w.base != first)
             inner = n;
         if (known && w.level == 0 && (uintptr_t)w.base == t->walked_base &&
-            ((uintptr_t *)w.base)[0] == t->walked_words[0] &&
             ((uintptr_t *)w.base)[1] == t->walked_words[1]) {
             /* its levels, then those out from it, as last walked */
             if (w.base == first)
@@ -1129,16 +1150,21 @@ psyco_levels_uncounted_since(void)
         }
     }
     /* the innermost frame is remembered where its levels are all counted
-       and the walk went past it; not a generator's body's, whose frame
-       base's words don't say which resume it runs in */
-    t->walked_base = 0;
-    if (first != NULL && inner >= 0 && !own && !on_tiny_stack(first)) {
+       and the walk went past it, until it returns: le_walked_stub stands
+       in its return address, and forgets it. Not a generator's body's,
+       whose frame base's words don't say which resume it runs in, nor one
+       whose return address isn't a compiled call's (a hand-off's stub's
+       or a glue's). */
+    psyco_walked_forget(t);
+    if (first != NULL && inner >= 0 && !own && !on_tiny_stack(first) &&
+        psyco_call_record_at(*(code_t **)first) != NULL) {
         t->walked_base = (uintptr_t)first;
         t->walked_words[0] = ((uintptr_t *)first)[0];
         t->walked_words[1] = ((uintptr_t *)first)[1];
         t->walked_entry = t->entry;
         t->walked_counted = t->counted_frame;
         t->walked_outer = n - inner;
+        *(code_t **)first = le_walked_stub;
     }
     return n;
 }
@@ -8188,6 +8214,8 @@ DEFINEFN code_t *
 le_handoff_original(code_t **at)
 {
     le_frame_rec_t *r;
+    if (*at == le_walked_stub)
+        return (code_t *)walked_owner(at)->walked_words[0];
     if (*at != le_handoff_stub)
         return *at;
     r = rec_at((char *)at[1]);
@@ -8425,6 +8453,10 @@ handoff_add(const le_walk_t *w, bool for_tools)
         PyErr_NoMemory();
         return -1;
     }
+    /* a count remembered for the callee is forgotten, so that the stub
+       keeps the callee's real return address */
+    if (*at == le_walked_stub)
+        psyco_walked_forget(walked_owner(at));
     fr->handoff_ret = *at;
     fr->for_tools = for_tools;
     *at = le_handoff_stub;
