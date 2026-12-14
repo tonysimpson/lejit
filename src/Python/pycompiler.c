@@ -8211,7 +8211,15 @@ compile_compares(PsycoObject *po, int opcode, int oparg, int target,
             goto fine;
 
         case CONTAINS_OP:
+            /* a Python __contains__ may be inlined, its body returning
+               into the instruction's end */
+            po->pr.inline_tail =
+                LE_INLINE_CONT_OP | 2 | (oparg ? LE_INLINE_CONT_NOT_IN : 0);
+            po->pr.inline_op = (const void *)PsycoSequence_Contains;
+            po->pr.inline_a = NTOP(1);
             x = PsycoSequence_Contains(po, NTOP(1), NTOP(2));
+            po->pr.inline_tail = 0;
+            po->pr.inline_op = NULL;
             if (x == NULL)
                 break;
             cc = integer_non_null(po, x);

@@ -42,6 +42,7 @@
 #include "ptypeobject.h"
 #include "pfuncobject.h"
 #include "plongobject.h"
+#include "pboolobject.h"
 #include "ptupleobject.h"
 #include "pmethodobject.h"
 #include "../initialize.h"
@@ -1223,11 +1224,33 @@ result_truth(PsycoObject *po, vinfo_t *r)
 static objobjproc slot_sq_contains;
 static PyObject *contains_name;
 
+/* after __contains__: its result's truth, or inlined into CONTAINS_OP, the
+   bool the instruction pushes ('no' for 'not in') */
+static vinfo_t *
+contains_step(PsycoObject *po, vinfo_t *r, long no, vinfo_t **saved,
+              bool inlined)
+{
+    vinfo_t *t = result_truth(po, r), *b;
+    condition_code_t cc;
+    (void)saved;
+    if (!inlined || t == NULL)
+        return t;
+    cc = integer_non_null(po, t);
+    if (cc == CC_ERROR) {
+        vinfo_decref(t, po);
+        return NULL;
+    }
+    b = PsycoBool_FromCondition(po, no ? INVERT_CC(cc) : cc);
+    vinfo_decref(t, po);
+    return b;
+}
+
 static vinfo_t *
 pslot_sq_contains(PsycoObject *po, vinfo_t *self, vinfo_t *value)
 {
     PyTypeObject *ts = Psyco_KnownType(self);
     PyObject *m = NULL;
+    struct inline_step_s step;
     if (ts == NULL || ts->tp_as_sequence == NULL || po->pr.class_unchecked)
         goto generic;
     switch (special_method(po, ts, &ts->tp_as_sequence->sq_contains,
@@ -1247,7 +1270,14 @@ pslot_sq_contains(PsycoObject *po, vinfo_t *self, vinfo_t *value)
     }
     if (m == NULL)
         goto generic;
-    return result_truth(po, call_special(po, m, self, value));
+    step.fn = contains_step;
+    step.no = (po->pr.inline_tail & LE_INLINE_CONT_NOT_IN) != 0;
+    step.nsaved = 0;
+    return psyco_call_with_step(
+        po, m, self, &value, 1, &step,
+        (po->pr.inline_tail & LE_INLINE_CONT_OP) &&
+            po->pr.inline_op == (const void *)PsycoSequence_Contains &&
+            po->pr.inline_a == self);
 generic:
     return psyco_generic_call(po, slot_sq_contains, CfCommonIntBoolOrError,
                               "vv", self, value);

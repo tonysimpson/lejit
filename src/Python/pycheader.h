@@ -127,6 +127,9 @@
 /* GET_ITER's __iter__ (with _OP): its result pushed, with the index
    GET_ITER leaves above it where it leaves one */
 #define LE_INLINE_CONT_GET_ITER (1 << 28)
+/* CONTAINS_OP's __contains__ (with _OP): its result's truth pushed as a
+   bool, inverted for 'not in' (this flag) */
+#define LE_INLINE_CONT_NOT_IN (1 << 29)
 
 /* A generator or coroutine compiled into its consumer has two more
    slots, after its free variables and before the stack: what YIELD_VALUE
