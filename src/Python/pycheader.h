@@ -133,6 +133,10 @@
 /* COMPARE_OP's rich comparison method (with _OP): its result pushed, as
    bool() of it where the instruction asks for one (this flag) */
 #define LE_INLINE_CONT_TO_BOOL (1 << 30)
+/* a truth test's __bool__ (with _OP): the instruction is compiled again,
+   its operand replaced by the bool the method gave
+   (pycompiler.c:psyco_pycompiler_mainloop) */
+#define LE_INLINE_CONT_TRUTH ((int)(1U << 31))
 
 /* A generator or coroutine compiled into its consumer has two more
    slots, after its free variables and before the stack: what YIELD_VALUE

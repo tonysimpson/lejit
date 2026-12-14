@@ -1,7 +1,10 @@
-# A rich comparison method defined in Python, compiled into the COMPARE_OP
-# that calls it: its result is the instruction's (as bool() of it in a
-# test), and where it returns NotImplemented the reflected method of the
-# other operand runs, then ==/!='s identity or CPython's TypeError.
+# Special methods defined in Python, compiled into the instruction that
+# calls them. A rich comparison method in COMPARE_OP: its result is the
+# instruction's (as bool() of it in a test), and where it returns
+# NotImplemented the reflected method of the other operand runs, then
+# ==/!='s identity or CPython's TypeError. __bool__ in a truth test (if,
+# while, not): its bool decides, and a result that isn't one raises
+# CPython's TypeError.
 import traceback
 
 
@@ -84,7 +87,52 @@ def raised(n):
     return out
 
 
+class B:
+    def __init__(self, v):
+        self.v = v
+
+    def __bool__(self):
+        if self.v is None:
+            raise KeyError('none')
+        if self.v == 'int':
+            return 1
+        return self.v > 2
+
+
+def truths(n):
+    out = []
+    bs = [B(i % 5) for i in range(n)]
+    for b in bs:
+        r = []
+        if b:
+            r.append('if')
+        if not b:
+            r.append('not')
+        r.append(not b)
+        r.append(bool(b))
+        k = 0
+        while b and k < 2:
+            k += 1
+        r.append(k)
+        r.append((b and 'and') is b)
+        out.append(r)
+    return out
+
+
+def bad_truths(n):
+    out = []
+    for i in range(n):
+        b = B(None if i % 3 == 0 else ('int' if i % 3 == 1 else 5))
+        try:
+            out.append('yes' if b else 'no')
+        except (KeyError, TypeError) as e:
+            out.append((type(e).__name__, str(e)))
+    return out
+
+
 CASES = [
+    ('truths', [(20,)], {}),
+    ('bad_truths', [(9,)], {}),
     ('values', [(30,)], {}),
     ('tests', [(40,)], {}),
     ('declined', [(10,)], {}),

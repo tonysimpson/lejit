@@ -1188,7 +1188,6 @@ bool_step(PsycoObject *po, vinfo_t *r, long no, vinfo_t **saved, bool inlined)
     condition_code_t cc;
     vinfo_t *x = NULL;
     (void)no;
-    (void)inlined;
     if (t == &PyBool_Type) {
         cc = integer_cmp_i(po, r, (long)Py_True, Py_EQ);
         if (cc != CC_ERROR)
@@ -1215,6 +1214,12 @@ bool_step(PsycoObject *po, vinfo_t *r, long no, vinfo_t **saved, bool inlined)
                        CfReturnTypeInt | CfPyErrAlways, "vv", saved[0], r);
 done:
     vinfo_decref(r, po);
+    if (inlined && x != NULL) {
+        /* the bool the instruction tests when compiled again */
+        cc = integer_non_null(po, x);
+        vinfo_decref(x, po);
+        x = cc == CC_ERROR ? NULL : PsycoBool_FromCondition(po, cc);
+    }
     return x;
 }
 
@@ -1241,7 +1246,11 @@ pslot_nb_bool(PsycoObject *po, vinfo_t *self)
     step.no = 0;
     step.nsaved = 1;
     step.saved[0] = self;
-    return psyco_call_with_step(po, m, self, NULL, 0, &step, false);
+    return psyco_call_with_step(
+        po, m, self, NULL, 0, &step,
+        (po->pr.inline_tail & LE_INLINE_CONT_TRUTH) &&
+            po->pr.inline_op == (const void *)PsycoObject_IsTrue &&
+            po->pr.inline_a == self);
 generic:
     return psyco_generic_call(po, slot_nb_bool, CfCommonInquiry, "v", self);
 }

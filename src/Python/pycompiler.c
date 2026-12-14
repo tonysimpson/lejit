@@ -7941,9 +7941,27 @@ out:
     return ended;
 }
 
+/* the truth of the value on top of the stack (1 or 0) for a truth test
+   that pops it or replaces it with a bool: a Python __bool__ may be
+   inlined, the instruction then compiled again with its bool */
+static vinfo_t *
+truth_of_top(PsycoObject *po)
+{
+    vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
+    vinfo_t *x;
+    po->pr.inline_tail = LE_INLINE_CONT_OP | LE_INLINE_CONT_TRUTH | 1;
+    po->pr.inline_op = (const void *)PsycoObject_IsTrue;
+    po->pr.inline_a = TOP();
+    x = PsycoObject_IsTrue(po, TOP());
+    po->pr.inline_tail = 0;
+    po->pr.inline_op = NULL;
+    return x;
+}
+
 /* bool(v), a new reference: v itself where it is known to be a bool, as
-   ceval's TO_BOOL leaves it. Only a value in the frame can be promoted:
-   the truth of a temporary of unknown type is a run-time call. */
+   ceval's TO_BOOL leaves it ('in_frame': v is on top of the stack). Only a
+   value in the frame can be promoted: the truth of a temporary of unknown type
+   is a run-time call. */
 static vinfo_t *
 to_bool(PsycoObject *po, vinfo_t *v, bool in_frame)
 {
@@ -7954,7 +7972,9 @@ to_bool(PsycoObject *po, vinfo_t *v, bool in_frame)
         vinfo_incref(v);
         return v;
     }
-    if (in_frame || t != NULL)
+    if (in_frame)
+        x = truth_of_top(po);
+    else if (t != NULL)
         x = PsycoObject_IsTrue(po, v);
     else
         x = psyco_generic_call(po, PyObject_IsTrue, CfCommonInquiry, "v", v);
@@ -7985,7 +8005,7 @@ compile_operators(PsycoObject *po, int opcode, int oparg, int target,
         UNARY_OPCODE(UNARY_NEGATIVE, PsycoNumber_Negative);
 
         case UNARY_NOT:
-            x = PsycoObject_IsTrue(po, TOP());
+            x = truth_of_top(po);
             if (x == NULL)
                 break;
             cc = integer_non_null(po, x);
@@ -9691,7 +9711,7 @@ compile_jumps(PsycoObject *po, int opcode, int oparg, int target,
         }
 
         case POP_JUMP_IF_FALSE:
-            x = PsycoObject_IsTrue(po, TOP());
+            x = truth_of_top(po);
             if (x == NULL)
                 break;
             cc = integer_non_null(po, x);
@@ -9703,7 +9723,7 @@ compile_jumps(PsycoObject *po, int opcode, int oparg, int target,
             goto fine;
 
         case POP_JUMP_IF_TRUE:
-            x = PsycoObject_IsTrue(po, TOP());
+            x = truth_of_top(po);
             if (x == NULL)
                 break;
             cc = integer_non_null(po, x);
@@ -12149,6 +12169,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                     CompileTime_Get(cont->array->items[LE_CONT_TAIL]->source)
                         ->value;
                 int popped = (int)(tail & LE_INLINE_CONT_POPS);
+                int instr_start = next_instr;
                 inline_result = inline_cont = NULL;
                 in = le_instr(bytecode, next_instr);
                 opcode = in.op;
@@ -12161,6 +12182,15 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 vinfo_decref(cont, po);
                 if (x == NULL)
                     break; /* an exception, or EInline for another call */
+                if (tail & LE_INLINE_CONT_TRUTH) {
+                    /* compiled again, testing the bool */
+                    POP_DECREF_N(popped);
+                    PUSH(x);
+                    next_instr = instr_start;
+                    mp = psyco_next_merge_point(po->pr.merge_points,
+                                                next_instr + 1);
+                    continue;
+                }
                 if (tail & LE_INLINE_CONT_AGAIN) {
                     /* compiled again, with the item taken */
                     unpack_took(po, x);
