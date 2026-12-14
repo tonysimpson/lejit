@@ -293,7 +293,8 @@ attr_error_probe(void)
     }
     PyErr_Clear();
     Py_XDECREF(inst);
-    Py_XDECREF(cls);
+    /* cls is held for good: a class is in reference cycles, which freeing
+       it would leave to the user's next gc.collect() */
 }
 
 INITIALIZATIONFN
