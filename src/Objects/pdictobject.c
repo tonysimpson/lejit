@@ -5,7 +5,7 @@
 #include "pexcobject.h"
 #include "punicodeobject.h"
 #include "pfloatobject.h"
-#include "../Python/pyruntime.h"
+#include "plongobject.h"
 /* LE_GC_IS_TRACKED */
 #include "../mechanisms/store_gc.h"
 #include "../psyfunc.h"
@@ -2779,27 +2779,28 @@ cimpl_dictstr_setitem(PyDictObject *mp, PyObject *key, PyObject *value,
     return store_found(mp, key, ix, value);
 }
 
-/* d[key] = a float of fval, the store of a fused pair: written into the
-   value the get found in place where that is a float nothing else holds,
-   as compiled code writes one (x64/ipyencoding.c:psyco_float_from_double),
-   else a new float stored */
+/* d[key] = a float of fval or an int of ival, the store of a fused pair:
+   written into the value the get found in place where compiled code
+   would write it (pobject.h:PsycoObject_ComputeOver), else a new number
+   stored */
 static int
-cimpl_dictstr_setfloat(PyDictObject *mp, PyObject *key, double fval)
+dictstr_setnumber(PyDictObject *mp, PyObject *key, bool is_float, double fval,
+                  long ival)
 {
     PyObject *v;
     int r;
     if (!le_dict_watched(mp) && recorded(mp, key, -1, 0, 0)) {
         v = le_dict_key_slot((le_dictkeys_t *)mp->ma_keys, probed.ix)[1];
-        if (le_float_reusable(v)) {
+        if (is_float ? le_float_write_over(v, fval)
+                     : le_long_write_over(v, ival)) {
             probed.mp = NULL;
-            ((PyFloatObject *)v)->ob_fval = fval;
 #if LE_HAS_DICT_VERSION_TAG
             mp->ma_version_tag = le_dict_version += LE_DICT_VERSION_STEP;
 #endif
             return 0;
         }
     }
-    v = PyFloat_FromDouble(fval);
+    v = is_float ? PyFloat_FromDouble(fval) : PyLong_FromLong(ival);
     if (v == NULL) {
         probed.mp = NULL;
         return -1;
@@ -2807,6 +2808,18 @@ cimpl_dictstr_setfloat(PyDictObject *mp, PyObject *key, double fval)
     r = cimpl_dictstr_setitem(mp, key, v, 1);
     Py_DECREF(v);
     return r;
+}
+
+static int
+cimpl_dictstr_setfloat(PyDictObject *mp, PyObject *key, double fval)
+{
+    return dictstr_setnumber(mp, key, true, fval, 0);
+}
+
+static int
+cimpl_dictstr_setint(PyDictObject *mp, PyObject *key, long ival)
+{
+    return dictstr_setnumber(mp, key, false, 0.0, ival);
 }
 
 /* ---- a key not built: a view or a case map (punicodeobject.c) ----
@@ -3139,10 +3152,15 @@ PsycoDict_StrSetItem(PsycoObject *po, vinfo_t *mp, vinfo_t *key,
     }
     if (!PsycoUnicode_ForceKey(po, key))
         return false;
-    if (fused && PsycoFloat_Reusable(value))
-        return psyco_generic_call(po, cimpl_dictstr_setfloat,
-                                  CfCommonIntZeroOk, "vvd", mp, key,
-                                  value->array->items[iFLOAT_OB_FVAL]) != NULL;
+    if (fused && PsycoObject_Reusable(value)) {
+        if (value->source == VirtualTime_New(&psyco_computed_float))
+            return psyco_generic_call(
+                       po, cimpl_dictstr_setfloat, CfCommonIntZeroOk, "vvd",
+                       mp, key, value->array->items[iFLOAT_OB_FVAL]) != NULL;
+        return psyco_generic_call(po, cimpl_dictstr_setint, CfCommonIntZeroOk,
+                                  "vvv", mp, key,
+                                  value->array->items[iLONG_VALUE]) != NULL;
+    }
     return psyco_generic_call(po, cimpl_dictstr_setitem, CfCommonIntZeroOk,
                               "vvvl", mp, key, value, (long)fused) != NULL;
 }

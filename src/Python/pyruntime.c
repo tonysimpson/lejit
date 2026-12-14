@@ -1563,15 +1563,13 @@ le_new_reference_watchers(const int **tracing, void **tracer)
 }
 
 bool
-le_float_reusable(PyObject *o)
+le_new_reference_watched(void)
 {
     const int *tracing;
     void *tracer;
-    return o != NULL && Py_TYPE(o) == &PyFloat_Type &&
-           *(Py_ssize_t *)o == 1 &&
-           le_new_reference_watchers(&tracing, &tracer) &&
-           (tracing == NULL || *tracing == 0) &&
-           (tracer == NULL || *(void **)tracer == NULL);
+    return !le_new_reference_watchers(&tracing, &tracer) ||
+           (tracing != NULL && *tracing != 0) ||
+           (tracer != NULL && *(void **)tracer != NULL);
 }
 
 #if (LE_HAS_FLOAT_STATE || LE_HAS_FLOAT_FREELIST_ITEMS || \

@@ -568,10 +568,12 @@ psyco_near_land(code_t *code, code_t *end);
    int popped from CPython's int free list (Python/pyruntime.c:
    le_int_free_list) where it can be, with no call. The result is in a
    register, tested (zero: the call's error), and not yet owned: the caller
-   checks the condition CC_E, then adds the reference. */
+   checks the condition CC_E, then adds the reference. 'old', or NULL, as
+   psyco_float_from_double's: a one-digit int nothing else holds takes a
+   one-digit value that is not in the table in place. */
 EXTERNFN vinfo_t *
 psyco_long_from_word(PsycoObject *po, vinfo_t *x, PyObject *const *table,
-                     long low, long count, bool incref);
+                     long low, long count, bool incref, vinfo_t *old);
 
 /* The value of int 'v' at run time, given its ob_size or lv_tag 'size' of
    at most two digits: each digit read only where the int has it, as the

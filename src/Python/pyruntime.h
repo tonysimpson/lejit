@@ -182,12 +182,10 @@ typedef struct {
 extern bool
 le_new_reference_watchers(const int **tracing, void **tracer);
 
-/* whether C code may write a new value into float o (or NULL), which it
-   is about to replace, as compiled code does
-   (x64/ipyencoding.c:psyco_float_from_double): an exact float nothing
-   else holds, while nothing watches new references */
+/* whether making a first reference must be told to more than its count
+   now, or can't be tested */
 extern bool
-le_float_reusable(PyObject *o);
+le_new_reference_watched(void);
 
 /* the float list, or NULL where compiled code calls CPython */
 extern const le_free_list_t *

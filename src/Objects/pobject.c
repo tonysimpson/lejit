@@ -4128,14 +4128,13 @@ inline_store(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, vinfo_t *v,
     bool ok;
     if (!compute_vinfo(obj, po))
         return false;
-    /* a float over the value it replaces: read first, as a load would */
-    if (!fresh && PsycoFloat_Reusable(v)) {
+    /* a number over the value it replaces: read first, as a load would */
+    if (!fresh && PsycoObject_Reusable(v)) {
         old = instance_dict_get(po, obj, tp, c->name, false);
         if (old == NULL)
             return false;
     }
-    ok = old != NULL ? PsycoFloat_ComputeOver(po, v, old)
-                     : compute_vinfo(v, po);
+    ok = PsycoObject_ComputeOver(po, v, old);
     vinfo_xdecref(old, po);
     if (!ok)
         return false;
@@ -4186,7 +4185,7 @@ slot_store(PsycoObject *po, vinfo_t *obj, long offset, vinfo_t *v)
     if (old == NULL)
         return NULL;
     /* the member is a real object's: what it holds is real */
-    if (!PsycoFloat_ComputeOver(po, v, old) ||
+    if (!PsycoObject_ComputeOver(po, v, old) ||
         !psyco_put_field_offset(po, obj, SLOT_object, offset, v)) {
         vinfo_decref(old, po);
         return NULL;
@@ -4956,12 +4955,12 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
     /* making a virtual value can collect garbage and so run any code: do it
        before the guard, and before the inline store's checks. An int or a
        float, which a compact slot may take unboxed, is made later if at
-       all: making one never collects; so is a float a real object's
-       store may write over the old value (PsycoFloat_ComputeOver). */
+       all: making one never collects, nor writing one over the value a
+       real object's store replaces (PsycoObject_ComputeOver). */
     if (v != NULL && !hook && !PsycoInstance_IsVirtual(obj) &&
         !(PsycoInstance_IsCompact(obj) &&
           (PsycoInstance_IsCompact(v) || boxes_without_gc(v))) &&
-        !PsycoFloat_Reusable(v) && !compute_vinfo(v, po))
+        !PsycoObject_Reusable(v) && !compute_vinfo(v, po))
         return false;
     /* chosen after what may be a respawn point above, so that the branch
        a respawn compiles has the real guard; a replay's, as load guards'
@@ -5100,6 +5099,26 @@ dict_set:
     r = psyco_generic_call(po, cimpl_instance_dict_set, CfCommonIntZeroOk,
                            v ? "vlv" : "vll", obj, (long)name, v);
     return r != NULL;
+}
+
+DEFINEFN bool
+PsycoObject_Reusable(vinfo_t *v)
+{
+    if (v->source == VirtualTime_New(&psyco_computed_float))
+        return is_runtime(v->array->items[iFLOAT_OB_FVAL]->source);
+    if (v->source == VirtualTime_New(&psyco_computed_long))
+        return is_runtime(v->array->items[iLONG_VALUE]->source);
+    return false;
+}
+
+DEFINEFN bool
+PsycoObject_ComputeOver(PsycoObject *po, vinfo_t *v, vinfo_t *old)
+{
+    if (old == NULL || !PsycoObject_Reusable(v))
+        return compute_vinfo(v, po);
+    if (v->source == VirtualTime_New(&psyco_computed_float))
+        return PsycoFloat_ComputeOver(po, v, old);
+    return PsycoLong_ComputeOver(po, v, old);
 }
 
 /*** Virtual instances (psyco_computed_instance) ***/

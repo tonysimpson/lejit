@@ -1,10 +1,11 @@
-# A float stored over a real exact float of count 1 (a list item, a
-# __slots__ member, an instance attribute, a dict value under a get then
-# store of one str key) may be written into the old float in place, so
-# id() stays the same where CPython's changes: ids aren't compared here.
-# Anything else holding the old float (a local, a container, a closure, a
-# frame, an argument, a loop variable) must keep its value; constants,
-# float subclasses and other types are never written; a finaliser of the
+# A float or a one-digit int stored over a real one of the same exact type
+# and count 1 (a list item, a __slots__ member, an instance attribute, a
+# dict value under a get then store of one str key) may be written into
+# the old one in place, so id() stays the same where CPython's changes:
+# ids aren't compared here. Anything else holding the old number (a local,
+# a container, a closure, a frame, an argument, a loop variable) must keep
+# its value; constants, cached small ints, subclasses and other types are
+# never written, and a new small int is the cached one; a finaliser of the
 # value replaced runs as CPython runs it and sees the new value.
 import copy
 import gc
@@ -242,6 +243,114 @@ def dict_value_shared(n):
     return d, other
 
 
+def real_ints(n, start):
+    """a real list of n ints past the small-int cache, each only it holds"""
+    return list(map(int, range(start, start + n)))
+
+
+def int_list_items(n):
+    v = real_ints(3, 5000)
+    for i in range(n):
+        v[0] += 3
+        v[1] = v[1] * 2 - i
+        v[2] -= v[0]
+    return v
+
+
+def int_alias(n):
+    v = real_ints(3, 7000)
+    a = v[0]
+    other = [v[1]]
+
+    def read():
+        return a
+    kept = []
+    for i in range(n):
+        kept.append(v[2])
+        v[0] += 1
+        v[1] -= 1
+        v[2] += 7
+    return v, a, other, read(), kept
+
+
+def int_small_cached(n):
+    # down into the cache and up out of it: a new small value is the
+    # cached object, and the cached objects keep their values
+    v = real_ints(2, 2000 + n)
+    seen = []
+    for i in range(2000 + 2 * n):
+        v[0] -= 1
+        if -6 <= v[0] <= 1030:
+            seen.append(v[0] is int(str(v[0])))
+    for i in range(1100):
+        v[1] = v[1] - 2000 - n if i == 0 else v[1] + 1
+    return v, all(seen), len(seen), 5 + 0, 300 + 1, 1000 + 1
+
+
+def int_constant_untouched(n):
+    v = [None, 70000, -70000]
+    del v[0]
+    for i in range(n):
+        v[0] += 1
+        v[1] -= 1
+    return v, 70000, -70000
+
+
+def int_digits(n):
+    # past one digit and back, and two digits stored over
+    v = real_ints(2, 2 ** 30 - 3)
+    v[1] = 2 ** 31 + n
+    out = []
+    for i in range(6):
+        v[0] += 1
+        v[1] -= 2 ** 30
+        out.append((v[0], v[1]))
+    for i in range(6):
+        v[0] -= 1
+        out.append(v[0])
+    return out
+
+
+def int_signs(n):
+    v = real_ints(1, 3000)
+    out = []
+    for i in range(6000 + n):
+        v[0] -= 1
+        if v[0] % 997 == 0:
+            out.append(v[0])
+    return v, out
+
+
+class I(int):
+    pass
+
+
+def int_subclass_not_reused(n):
+    i0 = I(5000)
+    v = [i0, True, False]
+    for i in range(n):
+        v[0] += 1
+        v[1] += 1
+        v[2] = v[2] - 0
+    return v, [type(x).__name__ for x in v], i0, type(i0).__name__, True
+
+
+def int_slots_attributes_dicts(n):
+    s = copy.copy(S())
+    s.x = 4000 + n
+    p = _real_p(float(n), False)
+    p.c = 4000 + n
+    d = dict.fromkeys(['a', 'b'], 0)
+    d['a'] = 4000 + n
+    keep = (s.x, p.c, d['a'])
+    for i in range(n):
+        s.x += 2
+        p.c -= 2
+        d['a'] += 5
+        d['b'] = d['b'] + 3000
+    return s.x, p.c, d, keep
+
+
 CASES = [
     ('list_items', [(1,), (5,), (50,)], {}),
     ('list_item_once_more', [(1,), (20,)], {}),
@@ -262,4 +371,12 @@ CASES = [
     ('attribute_new_each', [(1,), (6,)], {}),
     ('dict_values', [(1,), (6,)], {}),
     ('dict_value_shared', [(1,), (6,)], {}),
+    ('int_list_items', [(1,), (5,), (50,)], {}),
+    ('int_alias', [(1,), (6,)], {}),
+    ('int_small_cached', [(1,), (6,)], {}),
+    ('int_constant_untouched', [(1,), (6,)], {}),
+    ('int_digits', [(1,)], {}),
+    ('int_signs', [(1,)], {}),
+    ('int_subclass_not_reused', [(1,), (6,)], {}),
+    ('int_slots_attributes_dicts', [(1,), (6,)], {}),
 ]

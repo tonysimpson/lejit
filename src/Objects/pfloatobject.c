@@ -157,10 +157,19 @@ compute_float(PsycoObject *po, vinfo_t *floatobj)
 }
 
 DEFINEFN bool
+le_float_write_over(PyObject *o, double value)
+{
+    if (o == NULL || Py_TYPE(o) != &PyFloat_Type || *(Py_ssize_t *)o != 1 ||
+        le_new_reference_watched())
+        return false;
+    ((PyFloatObject *)o)->ob_fval = value;
+    return true;
+}
+
+DEFINEFN bool
 PsycoFloat_ComputeOver(PsycoObject *po, vinfo_t *v, vinfo_t *old)
 {
-    if (v->source != VirtualTime_New(&psyco_computed_float))
-        return compute_vinfo(v, po);
+    extra_assert(v->source == VirtualTime_New(&psyco_computed_float));
     return compute_float_over(po, v, old);
 }
 

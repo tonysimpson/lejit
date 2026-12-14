@@ -41,15 +41,19 @@ def labels_of_ids(ids):
 
 
 def take_turns(items, box, values, n):
-    # a list item, an attribute and a dict value overwritten in a loop
+    # a list item, an attribute and a dict value overwritten in a loop,
+    # each old value still held as it is replaced, so not written over in
+    # place (number_reuse_in_place)
     seen_item, seen_attr, seen_value = [], [], []
     for i in range(n):
+        held = items[0], getattr(box, 'v', None), values['v']
         items[0] = i + 100000
         seen_item.append(id(items[0]))
         box.v = i - 200000
         seen_attr.append(id(box.v))
         values['v'] = i + 300000
         seen_value.append(id(values['v']))
+        del held
     return (labels_of_ids(seen_item), labels_of_ids(seen_attr),
             labels_of_ids(seen_value), items[0], box.v, values['v'])
 
