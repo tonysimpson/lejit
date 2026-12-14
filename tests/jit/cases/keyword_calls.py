@@ -139,7 +139,19 @@ def recursive(n, acc=0):
     return recursive(acc=acc + n, n=n - 1)
 
 
+# dict() of keywords only: CPython's dict, its items in the call's order
+def dict_of_keywords(n):
+    out = []
+    for i in range(n):
+        d = dict(b=i, a=[i], c='x')
+        d['z'] = 0
+        e = dict(only=i)
+        out.append((d, list(d), e, type(d) is dict, d is not e))
+    return out
+
+
 CASES = [
+    ('dict_of_keywords', [(3,)], {}),
     ('bound', [(0,), (3,)], {}),
     ('errors', [(2,)], {}),
     ('positional_only', [(3,)], {}),
