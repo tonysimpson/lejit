@@ -2351,6 +2351,10 @@ pbuiltin_getframe(PsycoObject *po, vinfo_t *vself, vinfo_t *vargs)
     /* the place the call's record gives */
     lasti = po->pr.call_site ? po->pr.call_site - 1
                              : po->pr.next_instr & ~NEXT_INSTR_POP;
+    /* the request may run Python, so the handled exception is made real
+       first: its traceback entry may make the frame object held */
+    if (!PsycoException_MakeHandled(po))
+        return NULL;
     held = frame_held(po);
     if (frame_held_known(po)) {
         bool ok = psyco_generic_call(
@@ -2545,6 +2549,9 @@ traceback_at(PsycoObject *po, int lasti)
                            (long)lineno);
         return;
     }
+    /* as in pbuiltin_getframe, before the frame object held is read */
+    if (!PsycoException_MakeHandled(po))
+        return;
     held = frame_held(po);
     if (frame_held_known(po))
         psyco_generic_call(po, cimpl_rt_traceback_held, CfNoReturnValue,
