@@ -228,10 +228,6 @@ psyco_forget_counters(PsycoObject *po, bool keep_signs);
 EXTERNFN void
 psyco_ge_changed(global_entries_t *ge);
 
-/* no run-time value in the state is known to be non-negative any more
-   (at a merge point's cap, vcompiler.c); whether anything changed */
-EXTERNFN bool
-psyco_forget_signs(PsycoObject *po);
 /* at a loop head's later block, a compact local's constant layout that a
    block compiled there doesn't share becomes run-time; whether anything
    changed */

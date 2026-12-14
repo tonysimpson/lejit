@@ -1315,32 +1315,29 @@ mp_capped(const le_tier_t *t, mergepoint_t *mp)
 static void
 mp_note_full(const le_tier_t *t, mergepoint_t *mp)
 {
-    if (mp->real_from == 0 && mp_full(t, mp)) {
+    if (mp->real_from == 0 && mp_full(t, mp))
         mp->real_from = psyco_next_serial + 1;
-        mp->full_blocks = mp->blocks;
-    }
 }
 
 /* At the cap, a state that matches no block there is made more general
-   before a block is compiled for it, a step more for each block compiled
-   there since the cap was reached: first its facts are dropped, then its
-   signs too, then its values are widened (dispatcher.c:
-   psyco_forget_values). Dropping facts or signs never makes a state match
-   a block it didn't; it makes the block compiled for it accept the states
-   that differ from it only in those. Replay-safe for the same reasons as
-   the cap. Returns whether anything changed. */
+   before a block is compiled for it: its facts are dropped, then its
+   values are widened (dispatcher.c:psyco_forget_values). Dropping facts
+   never makes a state match a block it didn't; it makes the block compiled
+   for it accept the states that differ from it only in them. Signs are
+   left to the widening, which drops counters' signs: dropping every
+   value's sign here too keeps a loop head compiling blocks past its cap,
+   as values the loop makes non-negative take their signs back on each
+   pass. Replay-safe for the same reasons as the cap. Returns whether
+   anything changed. */
 static bool
 mp_generalise(PsycoObject *po, mergepoint_t *mp)
 {
-    int past = mp->blocks - mp->full_blocks;
     bool changed = false;
     if (psyco_facts_any(po)) {
         psyco_facts_forget(po);
         changed = true;
     }
-    if (past >= 1 && psyco_forget_signs(po))
-        changed = true;
-    if (past >= 2 && psyco_forget_values(po, &mp->entries))
+    if (psyco_forget_values(po, &mp->entries))
         changed = true;
     return changed;
 }

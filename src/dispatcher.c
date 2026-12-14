@@ -3823,37 +3823,6 @@ psyco_forget_counters(PsycoObject *po, bool keep_signs)
     return changed;
 }
 
-/* psyco_forget_signs' work on 'a' and what it holds */
-static bool
-forget_signs(vinfo_array_t *a)
-{
-    bool changed = false;
-    int i;
-    for (i = 0; i < a->count; i++) {
-        vinfo_t *vi = a->items[i];
-        if (vi == NULL)
-            continue;
-        if (is_runtime(vi->source) && (vi->source & RunTime_NonNeg)) {
-            vi->source &= ~RunTime_NonNeg;
-            changed = true;
-        }
-        if (vi->array != NullArray)
-            changed |= forget_signs(vi->array);
-    }
-    return changed;
-}
-
-/* No run-time value in the state is known to be non-negative any more
-   (at a merge point's cap, vcompiler.c:mp_generalise). A value known
-   non-negative can join a block where it isn't, but not the other way
-   round. Returns whether anything changed. */
-DEFINEFN
-bool
-psyco_forget_signs(PsycoObject *po)
-{
-    return forget_signs(&po->vlocals);
-}
-
 /* whether local i of block snapshot 'b' is a compact block whose part
    'part' (its layout or class) isn't the constant 'value' */
 static bool
