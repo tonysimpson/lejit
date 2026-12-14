@@ -337,8 +337,9 @@ ops_give(PyObject *o)
 }
 
 /* each link block c holds, given to 'see': every word of an object
-   part, tagged where it is one */
-static void
+   part, tagged where it is one; inlined so that the finder's own 'see'
+   is too */
+static inline __attribute__((always_inline)) void
 block_links(le_compact_t *c, void (*see)(uintptr_t, void *), void *arg)
 {
     le_layout_t *l;
