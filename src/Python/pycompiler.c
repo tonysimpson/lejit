@@ -5438,32 +5438,28 @@ ex_call(PsycoObject *po, vinfo_t *func, vinfo_t *callargs, vinfo_t *kwargs,
             kwargs = zero = psyco_vi_Zero();
     }
     if (t == &PyTuple_Type && zero == NULL) {
-        /* f(*args, **k) of a shaped k a function or a method binds as it
-           binds its keywords: the callee's own dict is new */
-        PyObject *names = shaped_keywords(kwargs, &kwvalues);
+        /* f(*args, **k) with k's keywords known: pending names (DICT_MERGE),
+           or a shaped k nothing else holds. A function or a method binds
+           them as a keyword call's, its own dict being new, and its
+           vectorcall takes none for an empty k. */
+        PyObject *names = PsycoDict_PendingNames(kwargs, &kwvalues);
+        bool pending = names != NULL;
+        if (!pending)
+            names = shaped_keywords(kwargs, &kwvalues);
         if (names != NULL) {
             PyTypeObject *ft = Psyco_NeedType(po, func);
             if (ft == NULL)
                 return NULL;
-            if (ft == &PyFunction_Type || ft == &PyMethod_Type) {
-                kwargs = zero = PsycoDict_PendingKeywords(names, kwvalues);
+            if (ft == &PyFunction_Type || ft == &PyMethod_Type)
+                kwargs = zero =
+                    PyTuple_GET_SIZE(names) == 0
+                        ? psyco_vi_Zero()
+                        : PsycoDict_PendingKeywords(names, kwvalues);
+            if (pending || zero != NULL) {
                 result = ex_direct_call(po, func, callargs, kwargs);
                 goto done;
             }
         }
-    }
-    if (t == &PyTuple_Type && zero == NULL &&
-        PsycoDict_PendingNames(kwargs, &kwvalues) != NULL) {
-        /* f(*args, **k) with k pending keywords (DICT_MERGE): a function's
-           or a method's vectorcall takes an empty dict as none */
-        PyTypeObject *ft = Psyco_NeedType(po, func);
-        if (ft == NULL)
-            return NULL;
-        if ((ft == &PyFunction_Type || ft == &PyMethod_Type) &&
-            PyTuple_GET_SIZE(PsycoDict_PendingNames(kwargs, &kwvalues)) == 0)
-            kwargs = zero = psyco_vi_Zero();
-        result = ex_direct_call(po, func, callargs, kwargs);
-        goto done;
     }
     if (t == &PyTuple_Type && zero != NULL) {
         /* f(*args): the call can be specialised. With **kwargs it goes to the
@@ -9363,15 +9359,14 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
            its NULL too where CALLABLE_UNDER_NULL */
         case DICT_MERGE: {
             int empty;
-            vinfo_t **kwvalues;
-            PyObject *names = shaped_keywords(TOP(), &kwvalues);
-            /* a shaped dict's str keys merged into none: the call's
-               pending keywords */
-            if (names != NULL &&
-                (x = NTOP(oparg + 1),
-                 PsycoDict_PendingNames(x, &kwvalues) != NULL) &&
-                PyTuple_GET_SIZE(PsycoDict_PendingNames(x, &kwvalues)) == 0) {
-                shaped_keywords(TOP(), &kwvalues);
+            vinfo_t **values, **kwvalues;
+            PyObject *into = PsycoDict_PendingNames(NTOP(oparg + 1), &values);
+            PyObject *names = NULL;
+            if (into != NULL && PyTuple_GET_SIZE(into) == 0)
+                names = shaped_keywords(TOP(), &kwvalues);
+            if (names != NULL) {
+                /* a shaped dict's str keys merged into none: the call's
+                   pending keywords */
                 x = PsycoDict_PendingKeywords(names, kwvalues);
                 vinfo_decref(NTOP(oparg + 1), po);
                 stack_a[po->pr.stack_level - (oparg + 1)] = x;
