@@ -583,8 +583,7 @@ generic:
 
 /* after a rich comparison method: its result, or inlined into COMPARE_OP,
    what the instruction pushes, the rest of do_richcompare run where the
-   method declined ('no' the op, and STEP_TO_BOOL) */
-#define STEP_TO_BOOL 8
+   method declined ('no' the op) */
 /* the method is __eq__ for object.__ne__, which inverts its result */
 #define STEP_NE_BY_EQ 16
 static vinfo_t *
@@ -622,7 +621,7 @@ richcompare_step(PsycoObject *po, vinfo_t *r, long no, vinfo_t **saved,
         if (r == NULL)
             return NULL;
     }
-    if (!(no & STEP_TO_BOOL))
+    if (!LE_COMPARE_OP_TO_BOOL(le_instr_here(po).arg))
         return r;
     return truth_to_bool(po, result_truth(po, r), false);
 }
@@ -686,10 +685,7 @@ pslot_tp_richcompare(PsycoObject *po, vinfo_t *self, vinfo_t *other, long op)
     here =
         le_inline_for(po, (const void *)PsycoObject_RichCompare, self, other);
     step.fn = richcompare_step;
-    step.no =
-        op | ne_by_eq |
-        (here && (po->pr.inline_tail & LE_INLINE_CONT_TO_BOOL) ? STEP_TO_BOOL
-                                                               : 0);
+    step.no = op | ne_by_eq;
     step.nsaved = 2;
     step.saved[0] = self;
     step.saved[1] = other;
@@ -785,9 +781,8 @@ pslot_tp_call(PsycoObject *po, vinfo_t *self, vinfo_t *args, vinfo_t *kw)
         step.fn = result_step;
         step.no = 0;
         step.nsaved = 0;
-        return psyco_call_with_step(
-            po, m, self, &PsycoTuple_GET_ITEM(args, 0), n, &step,
-            (po->pr.inline_tail & LE_INLINE_CONT_CALL) != 0);
+        return psyco_call_with_step(po, m, self, &PsycoTuple_GET_ITEM(args, 0),
+                                    n, &step, le_inline_call(po));
     }
     if (m != NULL)
         return psyco_call_special_n(po, m, self, &PsycoTuple_GET_ITEM(args, 0),
@@ -899,7 +894,8 @@ pslot_tp_iternext(PsycoObject *po, vinfo_t *self)
     step.nsaved = 0;
     here = le_inline_for(po, (const void *)PsycoIter_Next, self, NULL);
     /* next(it, default)'s, whose tail gives the default on StopIteration */
-    if (here && (po->pr.inline_tail & LE_INLINE_CONT_STOP)) {
+    if (here &&
+        (po->pr.inline_tail & LE_INLINE_CONT_EXC) == LE_INLINE_CONT_STOP) {
         step.nsaved = 1;
         step.saved[0] = po->pr.inline_b;
     }
@@ -1468,7 +1464,9 @@ contains_step(PsycoObject *po, vinfo_t *r, long no, vinfo_t **saved,
 {
     vinfo_t *t = result_truth(po, r);
     (void)saved;
-    return inlined ? truth_to_bool(po, t, no != 0) : t;
+    (void)no;
+    /* inlined, the instruction is CONTAINS_OP, 1 for 'not in' */
+    return inlined ? truth_to_bool(po, t, le_instr_here(po).arg != 0) : t;
 }
 
 static vinfo_t *
@@ -1503,7 +1501,7 @@ pslot_sq_contains(PsycoObject *po, vinfo_t *self, vinfo_t *value)
         goto generic;
     here = le_inline_for(po, (const void *)PsycoSequence_Contains, self, NULL);
     step.fn = contains_step;
-    step.no = here && (po->pr.inline_tail & LE_INLINE_CONT_NOT_IN);
+    step.no = 0;
     step.nsaved = 0;
     return psyco_call_with_step(po, m, self, &value, 1, &step, here);
 generic:
@@ -2146,7 +2144,7 @@ psyco_heap_type_call(PsycoObject *po, PyTypeObject *tp, vinfo_t *vtype,
         newfunc new;
         initproc init;
     } seen;
-    bool inline_ok = (po->pr.inline_tail & LE_INLINE_CONT_CALL) != 0;
+    bool inline_ok = le_inline_call(po);
     int n = PsycoTuple_Load(varg);
 
     if (n < 0 || !psyco_knowntobe(vkw, 0) || slot_tp_init == NULL ||
