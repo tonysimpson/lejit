@@ -16,7 +16,7 @@
 
 /* The record of the frame objects and written values of a running
    compiled machine frame and the frames inlined in it (frames.c), found
-   by its frame base on the list of every record, le_frame_records (NULL
+   by its frame base, on the list of every record, le_frame_records (NULL
    while there is none). */
 typedef struct le_frame_rec_s le_frame_rec_t;
 EXTERNVAR le_frame_rec_t *le_frame_records;

@@ -529,11 +529,12 @@ le_global_spot_trips(PyObject *dict, PyObject *name);
 #if LE_CLASS_SPOTS
 EXTERNFN le_global_spot_t *
 le_class_spot_new(code_t *at, code_t *stub, PyTypeObject *tp);
-/* every spot of class tp made a jump */
-EXTERNFN void
+/* class tp changed: every spot of it made a jump, and the change
+   counted. Whether there was a spot. */
+EXTERNFN bool
 le_class_spots_trip(PyTypeObject *tp);
-/* how often class tp's spots were tripped: past LE_GLOBAL_SPOT_TRIPS, its
-   first check on a path is inline instead */
+/* how often class tp changed while watched: past LE_GLOBAL_SPOT_TRIPS, no
+   path relies on its state (pobject.c:class_watched) */
 EXTERNFN int
 le_class_spot_trips(PyTypeObject *tp);
 #endif

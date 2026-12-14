@@ -865,20 +865,15 @@ class_spot_tripped(class_spot_t *c)
    spot, a nop that the watcher makes a jump to that path when the class
    changes (frames.c:class_changed), as it hands off the frames running
    then. The piece holds the class, so no other class takes its address
-   while the spot is listed. Without one, or for a class whose spots
-   tripped LE_GLOBAL_SPOT_TRIPS times (a counter), a run-time check of its
-   version tag and flags. */
+   while the spot is listed. Where the path doesn't watch the class
+   ('watched' false, class_watched), a run-time check of its version tag
+   and flags. */
 static bool
-class_spot_or_check(PsycoObject *po, PyTypeObject *tp, attr_guard_t *state)
+class_spot_or_check(PsycoObject *po, PyTypeObject *tp, attr_guard_t *state,
+                    bool watched)
 {
 #if LE_CLASS_SPOTS
-    /* a class whose spots keep tripping is checked inline from here on, as
-       a global that keeps changing is loaded at run time
-       (pycompiler.c:global_churns); a replay decides as its compile did */
-    bool spot = le_class_watcher >= 0 &&
-                le_class_spot_trips(tp) < LE_GLOBAL_SPOT_TRIPS;
-    LE_LOG_READ(po, spot, 0);
-    if (spot) {
+    if (watched) {
         condition_code_t cc = psyco_global_spot(po);
         class_spot_t *c;
         if (detect_respawn(po))
@@ -894,8 +889,32 @@ class_spot_or_check(PsycoObject *po, PyTypeObject *tp, attr_guard_t *state)
         return false;
     }
 #endif
+    (void)watched;
     return runtime_condition_f(
         po, psyco_type_guard(po, tp, &state->flags, &state->tag));
+}
+
+/* Whether a path may rely on class tp's state from its first check until
+   the path ends, a change to it handing off the frames running then:
+   where LeJIT has a type watcher, unless the class changed
+   LE_GLOBAL_SPOT_TRIPS times (a counter), as a global that keeps changing
+   is loaded at run time (pycompiler.c:global_churns). Such a class is
+   checked as where there is no watcher, and its changes hand nothing off
+   (frames.c:class_changed). A replay decides as its compile did. */
+static bool
+class_watched(PsycoObject *po, PyTypeObject *tp)
+{
+    bool watched = false;
+#if LE_HAS_TYPE_WATCHERS
+    watched = le_class_watcher >= 0;
+#endif
+#if LE_CLASS_SPOTS
+    watched = watched && le_class_spot_trips(tp) < LE_GLOBAL_SPOT_TRIPS;
+    LE_LOG_READ(po, watched, 0);
+#endif
+    (void)po;
+    (void)tp;
+    return watched;
 }
 
 /* The type differs from the guard's: a condition code. A path checks a
@@ -908,16 +927,18 @@ class_spot_or_check(PsycoObject *po, PyTypeObject *tp, attr_guard_t *state)
    holds that same state when compiled, as each fact a record stands for
    depends only on the class's state. A record that doesn't hold it keeps
    its own check. The first guard's failed path checks each guard on its
-   own, as before. Which guards are left out depends on the state of
-   classes when compiling, so it is logged for a replay; the state's
-   address is logged too, so that a block respawned from a replay leaves
-   out guards after it as the first compile did. */
+   own, as before. A class not watched (class_watched) is forgotten
+   again by anything that may change a class. Which guards are left out
+   depends on the state of classes when compiling, so it is logged for a
+   replay; the state's address is logged too, so that a block respawned
+   from a replay leaves out guards after it as the first compile did. */
 static condition_code_t
 type_changed(PsycoObject *po, PyTypeObject *tp, attr_guard_t *guard)
 {
     int i, n = po->pr.types_checked;
     attr_guard_t *state = NULL;
     char known;
+    bool watched;
     for (i = 0; i < n; i++)
         if (po->pr.type_checked[i].tp == tp)
             break;
@@ -940,10 +961,13 @@ type_changed(PsycoObject *po, PyTypeObject *tp, attr_guard_t *guard)
         *state = *guard;
     }
     LE_LOG_READ(po, state, 0);
-    le_class_watch(tp);
+    watched = class_watched(po, tp);
+    if (watched)
+        le_class_watch(tp);
     po->pr.type_checked[n].tp = tp;
+    po->pr.type_checked[n].unwatched = !watched;
     po->pr.types_checked = n + 1;
-    if (class_spot_or_check(po, tp, state)) {
+    if (class_spot_or_check(po, tp, state, watched)) {
         po->pr.type_checked[n].state = NULL;
         return psyco_type_guard(po, tp, &guard->flags, &guard->tag);
     }
@@ -960,7 +984,8 @@ Psyco_ClassStateWatched(PsycoObject *po, PyTypeObject *tp)
         return false;
     for (i = 0; i < po->pr.types_checked; i++)
         if (po->pr.type_checked[i].tp == tp)
-            return po->pr.type_checked[i].state != NULL;
+            return po->pr.type_checked[i].state != NULL &&
+                   !po->pr.type_checked[i].unwatched;
 #endif
     (void)po;
     (void)tp;
@@ -3535,13 +3560,17 @@ le_class_spot_new(code_t *at, code_t *stub, PyTypeObject *tp)
 }
 
 DEFINEFN
-void
+bool
 le_class_spots_trip(PyTypeObject *tp)
 {
     le_spot_link_t *l, *next;
     bool tripped = false;
+    unsigned char *t =
+        &spot_trips[spot_mix((PyObject *)tp, 0) & (SPOT_TRIPS_SIZE - 1)];
+    if (*t < UCHAR_MAX)
+        (*t)++;
     if (spot_links == 0)
-        return;
+        return false;
     l = spot_buckets[spot_mix((PyObject *)tp, 0) & (spot_buckets_size - 1)];
     for (; l != NULL; l = next) {
         next = l->next;
@@ -3550,12 +3579,7 @@ le_class_spots_trip(PyTypeObject *tp)
             tripped = true;
         }
     }
-    if (tripped) {
-        unsigned char *t =
-            &spot_trips[spot_mix((PyObject *)tp, 0) & (SPOT_TRIPS_SIZE - 1)];
-        if (*t < UCHAR_MAX)
-            (*t)++;
-    }
+    return tripped;
 }
 
 DEFINEFN
