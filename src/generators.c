@@ -1185,7 +1185,7 @@ step_c(le_gen_words_t *w, PyObject *sent, long k, int state, PyObject **out)
         w->stack = now->stack;
     }
     if (r == (PyObject *)1)
-        r = le_return_from_c(co, r);
+        r = le_return_from_c(le_code_extra_get(co), r);
     *out = r;
     if (r == NULL)
         return LE_SEND_ERROR;

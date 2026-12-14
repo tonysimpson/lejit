@@ -837,9 +837,6 @@ psyco_call_lasti(PyCodeObject *co, int pos)
    modules loaded later. */
 #define LE_FAST_TLS __attribute__((tls_model("initial-exec")))
 
-/* this thread's runs, from their start to their end */
-static _Thread_local int nruns LE_FAST_TLS;
-
 /* whether compiled code runs on this thread: a glue entered it from C */
 static bool
 compiled_here(void)
@@ -1006,14 +1003,13 @@ frameless_at(le_frame_t *f, run_entry_t *e)
 }
 
 DEFINEFN void
-psyco_frame_start_register(FrameRuntime *fr)
+psyco_frame_start_register(FrameRuntime *fr, PyThreadState *ts)
 {
     fr->popped = 0;
     fr->resumed = 0;
-    fr->ts = PyThreadState_GET();
+    fr->ts = ts;
     fr->step = 0;
     fr->own_base = NULL;
-    nruns++;
     if (!runs_started) {
         runs_started = 1;
         le_signal_stack_init();
@@ -1079,13 +1075,6 @@ run_of_frame(le_frame_t *f, run_entry_t *e)
         if (entry_frame(e) == f)
             return true;
     return false;
-}
-
-DEFINEFN void
-psyco_frame_start_unregister(FrameRuntime *fr)
-{
-    (void)fr;
-    nruns--;
 }
 
 /* the glue whose entry counted the level the walk 'w' gives as its own,

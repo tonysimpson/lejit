@@ -22,6 +22,21 @@ EXTERNFN PyObject *
 psyco_processor_run(CodeBufferObject *codebuf, long initial_stack[],
                     struct frame_runtime_s *fr, void *chain,
                     PyFunctionObject *func);
+/* the entry glue psyco_processor_run calls, for an even number of words
+   and an odd ([0], [1]): it pushes the words from 'stack_end' down to
+   'initial_stack' and calls 'code_target'. With the return address and
+   the glue's own thirteen words, an even number leaves the compiled code
+   an aligned stack, and an odd one needs a word of padding. */
+typedef PyObject *(*le_glue_run_fn)(code_t *code_target, long *stack_end,
+                                    long *initial_stack,
+                                    struct frame_runtime_s *fr, void *chain,
+                                    PyFunctionObject *func);
+EXTERNVAR le_glue_run_fn le_glue_run[2];
+/* psyco_processor_run's glue call for 'argc' words (a macro: the code
+   buffer's type is complete only where codemanager.h is included) */
+#define le_glue_run_words(codebuf, initial_stack, argc, fr, chain, func)     \
+    (le_glue_run[(argc) & 1]((codebuf)->codestart, (initial_stack) + (argc), \
+                             (initial_stack), (fr), (chain), (func)))
 /* The glues that enter compiled code from C (x64/iprocessor.c): the
    entry glue, and the one that resumes a generator's segment from C.
    Their frame base 'g', the thread's entry

@@ -90,7 +90,7 @@ run_on_words(CodeBufferObject *codebuf, le_frame_t *f, FrameRuntime *fr)
 static inline void
 run_enter(PyThreadState *tstate, FrameRuntime *fr, le_frame_t *f)
 {
-    psyco_frame_start_register(fr);
+    psyco_frame_start_register(fr, tstate);
     le_frame_push(tstate, f);
     le_frame_set_executing(f, 1);
 }
@@ -107,17 +107,15 @@ run_popped(const FrameRuntime *fr)
 #endif
 }
 
-/* The run 'fr' ends: if it has a real frame 'f' (it isn't frameless),
+/* A run ends: if it has a real frame 'f' (it isn't frameless),
    now no longer executing, the frame out of that one is the current one
    again; the depth counted for the run is given back, as 'depth' says. */
 static inline void
-run_leave(PyThreadState *tstate, FrameRuntime *fr, le_depth_t *depth,
-          le_frame_t *f)
+run_leave(PyThreadState *tstate, le_depth_t *depth, le_frame_t *f)
 {
     if (f != NULL)
         le_frame_set_current(tstate, le_frame_back(f));
     le_depth_leave(tstate, depth);
-    psyco_frame_start_unregister(fr);
 }
 
 /* 'tstate' is the thread's, which the hook is given */
@@ -154,7 +152,7 @@ LeCode_Run(PyThreadState *tstate, PyObject *codebuf, le_frame_t *f)
     popped = run_popped(&fr);
     if (!popped)
         le_frame_set_executing(f, 0);
-    run_leave(tstate, &fr, &depth, popped ? NULL : f);
+    run_leave(tstate, &depth, popped ? NULL : f);
     if (popped)
         return result;
     if (result == NULL)
@@ -168,50 +166,75 @@ LeCode_Run(PyThreadState *tstate, PyObject *codebuf, le_frame_t *f)
 }
 
 /* A call of 'func' from C run with no real frame: its compiled entry
-   'codebuf' (le_function_entry) runs on 'args', every word of its
-   arguments, which the run holds a reference to, as a frame does: a
-   caller may pass one only the call keeps alive (ceval's
-   WITH_EXCEPT_START, the traceback), and the frame has a view only when
-   asked (frames.c:kept_frame). It holds 'func' too, as a frame holds its
-   code: a caller may lend one only a dict keeps, which the call may
-   change (a module's __getattr__ deleting itself). The caller has bound
-   the arguments and made the tests a frame would: no tracing, no cells
-   or free variables, not a generator's code. As ceval, the depth is
-   counted and the eval_breaker tested at the start. */
-DEFINEFN PyObject *
-le_run_frameless(PyThreadState *tstate, PyObject *codebuf,
-                 PyFunctionObject *func, PyObject *const *args,
-                 Py_ssize_t nargs)
+   'codebuf' (le_function_entry), whose code's record is 'x', runs on
+   'args', its 'nwords' words (frameless_words), which the run holds a
+   reference to, as a frame does: a caller may pass one only the call
+   keeps alive (ceval's WITH_EXCEPT_START, the traceback), and the frame
+   has a view only when asked (frames.c:kept_frame). It holds 'func' too,
+   as a frame holds its code: a caller may lend one only a dict keeps,
+   which the call may change (a module's __getattr__ deleting itself). The
+   caller has bound the arguments and made the tests a frame would: no
+   tracing, no cells or free variables, not a generator's code, and,
+   unless 'breaker', no event flagged for the eval_breaker. As ceval, the
+   depth is counted at the start. The glue is called here, but for a
+   thread not yet listed or a call made with the GIL released, which
+   psyco_processor_run handles. */
+static inline __attribute__((always_inline)) PyObject *
+frameless_run(PyThreadState *tstate, CodeBufferObject *codebuf,
+              le_code_extra_t *x, PyFunctionObject *func,
+              PyObject *const *args, int nwords, bool breaker)
 {
     FrameRuntime fr;
     le_depth_t depth;
+    le_thread_state *t;
     PyObject *result;
-    Py_ssize_t i;
-    extra_assert(RUN_ARGC(codebuf) == nargs);
+    le_frame_t *chain;
+    int i;
+    extra_assert(RUN_ARGC(codebuf) == nwords);
     if (le_depth_enter(tstate, &depth, false))
         return NULL;
     Py_INCREF(func);
-    for (i = 0; i < nargs; i++) Py_XINCREF(args[i]);
-    psyco_frame_start_register(&fr);
-    if (le_eval_breaker_at_entry(tstate, (PyCodeObject *)func->func_code, 0) <
-        0) {
+    for (i = 0; i < nwords; i++) Py_XINCREF(args[i]);
+    psyco_frame_start_register(&fr, tstate);
+    if (breaker && le_eval_breaker_at_entry(
+                       tstate, (PyCodeObject *)func->func_code, 0) < 0) {
         PyFrameObject *f = psyco_frameless_frame(func);
         PyTraceBack_Here(f);
         Py_DECREF(f);
         result = NULL;
     }
     else {
-        result = psyco_processor_run(
-            (CodeBufferObject *)codebuf, (long *)args, &fr,
-            psyco_complete_frame(le_frame_current(tstate)), func);
+        chain = psyco_complete_frame(le_frame_current(tstate));
+        t = le_thread_state_get();
+        if (__builtin_expect(t->tstate != tstate || t->released_call[1] != 0,
+                             0))
+            result =
+                psyco_processor_run(codebuf, (long *)args, &fr, chain, func);
+        else {
+            result = le_glue_run_words(codebuf, (long *)args, nwords, &fr,
+                                       chain, func);
+            if (result == (PyObject *)1)
+                result = le_return_from_c(x, result);
+        }
     }
-    run_leave(tstate, &fr, &depth, NULL);
+    run_leave(tstate, &depth, NULL);
     if (result == NULL)
         psyco_traceback_left(tstate, (PyCodeObject *)func->func_code,
                              le_frame_current(tstate));
-    for (i = 0; i < nargs; i++) Py_XDECREF(args[i]);
+    for (i = 0; i < nwords; i++) Py_XDECREF(args[i]);
     Py_DECREF(func);
     return result;
+}
+
+/* frameless_run, the eval_breaker tested at the start, as ceval does */
+DEFINEFN PyObject *
+le_run_frameless(PyThreadState *tstate, PyObject *codebuf,
+                 PyFunctionObject *func, PyObject *const *args,
+                 Py_ssize_t nargs)
+{
+    return frameless_run(tstate, (CodeBufferObject *)codebuf,
+                         le_code_extra_get((PyCodeObject *)func->func_code),
+                         func, args, (int)nargs, true);
 }
 
 #if LE_HAS_EVAL_FRAME_POPS
@@ -581,41 +604,54 @@ unbound:
     return -1;
 }
 
+/* a call frameless_bind binds, run as le_frameless_vectorcall's */
+static __attribute__((noinline)) PyObject *
+frameless_bound_run(PyThreadState *tstate, le_code_extra_t *x,
+                    PyFunctionObject *func, PyObject *const *args,
+                    size_t nargsf, PyObject *kwnames)
+{
+    PyCodeObject *co = (PyCodeObject *)func->func_code;
+    PyObject *bound[LE_FRAMELESS_ARGS], *held[LE_FRAMELESS_ARGS], *result;
+    int k, nheld = frameless_bind(func, co, bound, args,
+                                  PyVectorcall_NARGS(nargsf), kwnames, held);
+    if (nheld < 0) {
+        PyErr_Clear();
+        return function_vectorcall((PyObject *)func, args, nargsf, kwnames);
+    }
+    LE_CODE_ENTERED(x); /* entered, as through the hook */
+    result = frameless_run(tstate, (CodeBufferObject *)x->entry_point, x, func,
+                           bound, frameless_words(co), false);
+    for (k = 0; k < nheld; k++) Py_DECREF(held[k]);
+    return result;
+}
+
+/* 'x' is the record of the function's code, which the gate found */
 static PyObject *
 le_frameless_vectorcall(PyObject *callable, PyObject *const *args,
-                        size_t nargsf, PyObject *kwnames)
+                        size_t nargsf, PyObject *kwnames, le_code_extra_t *x)
 {
     PyFunctionObject *func = (PyFunctionObject *)callable;
     PyCodeObject *co = (PyCodeObject *)func->func_code;
-    le_code_extra_t *x = le_code_extra_get(co);
-    PyThreadState *tstate = PyThreadState_GET();
+    PyThreadState *tstate = le_tstate_here();
     Py_ssize_t n = PyVectorcall_NARGS(nargsf);
-    PyObject *bound[LE_FRAMELESS_ARGS], *held[LE_FRAMELESS_ARGS], *result;
-    int nheld = 0, k;
     if (tstate->interp != frameless_interp || le_tracing_now(tstate, co) ||
 #if LE_HAS_EX_CALL_SKIPS_RECURSION_TEST
         le_ex_callee != NULL ||
 #endif
         func->func_globals != x->entry_globals ||
         /* the handler sees the frame as Python's innermost, which a
-           frameless run has none of until its code runs */
+           frameless run has none of until its code runs: the run tests
+           no more */
         le_eval_breaker_due_at_entry(tstate, co, 0) ||
-        frameless_builtins(tstate, func) != x->entry_builtins)
-        goto cpython;
-    if (x->frameless != 2 || kwnames != NULL || n != co->co_argcount) {
-        nheld = frameless_bind(func, co, bound, args, n, kwnames, held);
-        if (nheld < 0)
-            goto cpython;
-        args = bound;
+        frameless_builtins(tstate, func) != x->entry_builtins) {
+        PyErr_Clear(); /* frameless_builtins' lookup: the original raises it */
+        return function_vectorcall(callable, args, nargsf, kwnames);
     }
+    if (x->frameless != 2 || kwnames != NULL || n != co->co_argcount)
+        return frameless_bound_run(tstate, x, func, args, nargsf, kwnames);
     LE_CODE_ENTERED(x); /* entered, as through the hook */
-    result = le_run_frameless(tstate, x->entry_point, func, args,
-                              frameless_words(co));
-    for (k = 0; k < nheld; k++) Py_DECREF(held[k]);
-    return result;
-cpython:
-    PyErr_Clear(); /* frameless_builtins' lookup: the original raises it */
-    return function_vectorcall(callable, args, nargsf, kwnames);
+    return frameless_run(tstate, (CodeBufferObject *)x->entry_point, x, func,
+                         args, (int)n, false);
 }
 
 /* patches _PyFunction_Vectorcall, the first time: a failure leaves every

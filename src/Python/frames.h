@@ -479,15 +479,14 @@ le_coro_origin(le_frame_t *own, int depth);
 EXTERNFN void
 psyco_coros_realise(void);
 
-/* the run 'fr' starts, before its glue runs its code */
+/* the run 'fr' starts under thread state 'ts', before its glue runs its
+   code */
 EXTERNFN void
-psyco_frame_start_register(FrameRuntime *fr);
+psyco_frame_start_register(FrameRuntime *fr, PyThreadState *ts);
 /* a frame object for a frameless run of 'func' not started, linked to the
    frames out of it; a new reference */
 EXTERNFN PyFrameObject *
 psyco_frameless_frame(PyFunctionObject *func);
-EXTERNFN void
-psyco_frame_start_unregister(FrameRuntime *fr);
 /* 'f' or the first complete frame out of it, or NULL */
 EXTERNFN le_frame_t *
 psyco_complete_frame(le_frame_t *f);

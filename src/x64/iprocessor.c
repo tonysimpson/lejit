@@ -19,14 +19,7 @@
 #include "../mechanisms/recursion.h"
 #include "../returns.h"
 
-typedef PyObject *(*glue_run_code_fn)(code_t *code_target, long *stack_end,
-                                      long *initial_stack,
-                                      struct frame_runtime_s *fr, void *chain,
-                                      PyFunctionObject *func);
-
-static glue_run_code_fn glue_run_code_aligned;
-
-static glue_run_code_fn glue_run_code_unaligned;
+DEFINEVAR le_glue_run_fn le_glue_run[2];
 
 /* the record of the call to compiled code that glue just wrote, which
    its no-op names */
@@ -189,19 +182,6 @@ write_glue_run_code_fn(PsycoObject *po, bool aligned)
     END_CODE
 }
 
-static inline PyObject *
-run_glue(CodeBufferObject *codebuf, long initial_stack[],
-         struct frame_runtime_s *fr, void *chain, PyFunctionObject *func,
-         bool aligned)
-{
-    int argc = RUN_ARGC(codebuf);
-    if (aligned)
-        return glue_run_code_aligned(codebuf->codestart, initial_stack + argc,
-                                     initial_stack, fr, chain, func);
-    return glue_run_code_unaligned(codebuf->codestart, initial_stack + argc,
-                                   initial_stack, fr, chain, func);
-}
-
 DEFINEFN
 PyObject *
 psyco_processor_run(CodeBufferObject *codebuf, long initial_stack[],
@@ -209,47 +189,32 @@ psyco_processor_run(CodeBufferObject *codebuf, long initial_stack[],
                     PyFunctionObject *func)
 {
     int argc = RUN_ARGC(codebuf);
-    int regs_saved = 6;
-    int current_frame_saved = 1;
-    int run_pushed = 1;
-    int entry_saved = 1;
-    int chain_and_function = 2;
-    int frame_base = 1;
-    int return_address = 2; /* and its copy */
-    bool aligned;
     le_thread_state *t;
     uintptr_t released[3];
     PyObject *result;
     /* taken first: ceval may end the frame meanwhile */
     PyCodeObject *co = func != NULL ? (PyCodeObject *)func->func_code
                                     : le_frame_code((le_frame_t *)chain);
-    /* we need to work out if the call to psyco code would be made with the
-     * stack 16 bytes aligned and adjust accordingly - we assume everything
-     * pushed to the stack is 8 bytes wide and the call from C will be aligned
-     * before the call (in the call it is off by 8 due to return address), so
-     * we only need to know if an odd number of this is pushed to the stack
-     * before the call.
-     */
-    aligned =
-        !((argc + regs_saved + current_frame_saved + run_pushed + entry_saved +
-           chain_and_function + frame_base + return_address) &
-          1);
     le_thread_state_enter();
     t = le_thread_state_get();
     if (t->released_call[1] != 0) {
         /* entered from C that compiled code called with the GIL released
            (a ctypes callback): its copy is kept for after */
         memcpy(released, t->released_call, sizeof(released));
-        result = run_glue(codebuf, initial_stack, fr, chain, func, aligned);
+        result =
+            le_glue_run_words(codebuf, initial_stack, argc, fr, chain, func);
         memcpy(t->released_call, released, sizeof(released));
     }
     else
-        result = run_glue(codebuf, initial_stack, fr, chain, func, aligned);
-    return le_return_from_c(co, result);
+        result =
+            le_glue_run_words(codebuf, initial_stack, argc, fr, chain, func);
+    if (result != (PyObject *)1)
+        return result;
+    return le_return_from_c(le_code_extra_get(co), result);
 }
 
 DEFINEFN PyObject *
-le_return_from_c(PyCodeObject *co, PyObject *r)
+le_return_from_c(le_code_extra_t *x, PyObject *r)
 {
     long *kept = le_thread_state_get()->returned;
     le_returns_t *t;
@@ -259,7 +224,7 @@ le_return_from_c(PyCodeObject *co, PyObject *r)
     k = kept[0];
     if (k == LE_GEN_AWAIT_PAUSE)
         return (PyObject *)kept[1];
-    t = le_code_extra_get(co)->returns;
+    t = x->returns;
     psyco_assert(t != NULL && k < t->count);
     if (t->shapes[k] == NULL)
         return (PyObject *)kept[1];
@@ -1199,7 +1164,8 @@ psyco_write_far_jump(code_t *code, code_t *target)
    it is unless something else made one after it; a call missed so is the
    original's. It changes only rax, r11 and the flags, which the original
    changes too, as every call of the eval function it makes through a
-   pointer can. */
+   pointer can; on to 'frameless', it passes the record as a fifth
+   argument, in r8, which a vectorcall function takes no argument in. */
 DEFINEFN void *
 le_function_gate_new(void *frameless, void ***original)
 {
@@ -1216,6 +1182,7 @@ le_function_gate_new(void *frameless, void ***original)
     FAR_COND_JUMP_TO(start, CC_NE);
     CMP_I8_BO(0, REG_X64_RAX, offsetof(code_record_t, x.frameless));
     FAR_COND_JUMP_TO(start, CC_E);
+    LEA_R_O(REG_X64_R8, REG_X64_RAX, offsetof(code_record_t, x));
     JUMP_TO(frameless);
     CLOSE_CODE("glue", start, code);
     return gate;
@@ -1278,9 +1245,9 @@ psyco_processor_init(void)
     PsycoObject *po = PsycoObject_New(0);
     code_t *start = po->code = psyco_code_open(&po->codelimit);
     write_return_site_glue(po);
-    glue_run_code_aligned = (glue_run_code_fn)po->code;
+    le_glue_run[0] = (le_glue_run_fn)po->code;
     write_glue_run_code_fn(po, true);
-    glue_run_code_unaligned = (glue_run_code_fn)po->code;
+    le_glue_run[1] = (le_glue_run_fn)po->code;
     write_glue_run_code_fn(po, false);
     psyco_int_mul_ovf = (psyco_int_mul_ovf_fn)po->code;
     write_psyco_int_mul_ovf(po);

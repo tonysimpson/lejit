@@ -189,12 +189,12 @@ le_return_shape_shares(const le_return_shape_t *shape);
    saved, 'saved' at the general ones (x64/iprocessor.c) */
 EXTERNFN void
 le_return_slots_kept(const long *saved, long *slots);
-/* the object compiled code for 'co' run from C returned
+/* the object compiled code whose code's record is 'x' run from C returned
    (x64/iprocessor.c): 'r' as the glue gave it, which is 1 for a shape,
    with its context and parts kept in the thread's state. The run's code
-   buffer can't tell 'co': an entry that unifies with code already
+   buffer can't tell the code: an entry that unifies with code already
    compiled is a buffer of moves with no snapshot. */
 EXTERNFN PyObject *
-le_return_from_c(PyCodeObject *co, PyObject *r);
+le_return_from_c(le_code_extra_t *x, PyObject *r);
 
 #endif /* _RETURNS_H */
