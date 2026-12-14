@@ -507,6 +507,12 @@ def collected_first(n):
 RUNNING_WHY = 'a tool turned on reaches no running generator body yet'
 # a profile function sees the outer levels' yields itself where they are
 # SEND's loop, which goes through the inner's step each time
+# where yield from is its own opcode, holding its iterator on the value
+# stack while it waits
+KEPT_FRAMES = ({'xfail': 'gc.get_referents() of the frame object of a '
+                         'level of a yield-from chain, not its top, leaves '
+                         'out the iterator its yield from holds'}
+               if 'YIELD_FROM' in dis.opmap else {})
 PROFILED = {'xfail': RUNNING_WHY} if 'YIELD_FROM' in dis.opmap else {}
 MONITORED = {'xfail': RUNNING_WHY} if hasattr(sys, 'monitoring') else {}
 
@@ -518,7 +524,7 @@ CASES = [
     ('lowered_limit', [(30,)], {}),
     ('skipped_frames', [(3,)], {}),
     ('thrown', [(3,)], {}),
-    ('kept_frames', [(3,)], {'xfail': "a frame object of a level of a yield-from chain, not its top, gives no f_generator"}),
+    ('kept_frames', [(3,)], KEPT_FRAMES),
     ('handled', [(2,)], {}),
     ('profiled', [(1,)], PROFILED),
     ('monitored', [(1,)], MONITORED),
