@@ -136,6 +136,11 @@ psyco_call_genexpr(PsycoObject *po, vinfo_t *vgen, vinfo_t *acc);
 /* generators compiled into the for loop that steps them (GENEXPR_INLINED):
    FOR_ITER's step, the yield, and the end of the generator's frame by a
    return or an exception */
+/* whether a generator stepped from level 'level', directly or through
+   generator bodies compiled in there, is stepped by a standin, which
+   tests no eval_breaker for it: its start or resume tests, as ceval's */
+EXTERNFN bool
+psyco_standin_steps(PsycoObject *po, int level);
 EXTERNFN int
 psyco_gen_inline_next(PsycoObject *po, vinfo_t *vgen, vinfo_t **out);
 EXTERNFN PsycoObject *

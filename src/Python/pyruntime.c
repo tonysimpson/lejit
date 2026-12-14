@@ -476,7 +476,7 @@ le_pending_calls(void *ignored)
    'pos' of 'co', where a frame starts or resumes: one that sets up a block
    (before 3.11), or the resume of a yield from or an await, so that a
    chain of them is resumed to its innermost frame first */
-static bool
+bool
 le_breaker_skipped_at(PyCodeObject *co, int pos)
 {
     le_code_t c = le_code(co);

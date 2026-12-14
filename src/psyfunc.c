@@ -1039,6 +1039,7 @@ psyco_restore_inline_po(PsycoObject *po, vinfo_array_t **a, int depth,
        (psyco_save_inline_po) */
     po->pr.inline_depth = depth;
     po->pr.from_yield = 0;
+    po->pr.resume_breaker = 0;
     if (inlining != NULL) {
         extra_assert(LOC_INLINING == NULL);
         LOC_INLINING = inlining;
@@ -1324,6 +1325,44 @@ tracing_on(PsycoObject *po, vinfo_t *vts, PyCodeObject *co)
 #else
     return 1;
 #endif
+}
+
+DEFINEFN bool
+psyco_standin_steps(PsycoObject *po, int level)
+{
+    while (level > 0 &&
+           (psyco_level_code(po, level)->co_flags & LE_BODY_FLAGS))
+        level--;
+    return le_standin_code(psyco_level_code(po, level));
+}
+
+/* ceval's eval_breaker test as a frame starts, for one compiled code
+   enters itself: with an event flagged that can't raise (a GC run, a GIL
+   drop) it is handled here, and the entry stays compiled; with any other
+   the entry must be the real one, which handles the event in the frame
+   (LeCode_Run, generators.c:breaker_at_step), and 1 says so. -1 with an
+   exception. */
+static int
+entry_breaker_refused(PsycoObject *po, vinfo_t *vts)
+{
+    char main_call;
+    vinfo_t *handled;
+    condition_code_t cc = le_eval_breaker_test_on(po, vts);
+    if (cc == CC_ERROR)
+        return -1;
+    if (!runtime_condition_f(po, cc))
+        return 0;
+    /* not the call the instruction is for */
+    main_call = po->pr.main_call;
+    po->pr.main_call = 0;
+    handled = psyco_generic_call(po, le_eval_breaker_handle_quiet,
+                                 CfReturnTypeInt | CfPyErrIfNeg, "");
+    po->pr.main_call = main_call;
+    cc = handled == NULL ? CC_ERROR : integer_non_null(po, handled);
+    vinfo_xdecref(handled, po);
+    if (cc == CC_ERROR)
+        return -1;
+    return !runtime_condition_t(po, cc);
 }
 
 /* Whether a compiled call or inlined frame must be the real call
@@ -2550,6 +2589,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
     int nfrees, bound;
     bool inlining, generator, coroutine, made_here, may_inline, share;
     bool standin = le_standin_code(co);
+    bool caller_standin = le_standin_code(po->pr.co);
     vinfo_t *vbuiltins;
     vinfo_t **frees = NULL;
     vinfo_t *freebuf[MAX_CALL_FREES];
@@ -2770,6 +2810,11 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
         int i;
         for (i = 0; i < nfrees; i++) need_reference(po, freebuf[i]);
     }
+    /* a call of a standin from other code is a C call that ceval tests
+       eval_breaker after, the standin testing none itself
+       (pycompiler.c:breaker_after_call) */
+    if (standin && !caller_standin)
+        po->blocking_call = 1;
     /* a traced call, or one under another eval hook, goes through the
        hook (call_refused). An inlined standin stands for C, which neither
        hook sees and whose entry tests nothing: it has no test. */
@@ -2797,29 +2842,16 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
            event (LeCode_Run), and which makes the arguments real. Frames
            inlined in an inlined frame aren't tested: their group is, as
            its outermost starts, so an event waits at most for the
-           group. */
-        if (!refused && (!inlining || !po->pr.inline_depth) &&
+           group; but those a standin calls are, as it tests nothing. A
+           standin's own entry isn't, as C's isn't. */
+        if (!refused && !standin &&
+            (!inlining || !po->pr.inline_depth || caller_standin) &&
             !BREAKER_SKIPS(le_op(le_code(co), 0))) {
-            condition_code_t cc = le_eval_breaker_test_on(po, vts);
-            if (cc == CC_ERROR)
+            int r = entry_breaker_refused(po, vts);
+            if (r < 0)
                 entered = false;
-            else if (runtime_condition_f(po, cc)) {
-                /* not the call the instruction is for */
-                char main_call = po->pr.main_call;
-                vinfo_t *handled;
-                po->pr.main_call = 0;
-                handled =
-                    psyco_generic_call(po, le_eval_breaker_handle_quiet,
-                                       CfReturnTypeInt | CfPyErrIfNeg, "");
-                po->pr.main_call = main_call;
-                cc =
-                    handled == NULL ? CC_ERROR : integer_non_null(po, handled);
-                vinfo_xdecref(handled, po);
-                if (cc == CC_ERROR)
-                    entered = false;
-                else
-                    refused = !runtime_condition_t(po, cc);
-            }
+            else
+                refused = r > 0;
         }
 #if LE_STACK_SEGMENTS
         /* with the stack low, the real call instead, on a segment */
@@ -3827,6 +3859,13 @@ gen_resume_words(PsycoObject *po, vinfo_t *vgen, vinfo_t *vwords,
        'untested' */
     if (r == 0 && checked > 0 && !untested && !depth_tested(po))
         r = -1;
+    /* a standin's step: the resume tests, as ceval's does, or as the real
+       step does where it may raise in the generator */
+    if (r == 0 && psyco_standin_steps(po, po->pr.inline_depth)) {
+        vts = le_tstate_load(po);
+        r = vts == NULL ? -1 : entry_breaker_refused(po, vts);
+        vinfo_xdecref(vts, po);
+    }
     if (r != 0) {
         vinfo_decref(vwords, po);
         return r < 0 ? -1 : 0;

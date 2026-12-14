@@ -6702,13 +6702,16 @@ codestats_begin(PsycoObject *po, int instr, int opcode)
    matched before the next instruction is compiled, and code compiled after a
    call that needed no test would then serve one that did. None when the next
    instruction tests anyway (a loop head), or is one ceval skips, after which
-   mergepoints.c marks a test that is always made. False with an exception set.
+   mergepoints.c marks a test that is always made. None in a standin,
+   which stands for C; a call of one is taken as blocking
+   (psyfunc.c:psyco_call_pyfunc), as CPython tests after the C call. False
+   with an exception set.
  */
 static bool
 breaker_after_call(PsycoObject *po, int next_instr)
 {
     le_code_t c;
-    if (!po->blocking_call)
+    if (!po->blocking_call || le_standin_code(po->pr.co))
         return true;
     c = le_code(po->pr.co);
     if (next_instr >= c.size || BREAKER_SKIPS(le_op(c, next_instr)) ||
@@ -12111,9 +12114,10 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             /* none on a loop's back edge or head a yield's resume leads
                straight to (its merge point clears the bit): the
                consumer's own test runs once an item */
-            if (psyco_breaker_check_at(po->pr.merge_points,
-                                       po->pr.next_instr) &&
-                !po->pr.from_yield &&
+            if (((psyco_breaker_check_at(po->pr.merge_points,
+                                         po->pr.next_instr) &&
+                  !po->pr.from_yield) ||
+                 po->pr.resume_breaker) &&
                 !psyco_check_eval_breaker(po, po->pr.next_instr)) {
 #if LE_HAS_BREAKER_AFTER_BACK_JUMP
                 /* ceval has jumped when it tests, and reads the table at
@@ -12125,6 +12129,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 break;
             }
             po->blocking_call = 0;
+            po->pr.resume_breaker = 0;
             po->pr.python_call = 0;
             po->pr.resumed_gen = 0;
             po->pr.inline_tail = 0;
@@ -12350,6 +12355,9 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 int at = po->pr.next_instr;
                 po->pr.from_yield =
                     le_prev(le_code(po->pr.co), &at).op == YIELD_VALUE;
+                po->pr.resume_breaker =
+                    psyco_standin_steps(po, po->pr.inline_depth - 1) &&
+                    !le_breaker_skipped_at(po->pr.co, po->pr.next_instr);
             }
             /* the parent's flag waits while the frame runs */
             Psyco_ForgetClasses(po); /* the arguments' types */
