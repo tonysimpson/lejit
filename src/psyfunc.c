@@ -857,8 +857,6 @@ call_with_inline_frame(PsycoObject *po, struct fncall_arg_s *fncall,
     long cont = tail;
     if (po->pr.python_call)
         cont |= LE_INLINE_CONT_PYTHON;
-    if (po->pr.proxy_write)
-        cont |= LE_INLINE_CONT_PROXY;
     if (po->blocking_call)
         cont |= LE_INLINE_CONT_BLOCKING;
     v->array = array_new(TOTAL_LOC_INLINE + fncall->po_size);
@@ -1282,8 +1280,8 @@ cannot_block_init(void)
    (le_tracing_test, mechanisms/tracing.h). When set, the
    caller makes the real call instead (rare path: a runtime_condition_f
    respawn point, compiled when first taken). A frame already running
-   compiled code when tracing starts goes on interpreted after its next
-   call (pycompiler.c:resume_if_tracing). use_tracing is per thread and
+   compiled code when tracing starts is handed to ceval from the call it
+   waits in (frames.c:le_handoff_returned). use_tracing is per thread and
    set by every way in, C ones too
    (PyEval_SetTrace and PyEval_SetProfile, as cProfile uses). */
 static int
@@ -5008,7 +5006,7 @@ DEFINEFN bool
 psyco_gen_inline_compute(PsycoObject *po, vinfo_t *vgen)
 {
     /* paused: running or ended, no instruction makes it real
-       (pycompiler.c:psyco_can_go_interpreted) */
+       (pycompiler.c:psyco_frame_by_record) */
     return inlgen_pause(po, vgen) && compute_vinfo(vgen, po);
 }
 

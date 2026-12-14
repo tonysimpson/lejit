@@ -48,8 +48,11 @@ if counting:
     allocs_asked = core_function('le_allocs_asked')
     if allocs_asked is None:
         allocs_begin = allocs_end = None
-# '0' plain, '1' a checked build of LeJIT, 'release' a release build, which
-# can't say whether it compiled the function
+# '0' plain, '1' a checked build of LeJIT, '2' a release build, which
+# can't say whether it compiled the function. One character each, as Python
+# keeps one-character strings made already: a longer one would be one more
+# object allocated before the case module's, and the objects a case prints
+# would be at other addresses than in the plain run
 use_lejit = sys.argv[6] != '0'
 checked = sys.argv[6] == '1'
 if use_lejit:

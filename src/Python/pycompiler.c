@@ -19,8 +19,8 @@
  *  - After an opcode's case come the merge-point checks, then the handling of
  *    pseudo-exceptions (promotion, EInline, EReturn/EBreak/EContinue, Python
  *    exceptions) with ceval-style unwinding of the block stack.
- *  - After a call that may have started tracing, a frame can leave compiled
- *    code for ceval (resume_if_tracing), with its state at that instruction.
+ *  - A frame leaves compiled code for ceval only at a call that hands it
+ *    over (Python/frames.c:le_handoff_returned), from the call's record.
  * The block opcodes are those of the source's opcode.h; the others are
  * values no instruction has (pycinternal.h), so both models are here:
  * 3.7's SETUP_LOOP/EXCEPT/FINALLY with BREAK_LOOP and CONTINUE_LOOP as
@@ -1805,20 +1805,6 @@ direct_compute_frame_word(vinfo_t *v, char *data)
     return o;
 }
 
-/* a word still the frame's, for a call that reads it (locals_calls,
-   resume_in_ceval): read, not taken. Any other value as it is. The result
-   is a new vinfo reference. */
-static vinfo_t *
-frame_word_peek(PsycoObject *po, vinfo_t *v)
-{
-    int i = psyco_frame_word_index(v);
-    if (i < 0) {
-        vinfo_incref(v);
-        return v;
-    }
-    return frame_word_read(po, i);
-}
-
 /* a value that may be NULL (RunTime_MaybeNull), tested: 1 on the path
    where it isn't, from then on known not to be; 0 on the path where it
    is, where it owns nothing (and its holder replaces it with the NULL
@@ -2265,7 +2251,7 @@ reraise_place(PsycoObject *po, int pos)
 }
 
 static bool
-level_catches(PsycoObject *po, bool resumed, int handler_at);
+level_catches(PsycoObject *po, int handler_at);
 
 static void
 traceback_at(PsycoObject *po, int lasti);
@@ -6899,35 +6885,6 @@ is_pseudo_exception_tuple(vinfo_t *v)
             VirtualTime_Get(e->source) == &EContinue);
 }
 
-/* After an instruction that made a call that may run Python code: if that
-   started tracing or profiling, the frame goes on interpreted from the
-   next instruction, as a frame ceval was running would get its events
-   from there. The rare path, compiled when first taken,
-   copies the frame's state into a frame object for ceval
-   (frames.c:psyco_resume_run), then ends this frame with ceval's result:
-   ceval has run its handlers and recorded its traceback entry, so the
-   blocks are dropped and '*unwound' is set. Not inside a
-   fused generator, nor while a finally block entered by a
-   pseudo-exception holds its 3-tuple. 1 to go on, 0 with a
-   pseudo-exception set. */
-static int
-resume_in_ceval(PsycoObject *po, int next_instr, int *unwound);
-
-/* An item stored or deleted by a call may be a frame-locals proxy's,
-   which writes the locals of a frame (frames.c:expose): not where the
-   container's type is known and isn't the proxy's */
-static inline char
-may_write_locals_proxy(vinfo_t *container)
-{
-#ifdef PyFrameLocalsProxy_Check
-    PyTypeObject *tp = Psyco_KnownType(container);
-    return tp == NULL || PyType_IsSubtype(tp, &PyFrameLocalsProxy_Type);
-#else
-    (void)container;
-    return 0;
-#endif
-}
-
 static bool
 frame_hands_off(PsycoObject *po, int at);
 static bool
@@ -6937,10 +6894,9 @@ value_goes_interpreted(vinfo_t *v);
 
 /* whether ceval can take the frame being compiled over from its call's
    record, or a replay from it, at an instruction boundary: every level,
-   and the values on their stacks, which a generator compiled into a
-   loop or a coroutine's body run as a call (GENEXPR_DIRECT) is not */
-static bool
-frame_by_record(PsycoObject *po)
+   and the values on their stacks */
+DEFINEFN bool
+psyco_frame_by_record(PsycoObject *po)
 {
     int k, i;
     for (k = 0; k <= po->pr.inline_depth; k++) {
@@ -6953,42 +6909,6 @@ frame_by_record(PsycoObject *po)
                 return false;
     }
     return true;
-}
-
-static int
-resume_if_tracing(PsycoObject *po, int next_instr, int *unwound)
-{
-    int on;
-    /* a tool turned on, or a locals write, hands the frame to ceval from
-       the call it waits in (frames.c:handoff_add), which every call that
-       can run Python can do, at the instruction boundary its record or a
-       replay from it reaches: only a frame that can't be handed over so
-       tests */
-    if (!psyco_can_go_interpreted(po) || frame_by_record(po))
-        return 1;
-    on = psyco_tracing_on(po);
-    if (on <= 0)
-        return on == 0;
-#ifdef PyFrameLocalsProxy_Check
-    {
-        /* the test above is also on while any frame's locals are
-           exposed: this frame goes on interpreted if they are its own */
-        condition_code_t cc;
-        vinfo_t *v = psyco_generic_call(
-            po, psyco_frame_goes_interpreted,
-            CfReturnTypeInt | CfNoBlock | CfNoPython | CfWalks, "l",
-            (long)po->pr.co);
-        if (v == NULL)
-            return 0;
-        cc = integer_non_null(po, v);
-        vinfo_decref(v, po);
-        if (cc == CC_ERROR)
-            return 0;
-        if (!runtime_condition_f(po, cc))
-            return 1;
-    }
-#endif
-    return resume_in_ceval(po, next_instr, unwound);
 }
 
 /* A body resumed in the error context 'k' (generators.h) at a yield from's
@@ -7063,9 +6983,6 @@ anext_made_real(PsycoObject *po)
     return true;
 }
 
-static long
-handled_level(PsycoObject *po, int at);
-
 #if LE_HAS_EXCEPTION_TABLE
 /* whether 'h' is an async for's END_ASYNC_FOR and the exception it is
    given a StopAsyncIteration not yet made, such as the await of an async
@@ -7092,7 +7009,7 @@ pause_exc_swap(PsycoObject *po, int at, bool back)
 {
 #if LE_HAS_EXC_INFO_VALUE_ONLY
     vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
-    long level = handled_level(po, at);
+    long level = psyco_handled_saved(po->pr.co, at);
     vinfo_t *base, *x;
     if (level < 0)
         return true;
@@ -7301,159 +7218,6 @@ static bool
 value_goes_interpreted(vinfo_t *v)
 {
     return value_parts_go_interpreted(v, 8);
-}
-
-DEFINEFN
-bool
-psyco_can_go_interpreted(PsycoObject *po)
-{
-    vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
-    int i, nstack = STACK_LEVEL();
-    long mode = psyco_generator_mode(po);
-    if ((po->pr.co->co_flags & LE_BODY_FLAGS) && mode != GENEXPR_DIRECT)
-        return false;
-    /* nor with a generator compiled into its loop that has ended, still on
-       the stack until the loop's end pops it: one paused at a yield is made
-       real as CPython's generator paused there
-       (psyfunc.c:psyco_gen_inline_compute) */
-    for (i = 0; i < nstack; i++)
-        if (!value_goes_interpreted(stack_a[i]))
-            return false;
-    return true;
-}
-
-/* What ceval needs to go on with the frame (frames.c:psyco_resume_begin):
-   its locals, the first 'nstack' items of the stack and its blocks. NULL
-   with an exception. */
-static vinfo_t *
-resume_state(PsycoObject *po, int nstack, long frame)
-{
-    PyCodeObject *co = po->pr.co;
-    vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
-    int nlocals = le_code_nlocalsplus(co);
-    /* an inlined frame's own blocks are those above its callers' (an
-       inlined generator can't go on in ceval, psyco_can_go_interpreted):
-       the callers go on compiled once the call returns */
-    int base =
-        po->pr.inline_depth ? po->pr.block_bases[po->pr.inline_depth - 1] : 0;
-    int nblocks = po->pr.iblock - base;
-    int i;
-    vinfo_t *st;
-    defield_t values = FMUT(DEF_ARRAY(PyObject *, psyco_resume_values_offset));
-
-    st = psyco_generic_call(
-        po, psyco_resume_begin, CfReturnTypePtr | CfPyErrIfNull, "lvvll", co,
-        LOC_GLOBALS, LOC_BUILTINS, (long)(nlocals + nstack), frame);
-    if (st == NULL)
-        return 0;
-    /* each value is written where ceval will find it, borrowed; the call
-       after the last takes their references */
-    for (i = 0; i < nlocals + nstack; i++) {
-        vinfo_t *v = i < nlocals ? LOC_LOCALS_PLUS[i] : stack_a[i - nlocals];
-        vinfo_t *vi = vinfo_new(CompileTime_New(i));
-        bool ok;
-        /* a word the frame still holds is given as it is */
-        v = v == NULL ? vinfo_new(CompileTime_New(0)) : frame_word_peek(po, v);
-        ok = v != NULL && psyco_put_field_array(po, st, values, vi, v);
-        vinfo_xdecref(v, po);
-        vinfo_decref(vi, po);
-        if (!ok) {
-            vinfo_decref(st, po);
-            return NULL;
-        }
-    }
-    if (psyco_generic_call(po, psyco_resume_values, CfNoReturnValue, "vl", st,
-                           (long)(nlocals + nstack)) == NULL) {
-        vinfo_decref(st, po);
-        return NULL;
-    }
-#if LE_HAS_EXCEPTION_TABLE
-    (void)nblocks; /* ceval has no block stack */
-    (void)base;
-#else
-    for (i = 0; i < nblocks; i++) {
-        le_block_t *b = &po->pr.blockstack[base + i];
-        if (psyco_generic_call(po, psyco_resume_block, CfNoReturnValue, "vlll",
-                               st, (long)b->b_type, (long)b->b_handler,
-                               (long)b->b_level) == NULL) {
-            vinfo_decref(st, po);
-            return NULL;
-        }
-    }
-#endif
-    return st;
-}
-
-/* where the outermost handler running at 'at', in a generator's or
-   coroutine's body, saved the exception handled before it, as a stack
-   position: its EXCEPT_HANDLER block's level, or PUSH_EXC_INFO's place; -1
-   if no handler runs there (frames.c:coro_exc_take, pause_exc_swap) */
-static long
-handled_level(PsycoObject *po, int at)
-{
-#if LE_HAS_EXCEPTION_TABLE
-    return psyco_handled_saved(po->pr.co, at);
-#else
-    int i, nblocks = po->pr.inline_depth ? 0 : po->pr.iblock;
-    (void)at;
-    for (i = 0; i < nblocks; i++)
-        if (po->pr.blockstack[i].b_type == EXCEPT_HANDLER)
-            return po->pr.blockstack[i].b_level;
-    return -1;
-#endif
-}
-
-/* The rare path itself: ceval runs the frame from 'next_instr' and this
-   frame ends with its result. 0, with EReturn or an exception set. */
-static int
-resume_in_ceval(PsycoObject *po, int next_instr, int *unwound)
-{
-    PyCodeObject *co = po->pr.co;
-    vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
-    int nstack = STACK_LEVEL();
-    vinfo_t *st, *result;
-
-    /* ceval goes on with the thread's handled exception */
-    if (!PsycoException_MakeHandled(po))
-        return 0;
-    st = resume_state(po, nstack,
-                      psyco_generator_mode(po) == GENEXPR_DIRECT
-                          ? RESUME_FRAME_OBJECT
-                          : RESUME_THREAD_FRAME);
-    if (st == NULL)
-        return 0;
-#if LE_HAS_OPCODE_CALL
-    /* ceval keeps KW_NAMES's names outside the frame, for the CALL after
-       it: a CALL that has them is run from its KW_NAMES */
-    if (le_instr(le_code(co), next_instr).op == CALL) {
-        int kw = call_kwnames_start(le_code(co), next_instr);
-        if (kw >= 0)
-            next_instr = kw;
-    }
-#endif
-    /* a coroutine's body started by its await goes on as its coroutine */
-    po->call_in_ceval = 1;
-    if (psyco_generator_mode(po) == GENEXPR_DIRECT)
-        result = psyco_generic_call(
-            po, psyco_resume_run_coro, CfCommonNewRefPyObject, "vlllv", st,
-            (long)(next_instr - sizeof(_Py_CODEUNIT)), (long)nstack,
-            handled_level(po, next_instr),
-            po->vlocals.items[GENEXPR_SLOT_ACC(co)]);
-    else
-        result = psyco_generic_call(
-            po, psyco_resume_run, CfCommonNewRefPyObject, "vll", st,
-            (long)(next_instr - sizeof(_Py_CODEUNIT)), (long)nstack);
-    po->call_in_ceval = 0;
-    vinfo_decref(st, po);
-    if (result == NULL && !PycException_Is(po, &ERtPython))
-        return 0;
-    while (STACK_LEVEL() > 0) POP_DECREF();
-    po->pr.iblock =
-        po->pr.inline_depth ? po->pr.block_bases[po->pr.inline_depth - 1] : 0;
-    *unwound = 1;
-    if (result != NULL)
-        PycException_Raise(po, vinfo_new(VirtualTime_New(&EReturn)), result);
-    return 0;
 }
 
 #if LE_HAS_OPCODE_BUILD_TUPLE_UNPACK || \
@@ -8107,7 +7871,6 @@ compile_operators(PsycoObject *po, int opcode, int oparg, int target,
                           (const void *)PsycoObject_SetItem, container, NULL);
             err = PsycoObject_SetItem(po, container, sub, v);
             le_inline_end(po, 0);
-            po->pr.proxy_write = may_write_locals_proxy(container);
             vinfo_decref(sub, po);
             if (!err) {
                 break;
@@ -8128,7 +7891,6 @@ compile_operators(PsycoObject *po, int opcode, int oparg, int target,
                           (const void *)PsycoObject_DelItem, container, NULL);
             err = PsycoObject_DelItem(po, container, sub);
             le_inline_end(po, 0);
-            po->pr.proxy_write = may_write_locals_proxy(container);
             vinfo_decref(sub, po);
             if (!err) {
                 break;
@@ -10142,7 +9904,9 @@ compile_iteration(PsycoObject *po, int opcode, int oparg, int target,
                 vinfo_t *sent;
                 bool await_pause =
                     (po->pr.co->co_flags & CO_ASYNC_GENERATOR) != 0;
-                if (!anext_made_real(po))
+                if (!anext_made_real(po) ||
+                    (!po->pr.resume_only &&
+                     !yield_from_traced(po, next_instr - 2 * LE_UNIT)))
                     break;
                 do {
                     if (!po->pr.resume_only && !pause_blocks(po, false)) {
@@ -10787,7 +10551,7 @@ pause_virtual(PsycoObject *po, int place)
     defield_t field = FMUT(DEF_ARRAY(long, 0));
     psyco_assert(is_compiletime(vfunc->source) && !po->pr.inline_depth);
 #if LE_HAS_EXC_INFO_VALUE_ONLY
-    i = (int)handled_level(po, place);
+    i = (int)psyco_handled_saved(po->pr.co, place);
     handled = i >= 0 ? nplus + i : -1;
 #endif
 #if !LE_HAS_EXCEPTION_TABLE
@@ -12031,10 +11795,9 @@ level_blocks(PsycoObject *po, int pos)
    its loop's block, an exception by a handler of its code (in a generator
    compiled into its consumer's loop, one away from its yields,
    mergepoints.c:handlers_away_from_yields); PEP 479's runs as it leaves.
-   'handler_at' as in psyco_pycompiler_mainloop, or -1. Not once 'resumed':
-   ceval went on with the level and ran its handlers. */
+   'handler_at' as in psyco_pycompiler_mainloop, or -1. */
 static bool
-level_catches(PsycoObject *po, bool resumed, int handler_at)
+level_catches(PsycoObject *po, int handler_at)
 {
 #if !LE_HAS_EXCEPTION_TABLE
     /* a break or continue goes to its own loop's block, in any level */
@@ -12045,7 +11808,7 @@ level_catches(PsycoObject *po, bool resumed, int handler_at)
     {
         le_handler_t h;
         int op;
-        if (resumed || !PycException_IsPython(po) ||
+        if (!PycException_IsPython(po) ||
             !le_handler_find(po->pr.co,
                              handler_at >= 0 ? handler_at : po->pr.next_instr,
                              &h))
@@ -12059,7 +11822,6 @@ level_catches(PsycoObject *po, bool resumed, int handler_at)
     }
 #else
     (void)handler_at;
-    (void)resumed; /* ceval took the level's blocks with it */
     /* a yield inside a loop leaves its block, running nothing */
     return po->pr.iblock > po->pr.block_bases[po->pr.inline_depth - 1] &&
            !PycException_Is(po, &EYield);
@@ -12079,7 +11841,6 @@ psyco_pycompiler_mainloop(PsycoObject *po)
     int oparg = 0;  /* Current opcode argument, if any */
     le_instr_t in;  /* the instruction, as bytecode.h:le_instr reads it */
     code_t *code1;
-    int unwound = 0;  /* the frame went on interpreted (resume_if_tracing) */
     int reraised = 0; /* exception_unwind: an exception raised again */
     /* the place, as ceval's lasti, of an exception RERAISE raises again
        from the place under it; else -1 */
@@ -12090,7 +11851,6 @@ psyco_pycompiler_mainloop(PsycoObject *po)
        place is the instruction to go on with; else -1 */
     int handler_at = -1;
 #endif
-    int resumed = 0;
     /* the exception is the one a throw() raised at the start */
     int thrown_in = 0;
     int ended; /* what the instruction's case left to do */
@@ -12159,7 +11919,6 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 next_instr = in.next;
                 mp = psyco_next_merge_point(po->pr.merge_points, next_instr);
                 po->pr.python_call = (tail & LE_INLINE_CONT_PYTHON) != 0;
-                po->pr.proxy_write = (tail & LE_INLINE_CONT_PROXY) != 0;
                 po->blocking_call = (tail & LE_INLINE_CONT_BLOCKING) != 0;
                 x = psyco_inline_continue(po, cont, x);
                 vinfo_decref(cont, po);
@@ -12242,9 +12001,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             }
             if (po->pr.go_interpreted) {
                 po->pr.go_interpreted = 0;
-                if (psyco_can_go_interpreted(po) && !frame_by_record(po)
-                        ? !resume_in_ceval(po, next_instr, &unwound)
-                        : !frame_hands_off(po, next_instr))
+                if (!frame_hands_off(po, next_instr))
                     break;
             }
             if (po->pr.thrown) {
@@ -12299,7 +12056,6 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             po->blocking_call = 0;
             po->pr.python_call = 0;
             po->pr.resumed_gen = 0;
-            po->pr.proxy_write = 0;
             po->pr.inline_tail = 0;
             po->pr.inline_op = NULL;
             po->pr.kept_key = NULL;
@@ -12374,13 +12130,6 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             extra_assert(!PycException_Occurred(po));
             psyco_take_shared_tuples(po);
             PsycoInstance_TakenSettle(po);
-            if ((po->pr.python_call && ((le_op_flags(opcode) & LE_OPF_CALL) ||
-                                        po->pr.proxy_write)) ||
-                po->pr.resume_pending) {
-                po->pr.resume_pending = 0;
-                if (!resume_if_tracing(po, next_instr, &unwound))
-                    break;
-            }
             /* no handled exception stays virtual into a merge point, nor
                into a free that may run a finaliser */
             if (po->pr.handled &&
@@ -12574,14 +12323,11 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             PsycoTraceBack_Here(po, at);
         }
 #endif
-        else if (PycException_IsPython(po) &&
-                 (thrown_in || (!reraised && !unwound))) {
+        else if (PycException_IsPython(po) && (thrown_in || !reraised)) {
             /* log traceback info for real Python exceptions */
             PsycoTraceBack_Here(po, po->pr.next_instr);
         }
         thrown_in = 0;
-        resumed = unwound;
-        unwound = 0;
         reraised = 0;
 
         /* An exception raised inside an inlined frame is passed to the
@@ -12589,7 +12335,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
            level's own handlers catch it, or it is a break or continue,
            which its level's loop block takes. */
     unwind_inlined:
-        if (po->pr.inline_depth && !level_catches(po, resumed,
+        if (po->pr.inline_depth && !level_catches(po,
 #if LE_HAS_BREAKER_AFTER_BACK_JUMP
                                                   handler_at
 #else
@@ -12644,7 +12390,6 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 if (escape) {
                     /* FOR_ITER again, from its merge point */
                     po->pr.python_call = 0;
-                    po->pr.proxy_write = 0;
                     at_jump_target = 1;
                     continue;
                 }
@@ -12683,11 +12428,6 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             }
             if (gen)
                 psyco_gen_inline_ended(po, returned ? po->pr.val : NULL);
-            /* the inlined frame went on interpreted: so may the caller,
-               after the instruction that called it */
-            if (resumed)
-                po->pr.resume_pending = 1;
-            resumed = 0; /* the caller's handlers are still to run */
 
             if (gen && returned) {
                 /* the generator's return value, which FOR_ITER drops with
@@ -12824,7 +12564,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
            code can fetch it. Pseudo-exceptions have no handler, and an
            exception from a frame ceval went on with has been through its
            handlers there. */
-        if (PycException_IsPython(po) && !resumed) {
+        if (PycException_IsPython(po)) {
             le_handler_t h;
             int lasti = raise_lasti >= 0
                             ? raise_lasti
@@ -12847,7 +12587,6 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 while (STACK_LEVEL() > h.depth - 1) POP_DECREF();
                 JUMPTO(le_instr(le_code(po->pr.co), h.handler).next);
                 SAVE_NEXT_INSTR(next_instr);
-                po->pr.resume_pending = 1;
             }
             else if (found && PsycoException_IsVirtual(po->pr.val)) {
                 /* a virtual exception is caught as it is, with its
@@ -12888,8 +12627,6 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 PUSH(v);
                 JUMPTO(h.handler);
                 SAVE_NEXT_INSTR(next_instr);
-                /* a callee that raised may have started tracing */
-                po->pr.resume_pending = 1;
             }
         }
 #endif
@@ -13002,15 +12739,9 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 /* a coroutine's handler that can await runs in ceval,
                    which suspends the coroutine in it with its handled
                    exception (mergepoints.c:handler_yields_kept) */
-                if (psyco_handler_awaits(po->pr.co, handler)) {
-                    if (psyco_can_go_interpreted(po) && !frame_by_record(po))
-                        po->pr.go_interpreted = 1;
-                    else if (!frame_hands_off(po, handler))
-                        break;
-                }
-                else
-                    /* a callee that raised may have started tracing */
-                    po->pr.resume_pending = 1;
+                if (psyco_handler_awaits(po->pr.co, handler) &&
+                    !frame_hands_off(po, handler))
+                    break;
                 break;
             }
             if (b->b_type == SETUP_FINALLY) {

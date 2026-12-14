@@ -529,7 +529,8 @@ static bool
 body_resumable(PsycoObject *po, int level)
 {
     long mode = level_gen_mode(po, level);
-    if (level == 0 ? mode != GENEXPR_BODY : mode != GENEXPR_INLINED)
+    if (level == 0 ? mode != GENEXPR_BODY && mode != GENEXPR_DIRECT
+                   : mode != GENEXPR_INLINED)
         return false;
 #if LE_HAS_TAGGED_LASTI
     {
@@ -1141,8 +1142,8 @@ record_build(PsycoObject *po, const resume_level_t *levels, bool site,
 {
     le_call_record_t *r;
     char *at;
-    int k, d = po->pr.inline_depth, newest = d - po->call_in_ceval;
-    int count = po->pr.co != NULL ? newest + 1 : 0;
+    int k, d = po->pr.inline_depth;
+    int count = po->pr.co != NULL ? d + 1 : 0;
     size_t before = site ? sizeof(le_return_site_t) : 0;
     size_t size = LE_RECORD_SIZE(count > 0 ? count : 1) + before;
     static const resume_level_t none = {LE_TAKEOVER_NONE};
@@ -1179,7 +1180,6 @@ record_build(PsycoObject *po, const resume_level_t *levels, bool site,
     r->coro = po->call_coro;
     r->await_pause = false;
     r->yield_from = false;
-    r->depth = (unsigned char)po->pr.inline_depth;
     r->cont_from = NULL;
     r->cont_cnt = 0;
     r->cont_code = NULL;
@@ -1187,7 +1187,7 @@ record_build(PsycoObject *po, const resume_level_t *levels, bool site,
         return r;
     /* newest first: level d at 'lasti', each out from it where it calls
        the next in */
-    for (k = newest; k >= 0; k--) {
+    for (k = d; k >= 0; k--) {
         int at_k =
             k == d
                 ? lasti
@@ -1197,7 +1197,7 @@ record_build(PsycoObject *po, const resume_level_t *levels, bool site,
                           psyco_level_record(po, k + 1)[LOC_INLINE_NEXT_INSTR]
                               ->source)
                           ->value);
-        record_level(po, &r->frame[newest - k], k, at_k,
+        record_level(po, &r->frame[d - k], k, at_k,
                      levels != NULL ? &levels[k] : &none);
         if (k == 0)
             r->lasti = at_k;

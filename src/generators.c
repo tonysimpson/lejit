@@ -1163,7 +1163,7 @@ step_c(le_gen_words_t *w, PyObject *sent, long k, int state, PyObject **out)
        and a mark of its own (mechanisms/recursion.h, depth section) */
     counted = t->counted_frame;
     t->counted_frame = t->current_frame;
-    t->walked_base = 0;
+    psyco_walked_forget(t);
     le_depth_limit_seen(ts);
     le_depth_place(ts, (uintptr_t)__builtin_frame_address(0));
     r = le_gen_step_glue(w, sent, k,

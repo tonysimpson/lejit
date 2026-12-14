@@ -1,7 +1,9 @@
-# A collection that starts during a compile, from an allocation the
+# A collection that falls due during a compile, from an allocation the
 # compiler makes, runs a finaliser that lets another thread take the GIL;
-# that thread then compiles and runs code while the first compile is still
-# open.
+# that thread then compiles and runs code. Where an allocation can start
+# a collection, it waits for the compile to end
+# (codemanager.h:le_collections_hold); where it can't, it runs at the
+# next eval breaker.
 import gc
 import threading
 import time

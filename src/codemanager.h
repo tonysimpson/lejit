@@ -593,10 +593,28 @@ EXTERNFN void
 le_records_free_queued(void);
 EXTERNFN bool
 le_records_pending_is_own(int (*func)(void *));
+#if LE_GC_IN_ALLOCATION
+/* From the first compile opened on any thread to the last closed, the
+   collector's own flag says a collection runs (pyruntime.c:
+   le_gc_collecting), so no allocation the compiler makes starts one: its
+   finalisers would run between two steps of one instruction. A collection
+   that falls due meanwhile starts at the first allocation after. Where
+   collections start only at the eval breaker, the compiler's allocations
+   only ask for one, and no compile passes the eval breaker but in Python
+   code it runs. */
+EXTERNFN void
+le_collections_hold(void);
+EXTERNFN void
+le_collections_release(void);
+#else
+#define le_collections_hold() ((void)0)
+#define le_collections_release() ((void)0)
+#endif
 static inline void
 le_outer_compile_begin(void)
 {
-    le_compiles_open++;
+    if (le_compiles_open++ == 0)
+        le_collections_hold();
     le_untraced_begin();
 #if LE_HAS_PY_RECURSION_REMAINING
     PyThreadState_GET()->recursion_headroom++;
@@ -609,8 +627,11 @@ le_outer_compile_end(void)
     PyThreadState_GET()->recursion_headroom--;
 #endif
     le_untraced_end();
-    if (--le_compiles_open == 0 && le_records_queued)
-        le_records_free_queued();
+    if (--le_compiles_open == 0) {
+        le_collections_release();
+        if (le_records_queued)
+            le_records_free_queued();
+    }
 }
 #if ALL_CHECKS || LE_CODESTATS
 EXTERNFN long

@@ -501,19 +501,12 @@ def collected_first(n):
         gc.set_threshold(*old)
 
 
-# a tool turned on inside the innermost of a chain reaches the outer
-# levels, already running compiled, only once the hand-off can take a
-# running generator body: until then they miss their events
-RUNNING_WHY = 'a tool turned on reaches no running generator body yet'
-# a profile function sees the outer levels' yields itself where they are
-# SEND's loop, which goes through the inner's step each time
 # where yield from is its own opcode, holding its iterator on the value
 # stack while it waits
 KEPT_FRAMES = ({'xfail': 'gc.get_referents() of the frame object of a '
                          'level of a yield-from chain, not its top, leaves '
                          'out the iterator its yield from holds'}
                if 'YIELD_FROM' in dis.opmap else {})
-PROFILED = {'xfail': RUNNING_WHY} if 'YIELD_FROM' in dis.opmap else {}
 
 CASES = [
     ('frames', [(3,)], {}),
@@ -525,7 +518,7 @@ CASES = [
     ('thrown', [(3,)], {}),
     ('kept_frames', [(3,)], KEPT_FRAMES),
     ('handled', [(2,)], {}),
-    ('profiled', [(1,)], PROFILED),
+    ('profiled', [(1,)], {}),
     ('monitored', [(1,)], {}),
     ('drops', [(4,)], {}),
     ('walks', [(40,)], {}),

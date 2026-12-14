@@ -26,6 +26,7 @@
 #include "../pycodegen.h"
 #include "../codemanager.h"
 #include "pboolobject.h"
+#include "pclassobject.h"
 #include "pexcobject.h"
 #include "pdictobject.h"
 #include "pfloatobject.h"
@@ -75,11 +76,10 @@ Psyco_NeedType(PsycoObject *po, vinfo_t *vi)
     if (vtp == NULL)
         return NULL;
     /* the callers need a type, so a site past its limit can't go generic:
-       the frame goes on interpreted from here (a generator's body in its
+       the frame goes on in ceval from here (a generator's body in its
        generator), or a fused generator expression stops being fused */
-    if (psyco_can_go_interpreted(po) ||
-        (po->pr.inline_depth == 0 &&
-         psyco_generator_mode(po) == GENEXPR_BODY && psyco_resumable(po)))
+    if (psyco_generator_mode(po) != GENEXPR_INLINED &&
+        psyco_frame_by_record(po))
         promotion = &psyco_interp_pyobj_promotion;
     else if (psyco_generator_mode(po) != 0)
         promotion = &psyco_fused_pyobj_promotion;
@@ -432,6 +432,8 @@ class_getattr(PsycoObject *po, vinfo_t *vcls, vinfo_t *vname);
 static bool
 method_load_by_cpython(PsycoObject *po, PyTypeObject *tp, vinfo_t *vname);
 static vinfo_t *
+getattr_as(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name, bool method);
+static vinfo_t *
 mega_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname);
 static int
 cimpl_mega_method(PyObject *obj, PyObject *name, PyObject *out[]);
@@ -537,7 +539,7 @@ PsycoObject_GetMethod(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name,
     if (r < 0)
         return -1;
     if (r > 0 && !method_load_by_cpython(po, tp, attr_name)) {
-        *meth = PsycoObject_GetAttr(po, o, attr_name);
+        *meth = getattr_as(po, o, attr_name, true);
         return *meth == NULL ? -1 : 0;
     }
     out = array_new(1);
@@ -622,6 +624,16 @@ DEFINEFN
 vinfo_t *
 PsycoObject_GetAttr(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name)
 {
+    return getattr_as(po, o, attr_name, false);
+}
+
+/* 'method': the load of a method call's attribute (LOAD_METHOD), which
+   makes no bound method of a function found on the type where the type has
+   changed since compiling, as ceval's makes none: one made between the
+   load and the call could start a collection there */
+static vinfo_t *
+getattr_as(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name, bool method)
+{
     PyTypeObject *tp;
     int r;
     if (!is_compiletime(attr_name->source) ||
@@ -656,7 +668,9 @@ PsycoObject_GetAttr(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name)
     }
     if (r > 0 && ((tp->tp_flags & Py_TPFLAGS_HEAPTYPE) ||
                   tp->tp_getattro == PyObject_GenericGetAttr))
-        return generic_getattr(po, o, attr_name, PyObject_GetAttr);
+        return generic_getattr(
+            po, o, attr_name,
+            method ? (void *)cimpl_get_method : (void *)PyObject_GetAttr);
     if (r > 0 && tp == &PyType_Type && is_compiletime(o->source) &&
         (((PyTypeObject *)CompileTime_Get(o->source)->value)->tp_flags &
          Py_TPFLAGS_HEAPTYPE))
@@ -928,49 +942,41 @@ class_members_scan(PyTypeObject *tp, PyMemberDef **defs)
 
 static bool
 mega_witness_tagged(void);
-static unsigned long mega_renewals;
 
-/* class_members_scan's answers, by type and version tag, as the
-   megamorphic attribute cache keeps them (mega_witness_tagged): making a
-   compact instance real asks for every slot it fills */
+/* class_members_scan's answers, by type and version tag: making a compact
+   instance real asks for every slot it fills. A type's tag changes with
+   its MRO, and the table is emptied with the megamorphic attribute
+   cache's, where every type's tag was taken (mega_witness_tagged). */
 #define MEMBERS_ENTRIES 64
 typedef struct {
     PyTypeObject *tp; /* NULL: unused */
     unsigned int tag;
-    unsigned long renewals;
     int n;
     PyMemberDef *defs[INST_SLOTS_MAX];
 } members_entry_t;
 static members_entry_t members_table[MEMBERS_ENTRIES];
 
-/* tp's entry, filled; NULL where its tag can't stand for its state */
-static members_entry_t *
-members_entry(PyTypeObject *tp)
-{
-    members_entry_t *e;
-    if (!version_tag_valid(tp) || !mega_witness_tagged())
-        return NULL;
-    e = &members_table[((size_t)tp >> 4 ^ tp->tp_version_tag) &
-                       (MEMBERS_ENTRIES - 1)];
-    if (e->tp != tp || e->tag != tp->tp_version_tag ||
-        e->renewals != mega_renewals) {
-        e->tp = NULL;
-        e->n = class_members_scan(tp, e->defs);
-        e->tp = tp;
-        e->tag = tp->tp_version_tag;
-        e->renewals = mega_renewals;
-    }
-    return e;
-}
-
+/* class_members_scan's answer for tp, its members in *defs, which stand
+   until the next call: where tp's tag can't stand for its state, they
+   are found again each time */
 static int
-class_members(PyTypeObject *tp, PyMemberDef **defs)
+class_members(PyTypeObject *tp, PyMemberDef *const **defs)
 {
-    members_entry_t *e = members_entry(tp);
-    if (e == NULL)
-        return class_members_scan(tp, defs);
-    if (e->n > 0)
-        memcpy(defs, e->defs, e->n * sizeof(PyMemberDef *));
+    static members_entry_t untagged;
+    members_entry_t *e = &untagged;
+    if (!version_tag_valid(tp) || !mega_witness_tagged())
+        e->n = class_members_scan(tp, e->defs);
+    else {
+        e = &members_table[((size_t)tp >> 4 ^ tp->tp_version_tag) &
+                           (MEMBERS_ENTRIES - 1)];
+        if (e->tp != tp || e->tag != tp->tp_version_tag) {
+            e->tp = NULL;
+            e->n = class_members_scan(tp, e->defs);
+            e->tp = tp;
+            e->tag = tp->tp_version_tag;
+        }
+    }
+    *defs = e->defs;
     return e->n;
 }
 
@@ -988,11 +994,12 @@ no_members(PyTypeObject *tp)
 }
 
 /* the number of members that are the first slots of heap class tp's
-   layout (class_members), into 'defs' */
+   layout, in *defs as class_members gives them */
 static int
-layout_members(PyTypeObject *tp, PyMemberDef **defs)
+layout_members(PyTypeObject *tp, PyMemberDef *const **defs)
 {
     int n;
+    *defs = NULL;
     if (no_members(tp))
         return 0;
     n = class_members(tp, defs);
@@ -1004,8 +1011,8 @@ layout_members(PyTypeObject *tp, PyMemberDef **defs)
 static bool
 members_alone(PyTypeObject *tp)
 {
-    PyMemberDef *defs[INST_SLOTS_MAX];
-    return !instance_has_dict(tp) && class_members(tp, defs) >= 0;
+    PyMemberDef *const *defs;
+    return !instance_has_dict(tp) && class_members(tp, &defs) >= 0;
 }
 
 /* the slot of class tp's attribute whose descriptor the class's lookup
@@ -1014,11 +1021,11 @@ members_alone(PyTypeObject *tp)
 static int
 member_slot(PyTypeObject *tp, PyObject *descr)
 {
-    PyMemberDef *defs[INST_SLOTS_MAX];
+    PyMemberDef *const *defs;
     int s, n;
     if (descr == NULL || Py_TYPE(descr) != &PyMemberDescr_Type)
         return -1;
-    n = class_members(tp, defs);
+    n = class_members(tp, &defs);
     for (s = 0; s < n; s++)
         if (defs[s] == ((PyMemberDescrObject *)descr)->d_member)
             return s;
@@ -1938,6 +1945,13 @@ cimpl_load_type_changed(PyObject *obj, PyObject *name)
     load_type_changed(obj, name, false);
     return PyObject_GetAttr(obj, name);
 }
+/* out[0] the function (1) or the attribute (0) */
+static int
+cimpl_method_type_changed(PyObject *obj, PyObject *name, PyObject *out[])
+{
+    load_type_changed(obj, name, false);
+    return cimpl_get_method(obj, name, out);
+}
 static PyObject *
 cimpl_generic_load_type_changed(PyObject *obj, PyObject *name)
 {
@@ -2475,6 +2489,34 @@ call_hook(PsycoObject *po, PyObject *f, vinfo_t *obj, vinfo_t **args, int n,
 static PyMemberDef *
 slot_member(PyTypeObject *tp, PyObject *descr);
 
+/* A method call's load where the type has changed: ceval's, a function
+   found on the type given as a virtual bound method that the call unpacks */
+static vinfo_t *
+method_type_changed(PsycoObject *po, vinfo_t *obj, vinfo_t *vname)
+{
+    vinfo_array_t *out = array_new(1);
+    vinfo_t *found, *meth, *bound;
+    int r;
+    found = psyco_generic_call(po, cimpl_method_type_changed,
+                               CfCommonIntBoolOrError, "vvA", obj, vname, out);
+    if (found == NULL) {
+        array_release(out);
+        return NULL;
+    }
+    meth = out->items[0];
+    array_release(out);
+    r = runtime_NON_NULL_t(po, found); /* consumes found */
+    if (r < 0) {
+        vinfo_decref(meth, po);
+        return NULL;
+    }
+    if (r == 0)
+        return meth;
+    bound = PsycoMethod_New(meth, obj);
+    vinfo_decref(meth, po);
+    return bound;
+}
+
 /* 'generic' is the function the compiled code calls when the type has
    changed: PyObject_GetAttr from PsycoObject_GetAttr, because the change
    may have given the type a __getattr__ or __getattribute__. */
@@ -2499,9 +2541,13 @@ generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
     int r;
     /* hasattr's lookup: a miss is psyco_vi_Zero(), with no exception */
     bool lookup = generic == (void *)cimpl_lookup_attr;
+    /* a method call's load (getattr_as) */
+    bool method = generic == (void *)cimpl_get_method;
     int flags = lookup ? CfReturnTypePtr | CfNewRef | CfPyErrCheckNull
                        : CfCommonNewRefPyObject;
 
+    if (method)
+        generic = (void *)PyObject_GetAttr;
     if (!is_compiletime(vname->source))
         goto generic;
     name = (PyObject *)CompileTime_Get(vname->source)->value;
@@ -2560,6 +2606,8 @@ generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
             psyco_cs_load_respawn = true;
         }
 #endif
+        if (method)
+            return method_type_changed(po, obj, vname);
         generic = generic == (void *)PyObject_GetAttr
                       ? (void *)cimpl_load_type_changed
                   : generic == (void *)cimpl_lookup_attr
@@ -3959,12 +4007,12 @@ static PyObject *
 own_layout(PyTypeObject *tp)
 {
     PyObject **rec = psyco_record(&own_layouts, tp);
-    PyMemberDef *defs[INST_SLOTS_MAX];
+    PyMemberDef *const *defs;
     int i, n;
     if (*rec == NULL) {
         if ((*rec = PyList_New(0)) == NULL)
             OUT_OF_MEMORY();
-        n = layout_members(tp, defs);
+        n = layout_members(tp, &defs);
     }
     else
         n = 0;
@@ -3983,10 +4031,10 @@ static int
 layout_find(PyTypeObject *tp, PyObject *name)
 {
     PyObject *names;
-    PyMemberDef *defs[INST_SLOTS_MAX];
+    PyMemberDef *const *defs;
     const char *utf8;
     Py_ssize_t i;
-    int n = layout_members(tp, defs);
+    int n = layout_members(tp, &defs);
     if (!instance_has_dict(tp)) {
         utf8 = PyUnicode_AsUTF8(name);
         if (utf8 == NULL) {
@@ -4015,8 +4063,8 @@ layout_find(PyTypeObject *tp, PyObject *name)
 static PyObject *
 layout_name(PyTypeObject *tp, int s)
 {
-    PyMemberDef *defs[INST_SLOTS_MAX];
-    int n = layout_members(tp, defs);
+    PyMemberDef *const *defs;
+    int n = layout_members(tp, &defs);
     if (s >= n && has_managed_values(tp))
         return *le_dict_key_slot(class_keys(tp), s - n);
     return PyList_GET_ITEM(own_layout(tp), s);
@@ -4048,8 +4096,8 @@ static int
 layout_count(PyTypeObject *tp)
 {
     PyObject *names;
-    PyMemberDef *defs[INST_SLOTS_MAX];
-    Py_ssize_t n = layout_members(tp, defs);
+    PyMemberDef *const *defs;
+    Py_ssize_t n = layout_members(tp, &defs);
     if (!instance_has_dict(tp))
         ;
     else if (has_managed_values(tp))
@@ -4377,8 +4425,8 @@ PsycoInstance_AttrNames(PsycoObject *po, vinfo_t *v, PyObject **names)
         return 0;
     /* those in its dict: not members */
     if (instance_has_dict(tp)) {
-        PyMemberDef *defs[INST_SLOTS_MAX];
-        int k = 0, m = layout_members(tp, defs);
+        PyMemberDef *const *defs;
+        int k = 0, m = layout_members(tp, &defs);
         for (s = 0; s < n; s++)
             if (slots[s] >= m)
                 slots[k++] = slots[s];
@@ -4756,14 +4804,14 @@ PsycoInstance_TemplateOk(PyTypeObject *tp)
 #endif
         ;
     PyTypeObject *p = plain_class;
-    PyMemberDef *defs[INST_SLOTS_MAX];
+    PyMemberDef *const *defs;
     Py_ssize_t i;
     bool plain, members;
     if (p == NULL || !(tp->tp_flags & Py_TPFLAGS_HEAPTYPE) ||
         tp->tp_dealloc != p->tp_dealloc)
         return false;
     plain = instance_has_dict(tp) && no_members(tp);
-    members = !plain && class_members(tp, defs) >= 0;
+    members = !plain && class_members(tp, &defs) >= 0;
     if ((tp->tp_flags & Py_TPFLAGS_IS_ABSTRACT) || tp->tp_itemsize != 0 ||
         (plain && (tp->tp_basicsize != p->tp_basicsize ||
                    tp->tp_dictoffset != p->tp_dictoffset ||
@@ -4831,9 +4879,9 @@ static bool
 instance_store_made(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, int s,
                     vinfo_t *v)
 {
-    PyMemberDef *defs[INST_SLOTS_MAX];
+    PyMemberDef *const *defs;
     PyObject *name;
-    if (s < layout_members(tp, defs)) {
+    if (s < layout_members(tp, &defs)) {
         /* its member, which holds nothing yet */
         if (!psyco_put_field_offset(po, obj, SLOT_object, defs[s]->offset, v))
             return false;
@@ -8608,9 +8656,9 @@ static int
 taken_attributes(PyObject *o, PyTypeObject *tp, int *slots, PyObject **values)
 {
     PyObject **dictptr = NULL, *name, *value;
-    PyMemberDef *defs[INST_SLOTS_MAX];
+    PyMemberDef *const *defs;
     Py_ssize_t pos = 0;
-    int n = 0, m, nmembers = layout_members(tp, defs);
+    int n = 0, m, nmembers = layout_members(tp, &defs);
     for (m = 0; m < nmembers; m++) {
         value = *(PyObject **)((char *)o + defs[m]->offset);
         if (value != NULL) {
@@ -8861,8 +8909,8 @@ le_instance_in_members(PyTypeObject *tp)
 DEFINEFN int
 le_instance_members(PyTypeObject *tp)
 {
-    PyMemberDef *defs[INST_SLOTS_MAX];
-    return layout_members(tp, defs);
+    PyMemberDef *const *defs;
+    return layout_members(tp, &defs);
 }
 
 DEFINEFN bool
@@ -8902,14 +8950,10 @@ instance_fill_rest(PyObject *obj, Py_ssize_t s, Py_ssize_t m, PyObject *value)
 static int __attribute__((noinline, cold))
 member_fill(PyObject *obj, Py_ssize_t s, PyObject *value)
 {
-    PyMemberDef *defs[INST_SLOTS_MAX];
-    members_entry_t *e = members_entry(Py_TYPE(obj));
-    int m;
-    if (e != NULL && s < e->n) {
-        *(PyObject **)((char *)obj + e->defs[s]->offset) = value;
-        return 0;
-    }
-    m = layout_members(Py_TYPE(obj), defs);
+    PyMemberDef *const *defs;
+    int m = class_members(Py_TYPE(obj), &defs);
+    if (m < 0)
+        m = 0;
     if (s >= m)
         return instance_fill_rest(obj, s, m, value);
     *(PyObject **)((char *)obj + defs[s]->offset) = value;
@@ -9040,8 +9084,8 @@ mega_slot(unsigned int tag, PyObject *name)
 /* the times the witness was found without a tag */
 static unsigned long mega_renewals = 0;
 
-/* whether the witness has a tag, given it again, with the table emptied
-   first, where every type's tag was taken */
+/* whether the witness has a tag, given it again, with this table and the
+   members table emptied first, where every type's tag was taken */
 static bool
 mega_witness_tagged(void)
 {
@@ -9054,6 +9098,7 @@ mega_witness_tagged(void)
         mega_table[i].tp = NULL;
         Py_CLEAR(mega_table[i].name);
     }
+    for (i = 0; i < MEMBERS_ENTRIES; i++) members_table[i].tp = NULL;
     if (witness_name == NULL &&
         (witness_name = PyUnicode_InternFromString("tag")) == NULL)
         OUT_OF_MEMORY();

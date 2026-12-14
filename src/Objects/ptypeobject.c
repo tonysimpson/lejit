@@ -152,6 +152,45 @@ special_method(PsycoObject *po, PyTypeObject *tp, void *key, PyObject *name,
     return descr == NULL || PyFunction_Check(descr) ? 1 : 0;
 }
 
+/* The wrappers CPython makes of a C class's slots as its special methods
+   (typeobject.c's slotdefs), by name: for each name the metas here look
+   up, the wrapper that calls the slot's C function as the meta would call
+   it, found at start-up from a C class that has one (slot_wrapper_add).
+   Where names share a slot (__setitem__ and __delitem__, an operator and
+   its reflection, the six comparisons), a class defining one of them in
+   Python has the slot function there, and may inherit another from a C
+   class (special_method's 0): that C function is called directly
+   (inherited_slot), through its meta where it has one. */
+typedef struct {
+    PyObject *name;
+    wrapperfunc wrapper;
+    int flags;
+} slot_wrapper_t;
+#define SLOT_WRAPPERS_MAX 64
+static slot_wrapper_t slot_wrappers[SLOT_WRAPPERS_MAX];
+static int n_slot_wrappers;
+
+/* the C function of 'm', the method 'name' that special_method found for
+   the class 'ts', where it is a C class's wrapper of its slot for that
+   name (slot_wrappers) and is for instances of ts, as its call checks;
+   else NULL */
+static void *
+inherited_slot(PyObject *m, PyTypeObject *ts, PyObject *name)
+{
+    PyWrapperDescrObject *d = (PyWrapperDescrObject *)m;
+    int i;
+    if (m == NULL || Py_TYPE(m) != &PyWrapperDescr_Type ||
+        !PyType_IsSubtype(ts, PyDescr_TYPE(d)))
+        return NULL;
+    for (i = 0; i < n_slot_wrappers; i++)
+        if (slot_wrappers[i].name == name)
+            return d->d_base->wrapper == slot_wrappers[i].wrapper &&
+                           d->d_base->flags == slot_wrappers[i].flags
+                       ? d->d_wrapped
+                       : NULL;
+    return NULL;
+}
+
 /* call_unbound(1, f, self, {args}): a direct call of f with self and
    'n' more arguments and the keywords 'kw' (NULL: none), compiled
    separately (see the header) */
@@ -298,6 +337,7 @@ number_step(PsycoObject *po, vinfo_t *r, long no, vinfo_t **saved,
     const number_slot_t *s;
     PyTypeObject *ts, *to;
     PyObject *mo = NULL;
+    void *fo;
     struct inline_step_s next;
     int i;
 
@@ -328,6 +368,16 @@ number_step(PsycoObject *po, vinfo_t *r, long no, vinfo_t **saved,
                 for (i = 0; i < 4; i++) next.saved[i] = saved[i];
                 return psyco_call_with_step(po, mo, other, &self, 1, &next,
                                             inlined);
+            case 0:
+                /* a reflected wrapper calls it with self first */
+                if ((fo = inherited_slot(mo, to, s->rop_name)) == NULL)
+                    break;
+                return number_step(
+                    po,
+                    Psyco_META2(po, fo, CfCommonCheckNotImplemented, "vv",
+                                self, other),
+                    STEP_REFLECTED | (no & ~STEP_KIND & ~STEP_DO_OTHER), saved,
+                    inlined);
             case -1:
                 return NULL;
             default:
@@ -343,10 +393,12 @@ number_step(PsycoObject *po, vinfo_t *r, long no, vinfo_t **saved,
 
 /* m(self, other) or m(other, self) for the slot at 'offset', with the
    step 'no' after it; inlined where the call is the instruction's
-   operator's (PsycoNumber_InlineRest) */
+   operator's (PsycoNumber_InlineRest). Where m is a C class's wrapper,
+   'f' is its C function (inherited_slot), called with self first, as the
+   reflected wrapper calls it too. */
 static vinfo_t *
-number_call(PsycoObject *po, PyObject *m, vinfo_t *self, vinfo_t *other,
-            size_t offset, bool inplace, long no)
+number_call(PsycoObject *po, PyObject *m, void *f, vinfo_t *self,
+            vinfo_t *other, size_t offset, bool inplace, long no)
 {
     void *next = NULL;
     long rest =
@@ -361,7 +413,12 @@ number_call(PsycoObject *po, PyObject *m, vinfo_t *self, vinfo_t *other,
     step.saved[1] = other;
     step.saved[2] = fixed_value(rest);
     step.saved[3] = fixed_value((long)next);
-    if ((no & STEP_KIND) == STEP_REFLECTED)
+    if (f != NULL)
+        r = number_step(
+            po,
+            Psyco_META2(po, f, CfCommonCheckNotImplemented, "vv", self, other),
+            no, step.saved, false);
+    else if ((no & STEP_KIND) == STEP_REFLECTED)
         r = psyco_call_with_step(po, m, other, &self, 1, &step, rest >= 0);
     else
         r = psyco_call_with_step(po, m, self, &other, 1, &step, rest >= 0);
@@ -375,7 +432,7 @@ slot_binary(PsycoObject *po, const number_slot_t *s, vinfo_t *self,
             vinfo_t *other)
 {
     PyTypeObject *ts = Psyco_KnownType(self), *to = Psyco_KnownType(other);
-    void *fs, *fo = NULL;
+    void *fs, *fo = NULL, *self_c = NULL, *other_c = NULL;
     PyObject *ms = NULL, *mo = NULL;
     bool do_other = false, self_has, sub;
     long index = s - number_slots;
@@ -423,6 +480,10 @@ slot_binary(PsycoObject *po, const number_slot_t *s, vinfo_t *self,
                                s->op_name, &ms)) {
             case 1:
                 break;
+            case 0:
+                if ((self_c = inherited_slot(ms, ts, s->op_name)) != NULL)
+                    break;
+                goto generic;
             case -1:
                 return NULL;
             default:
@@ -431,7 +492,7 @@ slot_binary(PsycoObject *po, const number_slot_t *s, vinfo_t *self,
     /* after self's method, its step finds other's */
     if (self_has && ms != NULL)
         return number_call(
-            po, ms, self, other, s->offset, false,
+            po, ms, self_c, self, other, s->offset, false,
             STEP_SELF | (do_other ? STEP_DO_OTHER : 0) | (index << 3));
     if (do_other) {
         switch (special_method(po, to,
@@ -439,13 +500,17 @@ slot_binary(PsycoObject *po, const number_slot_t *s, vinfo_t *self,
                                s->rop_name, &mo)) {
             case 1:
                 break;
+            case 0:
+                if ((other_c = inherited_slot(mo, to, s->rop_name)) != NULL)
+                    break;
+                goto generic;
             case -1:
                 return NULL;
             default:
                 goto generic;
         }
         if (mo != NULL)
-            return number_call(po, mo, self, other, s->offset, false,
+            return number_call(po, mo, other_c, self, other, s->offset, false,
                                STEP_REFLECTED | (index << 3));
     }
     return psyco_vi_NotImplemented();
@@ -463,19 +528,24 @@ slot_inplace(PsycoObject *po, const inplace_slot_t *s, vinfo_t *self,
 {
     PyTypeObject *ts = Psyco_KnownType(self);
     PyObject *m = NULL;
+    void *f = NULL;
     if (ts == NULL || ts->tp_as_number == NULL || po->pr.class_unchecked)
         goto generic;
     switch (special_method(po, ts, (char *)ts->tp_as_number + s->offset,
                            s->op_name, &m)) {
         case 1:
             break;
+        case 0:
+            if ((f = inherited_slot(m, ts, s->op_name)) != NULL)
+                break;
+            goto generic;
         case -1:
             return NULL;
         default:
             goto generic;
     }
     if (m != NULL)
-        return number_call(po, m, self, other, s->offset, true,
+        return number_call(po, m, f, self, other, s->offset, true,
                            STEP_INPLACE | ((long)(s - inplace_slots) << 3));
 generic:
     return psyco_generic_call(po, s->cfunc, CfCommonCheckNotImplemented, "vv",
@@ -489,12 +559,17 @@ slot_unary(PsycoObject *po, const number_slot_t *s, vinfo_t *self)
 {
     PyTypeObject *ts = Psyco_KnownType(self);
     PyObject *m = NULL;
+    void *f;
     if (ts == NULL || ts->tp_as_number == NULL || po->pr.class_unchecked)
         goto generic;
     switch (special_method(po, ts, (char *)ts->tp_as_number + s->offset,
                            s->op_name, &m)) {
         case 1:
             break;
+        case 0:
+            if ((f = inherited_slot(m, ts, s->op_name)) == NULL)
+                goto generic;
+            return Psyco_META1(po, f, CfCommonNewRefPyObject, "v", self);
         case -1:
             return NULL;
         default:
@@ -576,6 +651,7 @@ pslot_tp_richcompare(PsycoObject *po, vinfo_t *self, vinfo_t *other, long op)
     long ne_by_eq = 0;
     bool here;
     int r;
+    void *f;
     if (ts == NULL || op < 0 || op > 5 || po->pr.class_unchecked)
         goto generic;
     r = special_method(po, ts, (char *)&ts->tp_richcompare + op,
@@ -596,6 +672,13 @@ pslot_tp_richcompare(PsycoObject *po, vinfo_t *self, vinfo_t *other, long op)
     }
     if (r < 0)
         return NULL;
+    if (r == 0 && !ne_by_eq) {
+        /* each comparison's wrapper passes its own op */
+        if ((f = inherited_slot(m, ts, richcmp_name[op])) == NULL)
+            goto generic;
+        return Psyco_META3(po, f, CfCommonCheckNotImplemented, "vvl", self,
+                           other, op);
+    }
     if (r != 1)
         goto generic;
     if (m == NULL)
@@ -640,12 +723,17 @@ pslot_mp_subscript(PsycoObject *po, vinfo_t *self, vinfo_t *key)
 {
     PyTypeObject *ts = Psyco_KnownType(self);
     PyObject *m = NULL;
+    void *f;
     if (ts == NULL || ts->tp_as_mapping == NULL || po->pr.class_unchecked)
         goto generic;
     switch (special_method(po, ts, &ts->tp_as_mapping->mp_subscript,
                            getitem_name, &m)) {
         case 1:
             break;
+        case 0:
+            if ((f = inherited_slot(m, ts, getitem_name)) == NULL)
+                goto generic;
+            return Psyco_META2(po, f, CfCommonNewRefPyObject, "vv", self, key);
         case -1:
             return NULL;
         default:
@@ -674,12 +762,18 @@ pslot_tp_call(PsycoObject *po, vinfo_t *self, vinfo_t *args, vinfo_t *kw)
 {
     PyTypeObject *ts = Psyco_KnownType(self);
     PyObject *m = NULL;
+    void *f;
     int n = PsycoTuple_Load(args);
     if (ts == NULL || n < 0 || po->pr.class_unchecked)
         goto generic;
     switch (special_method(po, ts, &ts->tp_call, call_name, &m)) {
         case 1:
             break;
+        case 0:
+            if ((f = inherited_slot(m, ts, call_name)) == NULL)
+                goto generic;
+            return Psyco_META3(po, f, CfCommonNewRefPyObject, "vvv", self,
+                               args, kw);
         case -1:
             return NULL;
         default:
@@ -729,11 +823,16 @@ pslot_tp_iter(PsycoObject *po, vinfo_t *self)
     PyObject *m = NULL;
     struct inline_step_s step;
     vinfo_t *r;
+    void *f;
     if (ts == NULL || po->pr.class_unchecked)
         goto generic;
     switch (special_method(po, ts, &ts->tp_iter, iter_name, &m)) {
         case 1:
             break;
+        case 0:
+            if ((f = inherited_slot(m, ts, iter_name)) == NULL)
+                goto generic;
+            return Psyco_META1(po, f, CfCommonNewRefPyObject, "v", self);
         case -1:
             return NULL;
         default:
@@ -777,11 +876,17 @@ pslot_tp_iternext(PsycoObject *po, vinfo_t *self)
     PyObject *m = NULL;
     struct inline_step_s step;
     bool here;
+    void *f;
     if (ts == NULL || po->pr.class_unchecked)
         goto generic;
     switch (special_method(po, ts, &ts->tp_iternext, next_name, &m)) {
         case 1:
             break;
+        case 0:
+            /* its end without StopIteration, which the wrapper sets */
+            if ((f = inherited_slot(m, ts, next_name)) == NULL)
+                goto generic;
+            return Psyco_META1(po, f, CfCommonIterNext, "v", self);
         case -1:
             return NULL;
         default:
@@ -804,47 +909,28 @@ generic:
                               "v", self);
 }
 
-/* the wrappers CPython makes of an mp_ass_subscript for __setitem__ and
-   __delitem__ (typeobject.c's wrap_objobjargproc and wrap_delitem) */
-static wrapperfunc wrap_setitem, wrap_delitem;
-
-/* 'm', a class's __setitem__ or __delitem__ (as 'value' is NULL), where it
-   is a C class's wrapper of its mp_ass_subscript for an instance of 'ts',
-   such as dict's past collections.Counter's own __delitem__: that C
-   function, which the wrapper would call with these arguments */
-static objobjargproc
-inherited_ass_subscript(PyObject *m, PyTypeObject *ts, vinfo_t *value)
-{
-    PyWrapperDescrObject *d = (PyWrapperDescrObject *)m;
-    wrapperfunc want = value != NULL ? wrap_setitem : wrap_delitem;
-    if (m == NULL || Py_TYPE(m) != &PyWrapperDescr_Type || want == NULL ||
-        d->d_base->wrapper != want ||
-        (d->d_base->flags & PyWrapperFlag_KEYWORDS) ||
-        !PyType_IsSubtype(ts, PyDescr_TYPE(d)))
-        return NULL;
-    return (objobjargproc)d->d_wrapped;
-}
-
 static vinfo_t *
 pslot_mp_ass_subscript(PsycoObject *po, vinfo_t *self, vinfo_t *key,
                        vinfo_t *value)
 {
     PyTypeObject *ts = Psyco_KnownType(self);
     PyObject *m = NULL;
+    PyObject *name = value == NULL ? delitem_name : setitem_name;
     vinfo_t *args[2], *r;
     struct inline_step_s step;
-    objobjargproc f;
+    void *f;
     if (ts == NULL || ts->tp_as_mapping == NULL || po->pr.class_unchecked)
         goto generic;
     switch (special_method(
         po, ts, (char *)&ts->tp_as_mapping->mp_ass_subscript + (value == NULL),
-        value == NULL ? delitem_name : setitem_name, &m)) {
+        name, &m)) {
         case 1:
             break;
         case -1:
             return NULL;
         case 0:
-            if ((f = inherited_ass_subscript(m, ts, value)) == NULL)
+            /* __delitem__'s wrapper passes a NULL value */
+            if ((f = inherited_slot(m, ts, name)) == NULL)
                 goto generic;
             if (value == NULL)
                 return Psyco_META3(po, f, CfCommonIntZeroOk, "vvl", self, key,
@@ -962,12 +1048,17 @@ pslot_sq_length(PsycoObject *po, vinfo_t *self)
     PyTypeObject *ts = Psyco_KnownType(self);
     PyObject *m = NULL;
     struct inline_step_s step;
+    void *f;
     if (ts == NULL || ts->tp_as_sequence == NULL || po->pr.class_unchecked)
         goto generic;
     switch (
         special_method(po, ts, &ts->tp_as_sequence->sq_length, len_name, &m)) {
         case 1:
             break;
+        case 0:
+            if ((f = inherited_slot(m, ts, len_name)) == NULL)
+                goto generic;
+            return Psyco_META1(po, f, CfCommonPySSizeTResult, "v", self);
         case -1:
             return NULL;
         default:
@@ -1317,12 +1408,17 @@ pslot_nb_bool(PsycoObject *po, vinfo_t *self)
     PyTypeObject *ts = Psyco_KnownType(self);
     PyObject *m = NULL;
     struct inline_step_s step;
+    void *f;
     if (ts == NULL || ts->tp_as_number == NULL || po->pr.class_unchecked)
         goto generic;
     switch (
         special_method(po, ts, &ts->tp_as_number->nb_bool, bool_name, &m)) {
         case 1:
             break;
+        case 0:
+            if ((f = inherited_slot(m, ts, bool_name)) == NULL)
+                goto generic;
+            return Psyco_META1(po, f, CfCommonInquiry, "v", self);
         case -1:
             return NULL;
         default:
@@ -1382,6 +1478,7 @@ pslot_sq_contains(PsycoObject *po, vinfo_t *self, vinfo_t *value)
     PyObject *m = NULL;
     struct inline_step_s step;
     bool here;
+    void *f;
     if (ts == NULL || ts->tp_as_sequence == NULL || po->pr.class_unchecked)
         goto generic;
     switch (special_method(po, ts, &ts->tp_as_sequence->sq_contains,
@@ -1389,6 +1486,9 @@ pslot_sq_contains(PsycoObject *po, vinfo_t *self, vinfo_t *value)
         case 1:
             break;
         case 0:
+            if ((f = inherited_slot(m, ts, contains_name)) != NULL)
+                return Psyco_META2(po, f, CfCommonIntBoolOrError, "vv", self,
+                                   value);
             if (m != Py_None)
                 goto generic;
             PycException_SetTypeFormat(po, PyExc_TypeError,
@@ -1499,12 +1599,16 @@ pslot_tp_hash(PsycoObject *po, vinfo_t *self)
     PyTypeObject *ts = Psyco_KnownType(self);
     PyObject *m = NULL;
     struct inline_step_s step;
+    void *f;
     if (ts == NULL || po->pr.class_unchecked)
         goto generic;
     switch (special_method(po, ts, &ts->tp_hash, hash_name, &m)) {
         case 1:
             break;
         case 0:
+            if ((f = inherited_slot(m, ts, hash_name)) != NULL)
+                return Psyco_META1(po, f, CfReturnTypeLong | CfPyErrIfMinus1,
+                                   "v", self);
             if (m != Py_None)
                 goto generic;
             return unhashable(po, ts);
@@ -2268,6 +2372,22 @@ done:
     return f;
 }
 
+/* 'name' (one of the names above) as a C class's wrapper of its slot,
+   which calls its C function as tp's method 'like' does */
+static void
+slot_wrapper_add(PyObject *name, PyTypeObject *tp, const char *like)
+{
+    PyObject *w = PyDict_GetItemString(le_type_dict(tp), like);
+    slot_wrapper_t *e = &slot_wrappers[n_slot_wrappers];
+    if (w == NULL || Py_TYPE(w) != &PyWrapperDescr_Type ||
+        n_slot_wrappers == SLOT_WRAPPERS_MAX)
+        return;
+    e->name = name;
+    e->wrapper = ((PyWrapperDescrObject *)w)->d_base->wrapper;
+    e->flags = ((PyWrapperDescrObject *)w)->d_base->flags;
+    n_slot_wrappers++;
+}
+
 INITIALIZATIONFN
 void
 psy_typeobject_init(void)
@@ -2326,15 +2446,6 @@ psy_typeobject_init(void)
         Psyco_DefineMeta(slot_mp_subscript, pslot_mp_subscript);
     if (slot_mp_ass_subscript != NULL)
         Psyco_DefineMeta(slot_mp_ass_subscript, pslot_mp_ass_subscript);
-    {
-        PyObject *dd = le_type_dict(&PyDict_Type), *w;
-        w = PyDict_GetItemString(dd, "__setitem__");
-        if (w != NULL && Py_TYPE(w) == &PyWrapperDescr_Type)
-            wrap_setitem = ((PyWrapperDescrObject *)w)->d_base->wrapper;
-        w = PyDict_GetItemString(dd, "__delitem__");
-        if (w != NULL && Py_TYPE(w) == &PyWrapperDescr_Type)
-            wrap_delitem = ((PyWrapperDescrObject *)w)->d_base->wrapper;
-    }
     call_name = slot_name("__call__");
     slot_tp_call = t->tp_call;
     if (slot_tp_call != NULL)
@@ -2369,6 +2480,29 @@ psy_typeobject_init(void)
     if (slot_tp_hash != NULL)
         Psyco_DefineMeta(slot_tp_hash, pslot_tp_hash);
     Psyco_DefineMeta(PyObject_HashNotImplemented, phash_not_implemented);
+    for (i = 0; i < N_NUMBER_SLOTS; i++) {
+        number_slot_t *s = &number_slots[i];
+        if (s->rop_name == NULL)
+            slot_wrapper_add(s->op_name, &PyLong_Type, "__neg__");
+        else {
+            slot_wrapper_add(s->op_name, &PyLong_Type, "__add__");
+            slot_wrapper_add(s->rop_name, &PyLong_Type, "__radd__");
+        }
+    }
+    for (i = 0; i < N_INPLACE_SLOTS; i++)
+        slot_wrapper_add(inplace_slots[i].op_name, &PySet_Type, "__ior__");
+    for (i = 0; i < 6; i++)
+        slot_wrapper_add(richcmp_name[i], &PyLong_Type, richcmp_names[i]);
+    slot_wrapper_add(getitem_name, &PyTuple_Type, "__getitem__");
+    slot_wrapper_add(setitem_name, &PyDict_Type, "__setitem__");
+    slot_wrapper_add(delitem_name, &PyDict_Type, "__delitem__");
+    slot_wrapper_add(call_name, &PyType_Type, "__call__");
+    slot_wrapper_add(iter_name, &PyList_Type, "__iter__");
+    slot_wrapper_add(next_name, &PyTupleIter_Type, "__next__");
+    slot_wrapper_add(len_name, &PyList_Type, "__len__");
+    slot_wrapper_add(bool_name, &PyLong_Type, "__bool__");
+    slot_wrapper_add(contains_name, &PyTuple_Type, "__contains__");
+    slot_wrapper_add(hash_name, &PyLong_Type, "__hash__");
     psyco_slot_tp_getattr_hook = t->tp_getattro;
     psyco_slot_tp_getattro = probe_getattro();
     psyco_slot_tp_setattro = t->tp_setattro;

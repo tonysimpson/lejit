@@ -370,15 +370,6 @@ def tracing(n):
     return r, events
 
 
-def _c_shares_count():
-    try:
-        import lejit._core
-    except ImportError:
-        return False
-    return not dict(lejit._core._build['features']).get(
-        'LE_HAS_PY_RECURSION_REMAINING')
-
-
 CASES = [
     ('consumers', [(5,), (0,)], {}),
     ('empty', [(0,)], {}),
@@ -398,10 +389,7 @@ CASES = [
     ('passed_twice', [(3,)], {}),
     ('names', [(3,)], {}),
     ('recursion_limit', [(30,), (100000,)], {}),
-    ('recursion_edge', [(0,)],
-     {'xfail': "the remembered walk can count too few levels, so "
-               "RecursionError comes past the limit"} if _c_shares_count()
-     else {}),
+    ('recursion_edge', [(0,)], {}),
     ('many_types', [(2,)], {}),
     ('tracing', [(4,)], {}),
 ]
