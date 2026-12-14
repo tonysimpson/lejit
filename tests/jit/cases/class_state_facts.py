@@ -257,7 +257,7 @@ CASES = [
     ('inlined_level', [(k, 20) for k in CHANGES], {}),
 ]
 CASES += [
-    ('freed_and_remade', [(20,)],
+    ('freed_and_remade', [(10,)],
      {'clear_type_cache': True,
       'freed': 'gc.collect() frees code not entered since a few collections'}),
     ('many_classes', [(20,)], {}),

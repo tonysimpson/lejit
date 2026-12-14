@@ -802,8 +802,8 @@ PsycoObject_LookupAttr(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name)
      address depends on);
    - the kind is read through the log (LE_LOG_READ), so a replay compiles
      the kind the compile did, which the type may no longer give: a replay
-     must not set the shared guard, but checks it as it is, which holds
-     only while the type gives that kind (load_type_changed).
+     must not set the shared guard, and checks one that never holds or,
+     where class spots are made, the shared one as it is (replay_guard).
    - A descriptor whose type is a heap type could gain or lose
      __get__/__set__ without the guard seeing it: the compiled code checks
      for __set__, and its __get__ is CPython's (load_kind).
@@ -2072,6 +2072,32 @@ load_guard(PyTypeObject *tp, PyObject *name, PyObject *kind, bool create)
     return g;
 }
 
+/* The guard of a load of kind 'kind', set to the type as it is now, but
+   in a replay, which compiles the kind its compile did: where class spots
+   are made, past its respawn point the path a replay compiles goes on with
+   the class changed (class_spot_or_check), so it checks the shared guard
+   as it is, never setting it; tags are never given again there. Elsewhere
+   a tag may be given again to another state (CPython 3.7-3.10 empty the
+   type cache so): 'never', a guard that never holds. */
+static void
+load_guard_set(attr_guard_t *guard, PyTypeObject *tp);
+static load_guard_t *
+replay_guard(PsycoObject *po, PyTypeObject *tp, PyObject *name, PyObject *kind,
+             load_guard_t *never)
+{
+    load_guard_t *guard;
+    if (is_respawning(po)) {
+#if LE_CLASS_SPOTS
+        if (le_class_watcher >= 0)
+            return load_guard(tp, name, kind, true);
+#endif
+        return never;
+    }
+    guard = load_guard(tp, name, kind, true);
+    load_guard_set(&guard->guard, tp);
+    return guard;
+}
+
 /* the guard takes the type as it is now (load_kind assigned the tag) */
 static void
 load_guard_set(attr_guard_t *guard, PyTypeObject *tp)
@@ -2771,6 +2797,7 @@ method_type_changed(PsycoObject *po, vinfo_t *obj, vinfo_t *vname)
 static vinfo_t *
 generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
 {
+    static load_guard_t respawn_guard; /* never valid */
     PyTypeObject *tp;
     PyObject *name, *descr;
     struct {
@@ -2833,11 +2860,7 @@ generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
        compile the guard on from there */
     if (PsycoInstance_IsCompact(obj) && !take_back_at(po, obj, name))
         return NULL;
-    /* a replay checks the shared guard too: past its respawn point, the
-       path it compiles for a class that changed goes on with it */
-    guard = load_guard(tp, name, kind.descr, true);
-    if (!is_respawning(po))
-        load_guard_set(&guard->guard, tp);
+    guard = replay_guard(po, tp, name, kind.descr, &respawn_guard);
 #if LE_CODESTATS
     if (!is_respawning(po))
         psyco_cs_load[0]++;
@@ -3182,14 +3205,12 @@ class_getattr(PsycoObject *po, vinfo_t *vcls, vinfo_t *vname)
     load_guard_t *guard;
     condition_code_t cc;
     void *generic = PyObject_GetAttr;
+    static load_guard_t respawn_guard; /* never valid */
 
     enable_version_tag(cls);
     descr = class_load_kind(cls, name);
     LE_LOG_READ(po, descr, type_witness(cls));
-    /* as generic_getattr's */
-    guard = load_guard(cls, name, CLASS_KIND(descr), true);
-    if (!is_respawning(po))
-        load_guard_set(&guard->guard, cls);
+    guard = replay_guard(po, cls, name, CLASS_KIND(descr), &respawn_guard);
     cc = type_changed(po, cls, &guard->guard);
     if (cc == CC_ERROR)
         return NULL;
