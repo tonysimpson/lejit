@@ -2776,14 +2776,20 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
     if (!inlining || !standin) {
         bool refused, entered = true;
         int checked;
-        vinfo_t *vts = load_tstate(po);
-        if (vts == NULL) {
+        /* the thread state, loaded where a test reads it: a frame inlined
+           in an inlined frame, which has no eval breaker test, reads it
+           only on its rare paths where an eval hook has a setter */
+        vinfo_t *vts = NULL;
+        if ((!LE_HAS_EVAL_FRAME_SETTER || !inlining || !po->pr.inline_depth) &&
+            (vts = load_tstate(po)) == NULL) {
             array_delete(fncall.inputvinfos, po);
             vinfo_decref(vbuiltins, po);
             return NULL;
         }
         checked = call_checked(po, vts);
         if (checked < 0)
+            refused = true, entered = false;
+        else if (checked && vts == NULL && (vts = load_tstate(po)) == NULL)
             refused = true, entered = false;
         else if (checked)
             refused = direct_call_refused(po, vts, co);
@@ -2846,7 +2852,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
            the call (psyco_call_psyco) */
         if (!refused && entered && !inlining)
             entered = c_level_enter(po, vts, through_c);
-        vinfo_decref(vts, po);
+        vinfo_xdecref(vts, po);
         if (refused || !entered) {
             array_delete(fncall.inputvinfos, po);
             vinfo_decref(vbuiltins, po);
