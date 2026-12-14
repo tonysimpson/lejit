@@ -929,9 +929,6 @@ pfunction_call(PsycoObject *po, vinfo_t *func, vinfo_t *arg, vinfo_t *kw)
                     return NULL;
                 if (r == 0)
                     goto fallback;
-                /* its defaults are its own: positional calls only */
-                if (keywords)
-                    goto fallback;
                 now = psyco_get_field(po, func, FUNC_code_now);
                 if (now == NULL)
                     return NULL;
@@ -951,7 +948,8 @@ pfunction_call(PsycoObject *po, vinfo_t *func, vinfo_t *arg, vinfo_t *kw)
                         return NULL;
                 }
 #endif
-                return psyco_call_closure(po, func, (PyCodeObject *)c, arg);
+                return psyco_call_closure(po, func, (PyCodeObject *)c, arg,
+                                          kw);
             }
         }
         switch (psyco_pyobj_atcompiletime_mega(po, func, &f)) {
