@@ -4,7 +4,8 @@
 # NotImplemented the reflected method of the other operand runs, then
 # ==/!='s identity or CPython's TypeError. __bool__ in a truth test (if,
 # while, not): its bool decides, and a result that isn't one raises
-# CPython's TypeError. A property's getter in the load: its result is the
+# CPython's TypeError. != of a class with only __eq__: object.__ne__
+# inverts its result's truth, NotImplemented passing through. A property's getter in the load: its result is the
 # attribute, called where the load is a method call's, and an
 # AttributeError it raises is the load's. __setitem__ and __delitem__ in
 # the store and the delete, slices included. A with's __enter__ and
@@ -241,7 +242,51 @@ def managers(n):
     return r, r2, log
 
 
+class OnlyEq:
+    def __init__(self, v):
+        self.v = v
+
+    def __eq__(self, o):
+        if self.v == 'ni':
+            return NotImplemented
+        if self.v == 'raise':
+            raise KeyError('eq')
+        if self.v == 'badbool':
+            return BadBool()
+        if self.v == 'num':
+            return o.v if isinstance(o, OnlyEq) else 0
+        return isinstance(o, OnlyEq) and self.v == o.v
+
+    __hash__ = None
+
+
+class BadBool:
+    def __bool__(self):
+        raise ValueError('truth')
+
+
+class NeSub(OnlyEq):
+    def __ne__(self, o):
+        return 'sub ne'
+
+
+def not_equals(n):
+    out = []
+    vals = [OnlyEq(1), OnlyEq(2), OnlyEq('ni'), OnlyEq('num'), OnlyEq(0),
+            OnlyEq('raise'), OnlyEq('badbool'), NeSub(1), 3]
+    for i in range(n):
+        for a in vals:
+            for b in vals:
+                try:
+                    r = a != b
+                    out.append((r, 'if' if a != b else 'else'))
+                except (KeyError, ValueError) as e:
+                    out.append((type(e).__name__, str(e)))
+    return out
+
+
 CASES = [
+    ('not_equals', [(2,)], {}),
     ('managers', [(6,)], {}),
     ('item_stores', [(7,)], {}),
     ('properties', [(12,)], {}),

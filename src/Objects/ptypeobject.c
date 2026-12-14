@@ -111,6 +111,8 @@ static inplace_slot_t inplace_slots[] = {
 static const char *const richcmp_names[] = {"__lt__", "__le__", "__eq__",
                                             "__ne__", "__gt__", "__ge__"};
 static PyObject *richcmp_name[6], *init_name;
+/* object.__ne__, which inverts __eq__ (object_richcompare) */
+static PyObject *object_ne;
 static richcmpfunc slot_tp_richcompare;
 
 /* The special method 'name' of tp (a heap type, through whose slot the
@@ -506,6 +508,8 @@ generic:
    what the instruction pushes, the rest of do_richcompare run where the
    method declined ('no' the op, and STEP_TO_BOOL) */
 #define STEP_TO_BOOL 8
+/* the method is __eq__ for object.__ne__, which inverts its result */
+#define STEP_NE_BY_EQ 16
 static vinfo_t *
 result_truth(PsycoObject *po, vinfo_t *r);
 
@@ -516,6 +520,15 @@ richcompare_step(PsycoObject *po, vinfo_t *r, long no, vinfo_t **saved,
     vinfo_t *t, *b;
     condition_code_t cc;
     r = not_implemented(po, r);
+    if (r != NULL && (no & STEP_NE_BY_EQ) && !IS_NOTIMPLEMENTED(r)) {
+        t = result_truth(po, r);
+        if (t == NULL)
+            return NULL;
+        cc = integer_non_null(po, t);
+        b = cc == CC_ERROR ? NULL : PsycoBool_FromCondition(po, INVERT_CC(cc));
+        vinfo_decref(t, po);
+        return b;
+    }
     if (!inlined || r == NULL)
         return r;
     if (IS_NOTIMPLEMENTED(r)) {
@@ -543,6 +556,7 @@ pslot_tp_richcompare(PsycoObject *po, vinfo_t *self, vinfo_t *other, long op)
     PyTypeObject *ts = Psyco_KnownType(self);
     PyObject *m = NULL;
     struct inline_step_s step;
+    long ne_by_eq = 0;
     if (ts == NULL || op < 0 || op > 5 || po->pr.class_unchecked)
         goto generic;
     switch (special_method(po, ts, (char *)&ts->tp_richcompare + op,
@@ -551,6 +565,27 @@ pslot_tp_richcompare(PsycoObject *po, vinfo_t *self, vinfo_t *other, long op)
             break;
         case -1:
             return NULL;
+        case 0:
+            /* object.__ne__: not of the class's __eq__ (object_richcompare
+               calls the type's slot, this one) */
+            if (op == Py_NE && m == object_ne && object_ne != NULL) {
+                switch (special_method(po, ts,
+                                       (char *)&ts->tp_richcompare + Py_EQ,
+                                       richcmp_name[Py_EQ], &m)) {
+                    case 1:
+                        if (m != NULL)
+                            break;
+                        /* fall through */
+                    case 0:
+                    case 2:
+                        goto generic;
+                    default:
+                        return NULL;
+                }
+                ne_by_eq = STEP_NE_BY_EQ;
+                break;
+            }
+            goto generic;
         default:
             goto generic;
     }
@@ -558,7 +593,7 @@ pslot_tp_richcompare(PsycoObject *po, vinfo_t *self, vinfo_t *other, long op)
         return psyco_vi_NotImplemented();
     step.fn = richcompare_step;
     step.no =
-        op |
+        op | ne_by_eq |
         ((po->pr.inline_tail & LE_INLINE_CONT_TO_BOOL) ? STEP_TO_BOOL : 0);
     step.nsaved = 2;
     step.saved[0] = self;
@@ -2278,6 +2313,7 @@ psy_typeobject_init(void)
                 Psyco_DefineMeta(tp_new_wrapper, ptp_new_wrapper_fast);
         }
     }
+    object_ne = _PyType_Lookup(&PyBaseObject_Type, richcmp_name[Py_NE]);
     slot_tp_richcompare = t->tp_richcompare;
     if (slot_tp_richcompare != NULL)
         Psyco_DefineMeta(slot_tp_richcompare, pslot_tp_richcompare);
