@@ -10401,6 +10401,7 @@ le_gen_refs(le_gen_words_t *w, void (*give)(PyObject *))
     int state = le_gen_state(w->call), i, k;
     char *base;
     le_call_record_t *r;
+    rec_slots_t *e;
     le_frame_rec_t *fr;
     le_frame_t *frame;
     /* a running one's body: the frame objects its record holds, and, where
@@ -10425,7 +10426,19 @@ le_gen_refs(le_gen_words_t *w, void (*give)(PyObject *))
     else
         r = le_gen_record(w);
     base = LE_GEN_FRAME_BASE(w->stack);
-    if (r != NULL) {
+    if (r != NULL && (e = record_slots(r)) != NULL) {
+        char *data = le_record_data(r, base);
+        for (i = 0; i < e->n; i++) {
+            void *value = *(void **)(data + e->slots[i].off);
+            if (!e->slots[i].owned || value == NULL)
+                continue;
+            if (e->slots[i].form == LE_FORM_COMPACT)
+                give((PyObject *)((uintptr_t)value | LE_COMPACT_TAG));
+            else
+                give((PyObject *)value);
+        }
+    }
+    else if (r != NULL) {
         frame_values_t fv = {NULL, 0, 0, false};
         record_values(r, base, &fv);
         /* what it counts; a block it holds uncounted something else
