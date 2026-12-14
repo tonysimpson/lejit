@@ -1552,7 +1552,7 @@ PsycoUnicode_BuildString(PsycoObject *po, vinfo_t **items, int n,
                          vinfo_t **result)
 {
     parts_t P = {.n = 0, .whole = 0};
-    int i, r;
+    int i, r = 1;
     if (n == 1) {
         if (Psyco_KnownType(items[0]) != &PyUnicode_Type)
             return 0;
@@ -1562,6 +1562,30 @@ PsycoUnicode_BuildString(PsycoObject *po, vinfo_t **items, int n,
     }
     if (n > PARTS_MAX)
         return 0;
+    /* a grown str first grows on, where a constant part not empty makes
+       the result a new string, as CPython's join gives */
+    if (is_strbuf(items[0])) {
+        bool grows = false;
+        for (i = 1; i < n; i++)
+            if (is_compiletime(items[i]->source) &&
+                PyUnicode_GET_LENGTH(
+                    (PyObject *)CompileTime_Get(items[i]->source)->value) > 0)
+                grows = true;
+        for (i = 1; i < n && grows; i++)
+            if ((r = parts_add(po, &P, items[i], MODE_JOIN,
+                               &PyUnicode_Type)) <= 0)
+                break;
+        if (grows && i == n) {
+            *result = strbuf_append(po, items[0]->array->items[iBUF_OBJ],
+                                    items[0]->array->items[iUNICODE_LENGTH],
+                                    &P, false, true);
+            return *result == NULL ? -1 : 1;
+        }
+        parts_clear(po, &P);
+        P.whole = 0;
+        if (grows && r < 0)
+            return -1;
+    }
     for (i = 0; i < n; i++)
         if ((r = parts_add(po, &P, items[i], MODE_JOIN, &PyUnicode_Type)) <= 0)
             break;
