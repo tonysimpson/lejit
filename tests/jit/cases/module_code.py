@@ -37,6 +37,18 @@ def poke(ns, i):
 ''', poker.__dict__)
 sys.modules['le_poker'] = poker
 
+# a class module code changes while it runs, handing it off to ceval
+handed = types.ModuleType('le_handed')
+exec('''
+class Changed:
+    def one(self):
+        return 1
+    def two(self):
+        return 2
+    m = one
+''', handed.__dict__)
+sys.modules['le_handed'] = handed
+
 G = {}
 
 
@@ -439,6 +451,30 @@ def another_module_keeps_its_names():
 
 another_module_keeps_its_names.compiled_code = INLINED_LOOP
 
+# handed off while its code holds the frame object of a traceback entry:
+# ceval goes on in that object, storing its names in the same dict
+module('stores_after_handoff', '''
+import sys
+from le_handed import Changed
+o = Changed()
+try:
+    raise ValueError(1)
+except ValueError:
+    tb = sys.exc_info()[2]
+before = o.m()
+Changed.m = Changed.two
+after = o.m()
+Changed.m = Changed.one
+class Made:
+    x = after
+f = tb.tb_frame
+del tb
+result = (before, after, Made.x, f.f_locals is globals(),
+          f.f_globals is globals(), f.f_locals.get('after'))
+del f
+''')
+
+
 CASES = [
     ('numeric_loop', [()], {}),
     ('string_loop', [()], {}),
@@ -477,4 +513,5 @@ CASES = [
      {}),
     ('inlined_functions_keep_module_names', [()] * 3, {}),
     ('another_module_keeps_its_names', [()] * 3, {}),
+    ('stores_after_handoff', [()] * 3, {}),
 ]

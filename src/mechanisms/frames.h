@@ -295,6 +295,13 @@ le_frame_locals(le_frame_t *f)
 {
     return f->f_locals;
 }
+/* the frame holds a reference to that mapping: the old one goes */
+static inline void
+le_frame_set_locals(le_frame_t *f, PyObject *locals)
+{
+    Py_XINCREF(locals);
+    Py_XSETREF(f->f_locals, locals);
+}
 #if LE_HAS_GET_ITER_INDEX
 /* ceval's GET_ITER leaves an exact list, tuple, str or bytes itself, with
    its index (a tagged int) above it, where compiled code holds a real
@@ -850,6 +857,13 @@ static inline PyObject *
 le_frame_locals(le_frame_t *f)
 {
     return f->f_locals;
+}
+/* the frame holds a reference to that mapping: the old one goes */
+static inline void
+le_frame_set_locals(le_frame_t *f, PyObject *locals)
+{
+    Py_XINCREF(locals);
+    Py_XSETREF(f->f_locals, locals);
 }
 /* the argument words compiled code runs on, owned by the frame */
 static inline PyObject **
