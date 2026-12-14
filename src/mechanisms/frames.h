@@ -476,7 +476,7 @@ le_pyframe_unmark_running(PyFrameObject *f, int old)
     f->f_frame->owner = (char)old;
 }
 /* ceval is to run the frame object's frame itself, as the thread's
-   innermost (frames.c:psyco_resume_run): ceval links it to the thread's
+   innermost (frames.c:resume_eval): ceval links it to the thread's
    innermost, so the frame compiled code runs, if it is that one, is
    unlinked first; a frame object's own frame runs as kept frames do
    (le_pyframe_set_executing). What this returns goes to
@@ -699,7 +699,7 @@ le_gen_frame_pause(le_frame_t *f, int lasti, int nstack)
 #endif
 }
 /* The generator 'gen', whose frame is a frame object's (frames.c:
-   psyco_resume_run_coro), whose body has returned or raised in ceval, is
+   gen_level_begin), whose body has returned or raised in ceval, is
    closed as gen_send_ex closes it: its frame goes back to the frame
    object, which keeps the words, as for a frame that outlives its run
    (frame.c:take_ownership), and the generator's reference to the frame
@@ -1073,7 +1073,7 @@ le_pyframe_set_executing(PyFrameObject *f, int on)
     if (f->f_gen == NULL)
         le_frame_set_executing(f, on);
 }
-/* ceval is to run the frame object itself (frames.c:psyco_resume_run),
+/* ceval is to run the frame object itself (frames.c:resume_eval),
    which needs nothing first: ceval links it and puts back the thread's
    innermost as its f_back */
 static inline int
@@ -1191,7 +1191,7 @@ le_frame_push_room(PyThreadState *ts, int size)
 }
 
 /* ceval runs frame object f's frame on from where it is to its end and
-   clears and pops it (frames.c:psyco_resume_run). The thread's frame (the
+   clears and pops it (frames.c:resume_eval). The thread's frame (the
    real frame LeCode_Run runs) runs as it is. A frame object's own frame,
    which ceval would end as a generator's, moves for the run to a frame on
    the thread's data stack: ceval's clear gives it back to the frame

@@ -96,7 +96,7 @@ run_enter(PyThreadState *tstate, FrameRuntime *fr, le_frame_t *f)
 }
 
 /* ceval ran the real frame of the run 'fr' on and popped it (frames.c:
-   psyco_resume_run), which left the run with no frame */
+   resume_eval), which left the run with no frame */
 static inline bool
 run_popped(const FrameRuntime *fr)
 {
@@ -217,7 +217,7 @@ le_run_frameless(PyThreadState *tstate, PyObject *codebuf,
 #if LE_HAS_EVAL_FRAME_POPS
 /* ceval instruments code for sys.monitoring as a frame of it starts
    (RESUME) or has an exception thrown in, so a frame resumed past RESUME
-   (frames.c:psyco_resume_run) would run code that gives no events: a frame
+   (frames.c:le_handoff_returned) would run code that gives no events: a frame
    of the same code is ended before its first instruction by a throw
    (le_frame_throw_out), which instruments the code. 'f' is a frame of
    it. */

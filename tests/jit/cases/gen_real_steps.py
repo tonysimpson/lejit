@@ -32,26 +32,30 @@ def from_c(n):
     return out
 
 
+def interpreted_outer(inner):
+    # it names locals, so LeJIT leaves it to ceval
+    # (mergepoints.c:loads_frame_locals_builtin): CPython's own bytecode
+    # steps the inner generator compiled code made
+    if inner is None:
+        locals()
+    r = yield from inner
+    yield ('returned', r)
+
+
 def interpreted_yield_from(n):
-    # the outer one is the interpreter's, from exec, so CPython's own
-    # bytecode steps the inner one made by compiled code
     out = []
-    ns = {}
-    exec('def outer(inner):\n'
-         '    r = yield from inner\n'
-         '    yield ("returned", r)\n', ns)
     for i in range(n):
         def inner():
             x = yield 1
             y = yield x
             return y
 
-        gen = ns['outer'](inner())
+        gen = interpreted_outer(inner())
         out.append(next(gen))
         out.append(gen.send('a'))
         out.append(gen.send('b'))
         out.append(caught(lambda: next(gen)))
-        gen = ns['outer'](inner())
+        gen = interpreted_outer(inner())
         next(gen)
         out.append(caught(lambda: gen.throw(KeyError('k'))))
     return out

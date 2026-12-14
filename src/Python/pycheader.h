@@ -94,7 +94,6 @@
 #define LE_INLINE_CONT_POPS 0xffff
 #define LE_INLINE_CONT_CALL (1 << 16)     /* a CALL_*: call_ended */
 #define LE_INLINE_CONT_PYTHON (1 << 17)   /* pr.python_call */
-#define LE_INLINE_CONT_PROXY (1 << 18)    /* pr.proxy_write */
 #define LE_INLINE_CONT_BLOCKING (1 << 19) /* po->blocking_call */
 #define LE_INLINE_CONT_OP (1 << 20)       /* an operator: its result pushed */
 /* FOR_ITER's __next__: its result pushed, and a StopIteration it raises
@@ -210,13 +209,8 @@ typedef struct {
                              been assigned, and the known types are
                              forgotten as each instruction ends
                              (pobject.c:Psyco_ForgetClasses) */
-    char python_call;     /* a call that may run Python code, so may have
-                             started tracing, was emitted in this instruction
-                             (pycompiler.c:resume_if_tracing) */
-    char proxy_write;     /* this instruction stores or deletes an item of
-                             what may be a frame-locals proxy */
-    char resume_pending;  /* test for tracing at the next instruction: after
-                             an inlined frame's return, or at a handler */
+    char python_call;     /* a call that may run Python code was emitted
+                             in this instruction */
     char return_tagged;   /* the frame is on its way out
                              (pycompiler.c:exit_function): its calls get
                              no record, so a walk doesn't see it */

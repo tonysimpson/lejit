@@ -69,28 +69,15 @@ psyco_frames_compact_real(void);
 EXTERNFN PyFunctionObject *
 psyco_innermost_function(PyCodeObject *co);
 
-/* A compiled frame going on interpreted: psyco_resume_begin, then its
-   f_localsplus and value stack items, in order, written by compiled code
-   at psyco_resume_values_offset into what it gives and held by
-   psyco_resume_values, and
-   its blocks (psyco_resume_block); psyco_resume_run runs it in ceval from
-   the instruction after 'lasti' and returns its result. Called from
-   compiled code (pycompiler.c:resume_if_tracing). 'frame' says what is
-   made where nothing stands for the call's frame yet: a frame object
-   (RESUME_FRAME_OBJECT); nothing (RESUME_NO_FRAME); or, for
-   psyco_resume_run, a compiled callee's frame of the thread's with no
-   frame object, as CPython's call has, where frames are not frame objects
-   (RESUME_THREAD_FRAME). */
+/* What a hand-off makes for a level's frame where nothing stands for the
+   call's frame yet (frames.c:resume_begin_at): a frame object
+   (RESUME_FRAME_OBJECT); or a compiled callee's frame of the thread's
+   with no frame object, as CPython's call has, where frames are not
+   frame objects (RESUME_THREAD_FRAME). Its blocks are added with
+   psyco_resume_block. */
 #define RESUME_FRAME_OBJECT 0
-#define RESUME_NO_FRAME 1
-#define RESUME_THREAD_FRAME 2
+#define RESUME_THREAD_FRAME 1
 struct resume_s;
-EXTERNFN struct resume_s *
-psyco_resume_begin(PyCodeObject *co, PyObject *globals, PyObject *builtins,
-                   long nvalues, long frame);
-EXTERNVAR const long psyco_resume_values_offset;
-EXTERNFN void
-psyco_resume_values(struct resume_s *st, long n);
 #if !LE_HAS_EXCEPTION_TABLE
 EXTERNFN void
 psyco_resume_block(struct resume_s *st, long type, long handler, long level);
@@ -143,8 +130,6 @@ psyco_frame_callee_back(void);
 EXTERNFN int
 psyco_frame_popped_from(PyObject *o, PyCodeObject *co, le_frame_t *caller);
 #endif
-EXTERNFN PyObject *
-psyco_resume_run(struct resume_s *st, long lasti, long nstack);
 
 /* a cyclic collection can run inside any allocation of a gc object,
    where CPython doesn't leave it for the eval breaker */
@@ -234,9 +219,6 @@ struct le_call_record_s {
        top (LE_GEN_AWAITED_DEPTH), as CPython's genobject.c:_PyGen_yf
        tells by the instruction after it, known when it is compiled */
     bool yield_from;
-    /* the inlining depth its state was frozen at, its levels and those
-       newer that ceval runs during the call (vcompiler.h:call_in_ceval) */
-    unsigned char depth;
     /* where a replay starts to reach the call (dispatcher.c:
        psyco_replay_compile), its code block, NULL if there is none,
        and the count of respawn points to it */
@@ -463,9 +445,9 @@ psyco_frames_visit(le_frame_visit_t visit, void *arg);
    its own frame is the body's. */
 typedef struct frame_runtime_s {
     /* ceval ran the real frame on to its end and popped it
-       (psyco_resume_run) */
+       (frames.c:resume_eval) */
     int popped;
-    /* ceval now runs the frame (psyco_resume_run): its locals and line are
+    /* ceval now runs the frame (frames.c:resume_fill): its locals and line are
        ceval's, and the compiled code under it waits for ceval's result */
     int resumed;
     /* the thread state it runs under: a subinterpreter's on the same
@@ -500,9 +482,6 @@ EXTERNFN PyObject *
 le_coro_origin(le_frame_t *own, int depth);
 EXTERNFN void
 psyco_coros_realise(void);
-EXTERNFN PyObject *
-psyco_resume_run_coro(struct resume_s *st, long lasti, long nstack, long level,
-                      PyFunctionObject *func);
 
 /* the run 'fr' starts, before its glue runs its code */
 EXTERNFN void
@@ -516,11 +495,6 @@ psyco_frame_start_unregister(FrameRuntime *fr);
 /* 'f' or the first complete frame out of it, or NULL */
 EXTERNFN le_frame_t *
 psyco_complete_frame(le_frame_t *f);
-/* the compiled frame running code 'co' goes on in ceval at its next
-   resume test: tracing is on, or Python wrote its locals where it
-   couldn't be handed to ceval */
-EXTERNFN int
-psyco_frame_goes_interpreted(PyCodeObject *co);
 /* The Python levels of this thread's runs that ceval's count lacks:
    compiled calls and inlined frames count nothing, so every level of each
    run but its own frame, which its entry counted, up to the frame in its

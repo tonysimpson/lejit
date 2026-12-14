@@ -231,6 +231,60 @@ def coroutine_call(n):
         return e.value
 
 
+class Pause:
+    def __await__(self):
+        return (yield 'paused')
+
+
+async def body_pausing(n):
+    total = work(0)
+    for i in range(n):
+        if i == 1:
+            write(sys._getframe(), 'total', total + 100)
+        total += i
+    total += await Pause()
+    return total
+
+
+async def calls_body_pausing(n):
+    return await body_pausing(n)
+
+
+def coroutine_call_suspends(n):
+    # handed to ceval before its await suspends: it suspends in ceval, its
+    # await taking the coroutine, and goes on there when sent to
+    c = calls_body_pausing(n)
+    out = [c.send(None)]
+    try:
+        c.send(1000)
+    except StopIteration as e:
+        out.append(e.value)
+    return out
+
+
+async def stepped_body_traced(n):
+    total = work(0)
+    for i in range(n):
+        if i == 1:
+            sys.settrace(tracer)
+        total += i
+    sys.settrace(None)
+    return total
+
+
+async def calls_body_traced(n):
+    return await stepped_body_traced(n)
+
+
+def coroutine_call_traced(n):
+    del EVENTS[:]
+    c = calls_body_traced(n)
+    try:
+        c.send(None)
+    except StopIteration as e:
+        return e.value, [e for e in EVENTS]
+
+
 CASES = [
     ('for_loop', [(4,)], {}),
     ('for_loop_traced', [(4,)], {}),
@@ -242,8 +296,7 @@ CASES = [
     ('listed_profiled', [(4,)], {}),
     ('listed_raising', [(4,)], {}),
     ('summed_profiled', [(6,)], {}),
-    ('coroutine_call', [(4,)],
-     {'xfail': "a write to the locals of a coroutine's body run as a call "
-               'from its await is lost: its level is not handed to ceval '
-               'from its record'}),
+    ('coroutine_call', [(4,)], {}),
+    ('coroutine_call_suspends', [(4,)], {}),
+    ('coroutine_call_traced', [(4,)], {}),
 ]

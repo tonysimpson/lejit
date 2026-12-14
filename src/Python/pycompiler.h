@@ -273,11 +273,10 @@ psyco_pyobj_atcompiletime_by(PsycoObject *po, vinfo_t *vi,
         return (PyObject *)sk->value;
     }
 }
-/* whether the frame being compiled can go on in ceval
-   (pycompiler.c:resume_in_ceval): not a fused generator or a coroutine,
-   nor while a finally block holds a pseudo-exception's 3-tuple */
+/* whether ceval can take the frame being compiled over from its call's
+   record, or a replay from it, at an instruction boundary */
 EXTERNFN bool
-psyco_can_go_interpreted(PsycoObject *po);
+psyco_frame_by_record(PsycoObject *po);
 /* the 3-tuple a finally block entered by EReturn, EBreak or EContinue has
    on the stack where ceval has other items */
 EXTERNFN bool
