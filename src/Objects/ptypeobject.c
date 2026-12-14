@@ -111,8 +111,9 @@ static inplace_slot_t inplace_slots[] = {
 static const char *const richcmp_names[] = {"__lt__", "__le__", "__eq__",
                                             "__ne__", "__gt__", "__ge__"};
 static PyObject *richcmp_name[6], *init_name;
-/* object.__ne__, which inverts __eq__ (object_richcompare) */
-static PyObject *object_ne;
+/* object's comparison methods (object_richcompare): __eq__ is True for
+   the same object, __ne__ inverts __eq__, the others decline */
+static PyObject *object_cmp[6];
 static richcmpfunc slot_tp_richcompare;
 
 /* The special method 'name' of tp (a heap type, through whose slot the
@@ -566,9 +567,21 @@ pslot_tp_richcompare(PsycoObject *po, vinfo_t *self, vinfo_t *other, long op)
         case -1:
             return NULL;
         case 0:
+            if (m == NULL || m != object_cmp[op])
+                goto generic;
+            if (op != Py_EQ && op != Py_NE)
+                return psyco_vi_NotImplemented();
+            if (op == Py_EQ) {
+                condition_code_t cc = integer_cmp(po, self, other, Py_EQ);
+                if (cc == CC_ERROR)
+                    return NULL;
+                if (runtime_condition_f(po, cc))
+                    return psyco_vi_Py_True();
+                return psyco_vi_NotImplemented();
+            }
             /* object.__ne__: not of the class's __eq__ (object_richcompare
                calls the type's slot, this one) */
-            if (op == Py_NE && m == object_ne && object_ne != NULL) {
+            {
                 switch (special_method(po, ts,
                                        (char *)&ts->tp_richcompare + Py_EQ,
                                        richcmp_name[Py_EQ], &m)) {
@@ -585,7 +598,6 @@ pslot_tp_richcompare(PsycoObject *po, vinfo_t *self, vinfo_t *other, long op)
                 ne_by_eq = STEP_NE_BY_EQ;
                 break;
             }
-            goto generic;
         default:
             goto generic;
     }
@@ -2313,7 +2325,8 @@ psy_typeobject_init(void)
                 Psyco_DefineMeta(tp_new_wrapper, ptp_new_wrapper_fast);
         }
     }
-    object_ne = _PyType_Lookup(&PyBaseObject_Type, richcmp_name[Py_NE]);
+    for (i = 0; i < 6; i++)
+        object_cmp[i] = _PyType_Lookup(&PyBaseObject_Type, richcmp_name[i]);
     slot_tp_richcompare = t->tp_richcompare;
     if (slot_tp_richcompare != NULL)
         Psyco_DefineMeta(slot_tp_richcompare, pslot_tp_richcompare);

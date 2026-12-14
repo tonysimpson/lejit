@@ -5,7 +5,8 @@
 # ==/!='s identity or CPython's TypeError. __bool__ in a truth test (if,
 # while, not): its bool decides, and a result that isn't one raises
 # CPython's TypeError. != of a class with only __eq__: object.__ne__
-# inverts its result's truth, NotImplemented passing through. A property's getter in the load: its result is the
+# inverts its result's truth, NotImplemented passing through; the class's
+# other comparisons are object's, which decline, == being identity. A property's getter in the load: its result is the
 # attribute, called where the load is a method call's, and an
 # AttributeError it raises is the load's. __setitem__ and __delitem__ in
 # the store and the delete, slices included. A with's __enter__ and
@@ -285,7 +286,44 @@ def not_equals(n):
     return out
 
 
+class OnlyLt:
+    def __init__(self, v):
+        self.v = v
+
+    def __lt__(self, o):
+        if isinstance(o, OnlyLt):
+            return self.v < o.v
+        return NotImplemented
+
+
+class LtSub(OnlyLt):
+    def __gt__(self, o):
+        return 'sub gt'
+
+
+def object_compares(n):
+    out = []
+    a = OnlyLt(1)
+    vals = [a, OnlyLt(2), a, LtSub(1), 5]
+    for i in range(n):
+        for x in vals:
+            for y in vals:
+                r = []
+                for f in (lambda: x < y, lambda: x > y, lambda: x <= y,
+                          lambda: x >= y, lambda: x == y, lambda: x != y):
+                    try:
+                        r.append(f())
+                    except TypeError as e:
+                        r.append(str(e))
+                r.append(x == y and 'eq')
+                if isinstance(x, OnlyLt) and isinstance(y, OnlyLt):
+                    r.append('gt' if x > y else 'not gt')
+                out.append(r)
+    return out
+
+
 CASES = [
+    ('object_compares', [(2,)], {}),
     ('not_equals', [(2,)], {}),
     ('managers', [(6,)], {}),
     ('item_stores', [(7,)], {}),
