@@ -157,6 +157,38 @@ def source_gone(n):
     return res
 
 
+def ord_and_repeat(datas):
+    # ord() reads a view's byte, and * repeats it, without making it real
+    out = []
+    for d in datas:
+        for k in range(-3, len(d) + 2):
+            w = d[k:k + 1]
+            try:
+                out.append(ord(w))
+            except TypeError as e:
+                out.append(str(e))
+            try:
+                out.append(ord(d[k:k + 2]))
+            except TypeError as e:
+                out.append(str(e))
+            out.append((w * 3, w * 0, w * -1, w * 1 is w, w * 1 is d[k:k + 1],
+                        d[k:] * 1 is d[k:], d[:] * 1 is d, d[k:] * 2))
+        out.append(ord(d[:1]) if d else None)
+    return out
+
+
+def moving_bounds(datas):
+    # bounds known only at run time, inside and outside the length
+    out = []
+    for d in datas:
+        n = len(d)
+        for i in range(-n - 2, n + 3, 2):
+            for j in (i - 1, i, i + 1, i + 3, n, n + 5, -1):
+                w = d[i:j]
+                out.append((w, len(w), d[i:], d[:j]))
+    return out
+
+
 CASES = [
     ('slices', [(DATA,)], {}),
     ('single_bytes', [(DATA[2:4],)], {}),
@@ -165,4 +197,6 @@ CASES = [
     ('crossing', [(DATA,)], {}),
     ('held', [(DATA,)], {}),
     ('source_gone', [(20,)], {}),
+    ('ord_and_repeat', [(DATA,)], {}),
+    ('moving_bounds', [(DATA[:4],)], {}),
 ]

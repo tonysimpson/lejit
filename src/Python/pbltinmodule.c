@@ -13,6 +13,7 @@
 #include "../Objects/pdictobject.h"
 #include "../Objects/pstrbuild.h"
 #include "../Objects/punicodeobject.h"
+#include "../Objects/pbytesobject.h"
 #include "../psyfunc.h"
 #include "../mergepoints.h"
 #include "../initialize.h"
@@ -457,12 +458,18 @@ builtin_issubclass(PsycoObject *po, vinfo_t *module, vinfo_t *vargs)
     return res;
 }
 
-/* ord() of a str character is its code point; anything else, and a str
-   of another length, goes to the builtin */
+/* ord() of a str character is its code point, of an exact bytes of
+   length 1 (a view too) its byte; anything else, and a str or bytes of
+   another length, goes to the builtin */
 static vinfo_t *
 builtin_ord(PsycoObject *po, vinfo_t *module, vinfo_t *c)
 {
-    vinfo_t *r = PsycoUnicode_Ord(po, c);
+    vinfo_t *r;
+    if (Psyco_NeedType(po, c) == NULL)
+        return NULL;
+    r = PsycoBytes_Ord(po, c);
+    if (r == BYTES_NOT_ONE)
+        r = PsycoUnicode_Ord(po, c);
     if (r == (vinfo_t *)1)
         return psyco_generic_call(po, cfunc_builtin_ord,
                                   CfCommonNewRefPyObject, "vv", module, c);

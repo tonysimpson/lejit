@@ -35,4 +35,12 @@ PsycoSlice_UnpackStep(PsycoObject *po, vinfo_t *slice, vinfo_t **pstart,
    nothing; -1 on error or promotion. */
 EXTERNFN int
 PsycoSlice_Index(PsycoObject *po, vinfo_t *v, Py_ssize_t dflt, vinfo_t **pw);
+
+/* PySlice_AdjustIndices's step-1 bounds of x[i:j] on a length n (i and j
+   words as PsycoSlice_Unpack gives them): new references to the start in
+   *pstart and the length, 0 if empty, in *plen; false on an error. In line
+   where 0 <= i <= j <= n (a j of None is n), else by a call. */
+EXTERNFN bool
+PsycoSlice_Bounds(PsycoObject *po, vinfo_t *n, vinfo_t *i, vinfo_t *j,
+                  vinfo_t **pstart, vinfo_t **plen);
 #endif /* _PSY_SLICEOBJECT_H */

@@ -40,7 +40,7 @@ cimpl_bytes_slice(PyObject *self, Py_ssize_t start, Py_ssize_t stop)
 /* A view is a bytes not built yet: 'len' bytes of 'root' (a real exact
    bytes) from 'start'. It is exact bytes and its size is the real one's
    field, so len() and type tests read it as they would the object's; b[i],
-   slices and == read the root. A slice of a view keeps that view as
+   slices, ==, ord() and * read the root. A slice of a view keeps that view as
    'parent' and its own start in it as 'rel'.
 
    Forced, it is what bytes_subscript gives: the root itself when the
@@ -165,23 +165,6 @@ release_bparts(PsycoObject *po, vinfo_t *root, vinfo_t *start, vinfo_t *len,
     vinfo_xdecref(parent, po);
 }
 
-/* bytes_subscript's step-1 bounds of x[i:j] on a size n
-   (PySlice_AdjustIndices): the start, and the length (0 if empty) */
-static Py_ssize_t
-cimpl_bslice_start(Py_ssize_t n, Py_ssize_t i, Py_ssize_t j)
-{
-    return PySlice_AdjustIndices(n, &i, &j, 1) <= 0 ? n : i;
-}
-
-static Py_ssize_t
-cimpl_bslice_len(Py_ssize_t n, Py_ssize_t i, Py_ssize_t j)
-{
-    Py_ssize_t r = PySlice_AdjustIndices(n, &i, &j, 1);
-    return r < 0 ? 0 : r;
-}
-
-#define BVIEW_HELPER (CfReturnTypeLong | CfNoPython | CfNoBlock | CfPure)
-
 /* v[i:j] of an exact bytes or a view, as a view; NULL on an error */
 static vinfo_t *
 bslice_view(PsycoObject *po, vinfo_t *root, vinfo_t *start, vinfo_t *len,
@@ -189,18 +172,8 @@ bslice_view(PsycoObject *po, vinfo_t *root, vinfo_t *start, vinfo_t *len,
 {
     vinfo_t *st, *n, *abs, *v;
     vinfo_t **items;
-    st = psyco_generic_call(po, cimpl_bslice_start, BVIEW_HELPER, "vvv", len,
-                            i, j);
-    if (st == NULL)
+    if (!PsycoSlice_Bounds(po, len, i, j, &st, &n))
         return NULL;
-    n = psyco_generic_call(po, cimpl_bslice_len, BVIEW_HELPER, "vvv", len, i,
-                           j);
-    if (n == NULL) {
-        vinfo_decref(st, po);
-        return NULL;
-    }
-    assert_nonneg(st);
-    assert_nonneg(n);
     abs = integer_add(po, start, st, false);
     if (abs == NULL) {
         vinfo_decref(n, po);
@@ -561,6 +534,64 @@ PsycoBytes_IterItem(PsycoObject *po, vinfo_t *seq, vinfo_t *index, vinfo_t **r)
     return 1;
 }
 
+DEFINEFN vinfo_t *
+PsycoBytes_Ord(PsycoObject *po, vinfo_t *v)
+{
+    vinfo_t *root, *start, *len, *parent, *r;
+    condition_code_t cc;
+    if (!bview_parts(po, v, &root, &start, &len, &parent))
+        return PycException_Occurred(po) ? NULL : BYTES_NOT_ONE;
+    cc = integer_cmp_i(po, len, 1, Py_EQ);
+    if (cc == CC_ERROR)
+        r = NULL;
+    else if (runtime_condition_t(po, cc))
+        r = psyco_get_field_array(po, root, BYTES_sval, start);
+    else
+        r = BYTES_NOT_ONE;
+    release_bparts(po, root, start, len, parent);
+    return r;
+}
+
+/* bytes_repeat of what a view is made as, root[start:start+len], with no
+   parent of its own (compute_bview) */
+static ssizeargfunc bytes_repeat;
+
+static PyObject *
+cimpl_bview_repeat(PyObject *root, Py_ssize_t start, Py_ssize_t len,
+                   Py_ssize_t n)
+{
+    PyObject *b = cimpl_bytes_sub(root, start, len), *r;
+    if (b == NULL)
+        return NULL;
+    r = bytes_repeat(b, n);
+    Py_DECREF(b);
+    return r;
+}
+
+/* b * n of a view not shared with a callee (whose word may already hold
+   its object) that forcing would make from its root: one call */
+static vinfo_t *
+pbytes_repeat(PsycoObject *po, vinfo_t *a, vinfo_t *n)
+{
+    vinfo_t **items, *parent, *r;
+    if (a->source != VirtualTime_New(&psyco_computed_bview))
+        return psyco_generic_call(po, bytes_repeat, CfCommonNewRefPyObject,
+                                  "vv", a, n);
+    items = a->array->items;
+    parent = items[iBVIEW_PARENT];
+    if (parent != NULL && !(is_virtualtime(parent->source) &&
+                            !psyco_vshared(parent) && parent->refcount == 1))
+        return psyco_generic_call(po, bytes_repeat, CfCommonNewRefPyObject,
+                                  "vv", a, n);
+    r = psyco_generic_call(po, cimpl_bview_repeat,
+                           CfCommonNewRefPyObject | CfNoPython | CfNoBlock,
+                           "vvvv", items[iBVIEW_ROOT], items[iBVIEW_START],
+                           items[iFIX_SIZE], n);
+    if (r != NULL)
+        Psyco_AssertType(po, r, &PyBytes_Type);
+    return r;
+}
+
 /* the bytes slots translated from bytesobject.c (sq_length) */
 static vinfo_t *
 bytes_length(PsycoObject *po, vinfo_t *a)
@@ -579,6 +610,8 @@ psy_bytesobject_init(void)
     Psyco_DefineMeta(PyBytes_Type.tp_as_sequence->sq_length, bytes_length);
     Psyco_DefineMeta(bytes_subscript, pbytes_subscript);
     Psyco_DefineMeta(PyBytes_Type.tp_richcompare, pbytes_richcompare);
+    bytes_repeat = PyBytes_Type.tp_as_sequence->sq_repeat;
+    Psyco_DefineMeta(bytes_repeat, pbytes_repeat);
     bytes_iter = PyBytes_Type.tp_iter;
     if (PsycoBytesIter_Known())
         Psyco_DefineMeta(bytes_iter, pbytes_iter);
