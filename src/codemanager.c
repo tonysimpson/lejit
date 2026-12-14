@@ -2203,6 +2203,8 @@ pindex_find(code_t *p)
 }
 
 #define SCAN_MAX_NODES ((size_t)1 << 20)
+/* the nodes a scan that doesn't prune module globals may reach */
+#define SCAN_UNPRUNED_NODES ((size_t)1 << 14)
 enum { NODE_GC, NODE_CODE, NODE_PRUNED, NODE_PIECE };
 typedef struct {
     void *o; /* a piece's le_piece_t */
@@ -2427,7 +2429,7 @@ scan_find(PyCodeObject ***out, le_piece_t ***cases, long *ncases, bool prune)
     PyObject *modules = le_modules_dict();
     Py_ssize_t pos = 0;
     PyObject *k, *m;
-    size_t i, globals = 0;
+    size_t i;
     long n = 0, nc = 0;
     bool changed;
     while (modules != NULL && PyDict_Check(modules) &&
@@ -2439,7 +2441,6 @@ scan_find(PyCodeObject ***out, le_piece_t ***cases, long *ncases, bool prune)
             if (d == NULL)
                 continue;
             scan_node(d, NODE_PRUNED);
-            globals += PyDict_GET_SIZE(d);
             /* what a module's globals hold is alive too: pruned, its
                graph isn't walked, which finds the same garbage, since
                what it reaches is alive. A code object is left to be
@@ -2452,10 +2453,6 @@ scan_find(PyCodeObject ***out, le_piece_t ***cases, long *ncases, bool prune)
         if (x->pieces != NULL)
             scan_node(le_code_extra_code(x), NODE_CODE);
     for (p = all_pieces; p != NULL; p = p->all_next) scan_node(p, NODE_PIECE);
-    /* unpruned, the walk stops once it has made as many nodes as pruning
-       would (one for each global): it is then done again pruned */
-    if (!prune && scan.n + globals < scan.max)
-        scan.max = scan.n + globals;
     for (i = 0; i < scan.n && !scan.failed; i++)
         scan_edges(i, visit_count, visit_piece_none);
     for (i = 0; i < scan.n && !scan.failed; i++)
@@ -3007,9 +3004,9 @@ code_collect(bool tick, bool touch)
     }
     le_gen_paused_each(found_paused, NULL);
     /* the scan */
-    /* a walk that reaches far is done again with module globals pruned
-       (scan_find) */
-    scan.max = SCAN_MAX_NODES;
+    /* a scan that reaches far is done again with module globals pruned,
+       which costs a node for each of them */
+    scan.max = SCAN_UNPRUNED_NODES;
     n = scan_find(&dead_co, &cases, &nc, false);
     if (n < 0 && scan.capped) {
         scan_clear();
