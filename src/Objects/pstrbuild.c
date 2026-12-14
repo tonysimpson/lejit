@@ -1429,10 +1429,11 @@ strbuf_add(PsycoObject *po, vinfo_t **obj, vinfo_t **alen, vinfo_t *p,
     else {
         if (is_compiletime(p->source))
             text = (PyObject *)CompileTime_Get(p->source)->value;
-        /* a constant of one to eight ASCII characters is stored as one
-           word */
+        /* a constant of one to sixteen ASCII characters is stored as one
+           or two words */
         if (text == NULL || !PyUnicode_IS_ASCII(text) ||
-            PyUnicode_GET_LENGTH(text) < 1 || PyUnicode_GET_LENGTH(text) > 8) {
+            PyUnicode_GET_LENGTH(text) < 1 ||
+            PyUnicode_GET_LENGTH(text) > 16) {
             text = NULL;
             s.src = p;
         }
