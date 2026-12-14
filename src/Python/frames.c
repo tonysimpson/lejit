@@ -8732,8 +8732,10 @@ class_set(PyObject *self, PyObject *value, void *closure)
    from C (PyType_Modified, a base's change reaching it), tells LeJIT, which
    hands every compiled frame and paused body to ceval as a __class__
    assignment does. A class with no valid tag tells no one, but then no
-   path relies on it: its first check fails. Code entered later checks the
-   state again at each path's first check. */
+   path relies on it: its first check fails. Each path's first check of
+   the class is a spot (pobject.c:class_spot_or_check), made a jump here
+   to where the path goes on with the class changed, so code entered later
+   never relies on the old state. */
 #if LE_HAS_TYPE_WATCHERS
 DEFINEVAR int le_class_watcher = -1;
 
@@ -8752,6 +8754,9 @@ class_changed(PyTypeObject *tp)
        checked is never garbage */
     if (((uintptr_t *)tp)[-1] & 2)
         return 0;
+#endif
+#if LE_CLASS_SPOTS
+    le_class_spots_trip(tp);
 #endif
     if (hand_off_everything() < 0)
         OUT_OF_MEMORY();
