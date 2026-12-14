@@ -300,6 +300,12 @@ def inlined_in_standin(n):
     return r, w.log
 
 
+INLINED = {} if mon is None else {
+    'xfail': "ceval can't take over a frame waiting in a for loop whose "
+             "iterator's Python __next__ is inlined (list's standin over "
+             "map's): it goes on compiled past the inlined function's "
+             "return, whose own events are lost"}
+
 CASES = [
     ('line_call_return', "[(4,)]", {}),
     ('for_loop', "[(4,)]", {}),
@@ -311,9 +317,5 @@ CASES = [
     ('disabled', "[(4,)]", {}),
     ('callback_calls_standins', "[(4,)]", {}),
     ('other_thread', "[(4,)]", {}),
-    ('inlined_in_standin', "[(4,)]",
-     {'xfail': "ceval can't take over a frame waiting in a for loop whose "
-               "iterator's Python __next__ is inlined (list's standin over "
-               "map's): it goes on compiled past the inlined function's "
-               "return, whose own events are lost"}),
+    ('inlined_in_standin', "[(4,)]", INLINED),
 ]
