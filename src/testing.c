@@ -79,6 +79,8 @@ static const le_stat_t le_stat_table[] = {
     {"block_moves", 0, {&le_stat_block_moves}},
     /* blocks made real (compact.c:le_compact_real) */
     {"blocks_real", 0, {&le_stat_blocks_real}},
+    /* blocks C code made (compact.c:LeBlock_New), not compiled code */
+    {"blocks_made", 0, {&le_stat_blocks_made}},
     /* machine code not freed yet, and references never to be dropped */
     {"code_live", 2, {&le_code_bytes_live, &psyco_stat_kept_for_good}},
     /* generators made real (Python/genreal.c:le_gen_make_real) */

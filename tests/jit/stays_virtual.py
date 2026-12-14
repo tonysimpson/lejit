@@ -42,7 +42,8 @@ of instances appended to and walked (node_list), made by a comprehension,
 stored into, sliced and unpacked (comprehension_list), returned compact
 (returned_list), or made empty by an __init__ and filled by a method
 (filled_later); or a list of ints (int_list) or floats (float_list),
-kept raw, appended to, stored into and walked; or a list of tuples of an
+kept raw, appended to, stored into and walked, or rotated by storing
+slices of itself into a slice of it (rotated_list); or a list of tuples of an
 int and an instance, unpacked (tuple_list), or walked backwards by reversed()
 (reversed_list), and such a tuple stored in an
 instance's slot and read back (tuple_slot); or characters of a str or bytes scanned, indexed and compared
@@ -71,8 +72,8 @@ method of a class whose metaclass is abc.ABCMeta (abc_classmethod); or a
 slice and a strip searched by startswith, endswith, find, rfind, count and
 `in` (str_search).
 Counts the object
-allocator's allocations outside compiles (testing.c:le_allocs_begin), and
-blocks made real, after the loops are warm. That is speed, not a result:
+allocator's allocations outside compiles (testing.c:le_allocs_begin),
+blocks made real, and blocks C code made, after the loops are warm. That is speed, not a result:
 a loop that allocates is listed, and only a crash fails.
 
     python3.X tests/jit/stays_virtual.py [-v]
@@ -601,6 +602,19 @@ def int_list(n):
     return s
 
 
+def rotated_list(n):
+    # nqueens' permutations: a compact list of ints rotated by a slice
+    # assignment of a concatenation of its slices, and its items swapped
+    indices = list(range(6))
+    s = 0
+    for k in range(n):
+        i = k % 5
+        indices[i:] = indices[i + 1:] + indices[i:i + 1]
+        indices[i], indices[-1] = indices[-1], indices[i]
+        s += indices[0]
+    return s
+
+
 def float_list(n):
     out = []
     for i in range(n):
@@ -1088,6 +1102,7 @@ LOOPS = [char_scan, char_index, bytes_scan, fast_class, point, contains_hash, id
          update_generator, generator_walk, compact_tree, compact_floats, returned_tree,
          rebuilt_walk, unlinked_walk, dead_at_head, branched_init, joined_calls,
          node_list, comprehension_list, returned_list, filled_later, int_list,
+         rotated_list,
          float_list, tuple_list, reversed_list, tuple_slot, int_set, empty_constructors, id_set,
          with_block,
          hasattr_block, del_block, setattr_hook, instance_set, hashed_set,
@@ -1096,21 +1111,28 @@ LOOPS = [char_scan, char_index, bytes_scan, fast_class, point, contains_hash, id
          str_search]
 # loops that make a block real each pass for now: not checked for it
 MAKE_REAL = {branched_init}
+# loops whose blocks C code must not make each pass either
+NO_BLOCKS = {rotated_list}
 allocating = 0
 for loop in LOOPS:
     for _ in range(5):
         loop(1000)
-    made_real = lejit._core._stats()['blocks_real']
+    stats = lejit._core._stats()
+    made_real, made = stats['blocks_real'], stats['blocks_made']
     core.le_allocs_begin()
     loop(PASSES)
     allocs = core.le_allocs_end()
-    made_real = lejit._core._stats()['blocks_real'] - made_real
+    stats = lejit._core._stats()
+    made_real = stats['blocks_real'] - made_real
+    made = stats['blocks_made'] - made
     # a few one-off allocations are allowed, not one a pass
     ok = 0 <= allocs < PASSES // 100 and (loop in MAKE_REAL or
                                           made_real < PASSES // 100)
+    if loop in NO_BLOCKS:
+        ok = ok and made < PASSES // 100
     if VERBOSE or not ok:
-        print('%s %s: %d allocations, %d blocks made real in %d passes'
-              % ('ok  ' if ok else 'MORE', loop.__name__, allocs, made_real,
-                 PASSES))
+        print('%s %s: %d allocations, %d blocks made real, %d made by C in '
+              '%d passes' % ('ok  ' if ok else 'MORE', loop.__name__, allocs,
+                             made_real, made, PASSES))
     allocating += not ok
 print('%d of %d loops allocate or make blocks real each pass' % (allocating, len(LOOPS)))
