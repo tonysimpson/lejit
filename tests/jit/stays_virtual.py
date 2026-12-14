@@ -81,7 +81,7 @@ a loop that allocates is listed, and only a crash fails.
     python3.X tests/jit/stays_virtual.py [-v]
 """
 import ctypes, dataclasses, importlib.machinery, os, sys
-from fractions import Fraction
+import abc
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..')
 sys.path.insert(0, ROOT)
 import lejit
@@ -1093,10 +1093,21 @@ def slots_unset(n):
     return a
 
 
+class AbcNumber(metaclass=abc.ABCMeta):
+    __slots__ = ('_numerator', '_denominator')
+
+    @classmethod
+    def from_coprime(cls, numerator, denominator):
+        obj = super(AbcNumber, cls).__new__(cls)
+        obj._numerator = numerator
+        obj._denominator = denominator
+        return obj
+
+
 def abc_classmethod(n):
     a = 0
     for i in range(n):
-        a += Fraction._from_coprime_ints(i, 3)._numerator
+        a += AbcNumber.from_coprime(i, 3)._numerator
     return a
 
 
