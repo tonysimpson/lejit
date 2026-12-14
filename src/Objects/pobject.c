@@ -26,6 +26,7 @@
 #include "../pycodegen.h"
 #include "../codemanager.h"
 #include "pboolobject.h"
+#include "pclassobject.h"
 #include "pexcobject.h"
 #include "pdictobject.h"
 #include "pfloatobject.h"
@@ -431,6 +432,8 @@ class_getattr(PsycoObject *po, vinfo_t *vcls, vinfo_t *vname);
 static bool
 method_load_by_cpython(PsycoObject *po, PyTypeObject *tp, vinfo_t *vname);
 static vinfo_t *
+getattr_as(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name, bool method);
+static vinfo_t *
 mega_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname);
 static int
 cimpl_mega_method(PyObject *obj, PyObject *name, PyObject *out[]);
@@ -536,7 +539,7 @@ PsycoObject_GetMethod(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name,
     if (r < 0)
         return -1;
     if (r > 0 && !method_load_by_cpython(po, tp, attr_name)) {
-        *meth = PsycoObject_GetAttr(po, o, attr_name);
+        *meth = getattr_as(po, o, attr_name, true);
         return *meth == NULL ? -1 : 0;
     }
     out = array_new(1);
@@ -621,6 +624,16 @@ DEFINEFN
 vinfo_t *
 PsycoObject_GetAttr(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name)
 {
+    return getattr_as(po, o, attr_name, false);
+}
+
+/* 'method': the load of a method call's attribute (LOAD_METHOD), which
+   makes no bound method of a function found on the type where the type has
+   changed since compiling, as ceval's makes none: one made between the
+   load and the call could start a collection there */
+static vinfo_t *
+getattr_as(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name, bool method)
+{
     PyTypeObject *tp;
     int r;
     if (!is_compiletime(attr_name->source) ||
@@ -655,7 +668,9 @@ PsycoObject_GetAttr(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name)
     }
     if (r > 0 && ((tp->tp_flags & Py_TPFLAGS_HEAPTYPE) ||
                   tp->tp_getattro == PyObject_GenericGetAttr))
-        return generic_getattr(po, o, attr_name, PyObject_GetAttr);
+        return generic_getattr(
+            po, o, attr_name,
+            method ? (void *)cimpl_get_method : (void *)PyObject_GetAttr);
     if (r > 0 && tp == &PyType_Type && is_compiletime(o->source) &&
         (((PyTypeObject *)CompileTime_Get(o->source)->value)->tp_flags &
          Py_TPFLAGS_HEAPTYPE))
@@ -1889,6 +1904,13 @@ cimpl_load_type_changed(PyObject *obj, PyObject *name)
     load_type_changed(obj, name, false);
     return PyObject_GetAttr(obj, name);
 }
+/* out[0] the function (1) or the attribute (0) */
+static int
+cimpl_method_type_changed(PyObject *obj, PyObject *name, PyObject *out[])
+{
+    load_type_changed(obj, name, false);
+    return cimpl_get_method(obj, name, out);
+}
 static PyObject *
 cimpl_generic_load_type_changed(PyObject *obj, PyObject *name)
 {
@@ -2437,6 +2459,34 @@ call_hook(PsycoObject *po, PyObject *f, vinfo_t *obj, vinfo_t **args, int n,
 static PyMemberDef *
 slot_member(PyTypeObject *tp, PyObject *descr);
 
+/* A method call's load where the type has changed: ceval's, a function
+   found on the type given as a virtual bound method that the call unpacks */
+static vinfo_t *
+method_type_changed(PsycoObject *po, vinfo_t *obj, vinfo_t *vname)
+{
+    vinfo_array_t *out = array_new(1);
+    vinfo_t *found, *meth, *bound;
+    int r;
+    found = psyco_generic_call(po, cimpl_method_type_changed,
+                               CfCommonIntBoolOrError, "vvA", obj, vname, out);
+    if (found == NULL) {
+        array_release(out);
+        return NULL;
+    }
+    meth = out->items[0];
+    array_release(out);
+    r = runtime_NON_NULL_t(po, found); /* consumes found */
+    if (r < 0) {
+        vinfo_decref(meth, po);
+        return NULL;
+    }
+    if (r == 0)
+        return meth;
+    bound = PsycoMethod_New(meth, obj);
+    vinfo_decref(meth, po);
+    return bound;
+}
+
 /* 'generic' is the function the compiled code calls when the type has
    changed: PyObject_GetAttr from PsycoObject_GetAttr, because the change
    may have given the type a __getattr__ or __getattribute__. */
@@ -2461,9 +2511,13 @@ generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
     int r;
     /* hasattr's lookup: a miss is psyco_vi_Zero(), with no exception */
     bool lookup = generic == (void *)cimpl_lookup_attr;
+    /* a method call's load (getattr_as) */
+    bool method = generic == (void *)cimpl_get_method;
     int flags = lookup ? CfReturnTypePtr | CfNewRef | CfPyErrCheckNull
                        : CfCommonNewRefPyObject;
 
+    if (method)
+        generic = (void *)PyObject_GetAttr;
     if (!is_compiletime(vname->source))
         goto generic;
     name = (PyObject *)CompileTime_Get(vname->source)->value;
@@ -2522,6 +2576,8 @@ generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
             psyco_cs_load_respawn = true;
         }
 #endif
+        if (method)
+            return method_type_changed(po, obj, vname);
         generic = generic == (void *)PyObject_GetAttr
                       ? (void *)cimpl_load_type_changed
                   : generic == (void *)cimpl_lookup_attr

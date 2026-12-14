@@ -11,6 +11,10 @@ class Plain:
         self.k = k
         self.parent = None
 
+    # not the default's address, which a run's allocations can move
+    def __repr__(self):
+        return '<%s %d>' % (type(self).__name__, self.k)
+
 
 def _bool(self):
     if self.k == 13:

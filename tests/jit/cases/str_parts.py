@@ -366,6 +366,22 @@ def compares(a, i):
     return out
 
 
+def _peek():
+    return sorted(sys._getframe(1).f_locals)
+
+
+def seen_nested(n):
+    # a frame read finds a built str however deep it sits in the values a
+    # local holds: here its int is four levels down
+    out = []
+    for i in range(n):
+        r = ['n' + str(i)]
+        t = (r, i)
+        out.append(_peek())
+    out.append(t)
+    return out
+
+
 CASES = [
     ('concat', [(WORDS,)], {}),
     ('concat_identity', [('ab', 'c'), ('', 'c'), ('ab', ''), ('', ''),
@@ -399,4 +415,5 @@ CASES = [
     ('values_from_calls', [('ab', 3), ('', 2), ('Ω', 2)], {}),
     ('chars', [('héllo', 7), ('abc', 4), ('aΩ😀', 5), ('\xff\x00', 3)], {}),
     ('compares', [('ab', 5), ('', 3)], {}),
+    ('seen_nested', [(3,)], {}),
 ]
