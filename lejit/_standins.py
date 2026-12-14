@@ -1226,3 +1226,276 @@ def _reversed_call(args, kwargs, len=len, type=type, _list=_list,
 @standin(builtins.reversed)
 def reversed(*args, **kwargs):
     return _reversed_call(args, kwargs)
+
+
+# --- heapq: _heapq's functions call each comparison's __lt__ from C. These
+# do what Modules/_heapqmodule.c does, in the same order: a sift swaps two
+# items in place, reading both again after each comparison, and checks the
+# list's size after it. A heap that isn't exactly a list (the C reads a
+# subclass's items directly) goes to the builtin, as does any call it
+# would reject. The max-heap functions are standins only where _heapq has
+# them: private before 3.14.
+import _heapq  # noqa: E402
+
+_heappush, _heappop, _heapreplace, _heappushpop, _heapify = (
+    _heapq.heappush, _heapq.heappop, _heapq.heapreplace, _heapq.heappushpop,
+    _heapq.heapify)
+
+
+def _heap_builtin(name):
+    f = getattr(_heapq, name, None)
+    return getattr(_heapq, '_' + name, None) if f is None else f
+
+
+_heappush_max, _heappop_max, _heapreplace_max, _heappushpop_max, \
+    _heapify_max = [_heap_builtin(name) for name in (
+        'heappush_max', 'heappop_max', 'heapreplace_max', 'heappushpop_max',
+        'heapify_max')]
+_HEAP_CHANGED = 'list changed size during iteration'
+_HEAP_EMPTY = 'index out of range'
+
+
+def _heap_of(args, kwargs, n):
+    """The heap of a call with n arguments, none by keyword, the first an
+    exact list; else _NONE."""
+    if kwargs:
+        return _NONE
+    if len(args) != n:
+        return _NONE
+    heap = args[0]
+    if type(heap) is not _list:
+        return _NONE
+    return heap
+
+
+# a sift's positions stay below the size it starts with, as any change of
+# size raises, so the C's own index test never fails
+
+def _siftdown(heap, startpos, pos):
+    size = len(heap)
+    while pos > startpos:
+        parentpos = (pos - 1) >> 1
+        stays = not (heap[pos] < heap[parentpos])
+        if size != len(heap):
+            raise RuntimeError(_HEAP_CHANGED)
+        if stays:
+            return
+        parent = heap[parentpos]
+        heap[parentpos] = heap[pos]
+        heap[pos] = parent
+        pos = parentpos
+
+
+def _siftup(heap, pos):
+    endpos = len(heap)
+    startpos = pos
+    limit = endpos >> 1
+    while pos < limit:
+        childpos = 2 * pos + 1
+        if childpos + 1 < endpos:
+            if not (heap[childpos] < heap[childpos + 1]):
+                childpos += 1
+            if endpos != len(heap):
+                raise RuntimeError(_HEAP_CHANGED)
+        child = heap[childpos]
+        heap[childpos] = heap[pos]
+        heap[pos] = child
+        pos = childpos
+    _siftdown(heap, startpos, pos)
+
+
+def _siftdown_max(heap, startpos, pos):
+    size = len(heap)
+    while pos > startpos:
+        parentpos = (pos - 1) >> 1
+        stays = not (heap[parentpos] < heap[pos])
+        if size != len(heap):
+            raise RuntimeError(_HEAP_CHANGED)
+        if stays:
+            return
+        parent = heap[parentpos]
+        heap[parentpos] = heap[pos]
+        heap[pos] = parent
+        pos = parentpos
+
+
+def _siftup_max(heap, pos):
+    endpos = len(heap)
+    startpos = pos
+    limit = endpos >> 1
+    while pos < limit:
+        childpos = 2 * pos + 1
+        if childpos + 1 < endpos:
+            if not (heap[childpos + 1] < heap[childpos]):
+                childpos += 1
+            if endpos != len(heap):
+                raise RuntimeError(_HEAP_CHANGED)
+        child = heap[childpos]
+        heap[childpos] = heap[pos]
+        heap[pos] = child
+        pos = childpos
+    _siftdown_max(heap, startpos, pos)
+
+
+def _heap_pop(heap, siftup):
+    # heappop_internal
+    if not heap:
+        raise IndexError(_HEAP_EMPTY)
+    last = heap.pop()
+    if not heap:
+        return last
+    top = heap[0]
+    heap[0] = last
+    siftup(heap, 0)
+    return top
+
+
+def _heap_replace(heap, item, siftup):
+    # heapreplace_internal
+    if not heap:
+        raise IndexError(_HEAP_EMPTY)
+    top = heap[0]
+    heap[0] = item
+    siftup(heap, 0)
+    return top
+
+
+def _heap_push_pop(heap, item, siftup):
+    # the caller has compared item with the top, which must move: the
+    # comparison may have emptied the heap
+    if not heap:
+        raise IndexError(_HEAP_EMPTY)
+    top = heap[0]
+    heap[0] = item
+    siftup(heap, 0)
+    return top
+
+
+def _heapify_rows(heap, siftup):
+    # cache_friendly_heapify: each sibling pair's parent sifted as soon as
+    # the pair is
+    m = len(heap) >> 1
+    leftmost = (1 << ((m + 1).bit_length() - 1)) - 1
+    mhalf = m >> 1
+    i = leftmost - 1
+    while i >= mhalf:
+        _heapify_up(heap, i, siftup)
+        i -= 1
+    i = m - 1
+    while i >= leftmost:
+        _heapify_up(heap, i, siftup)
+        i -= 1
+
+
+def _heapify_up(heap, j, siftup):
+    siftup(heap, j)
+    while j & 1:
+        j >>= 1
+        siftup(heap, j)
+
+
+def _heap_build(heap, siftup):
+    # heapify_internal
+    n = len(heap)
+    if n > 2500:
+        return _heapify_rows(heap, siftup)
+    i = (n >> 1) - 1
+    while i >= 0:
+        siftup(heap, i)
+        i -= 1
+
+
+@standin(_heappush, keywords=False)
+def heappush(*args, **kwargs):
+    heap = _heap_of(args, kwargs, 2)
+    if heap is _NONE:
+        return _builtin(_heappush, args, kwargs)
+    heap.append(args[1])
+    _siftdown(heap, 0, len(heap) - 1)
+
+
+@standin(_heappop, keywords=False)
+def heappop(*args, **kwargs):
+    heap = _heap_of(args, kwargs, 1)
+    if heap is _NONE:
+        return _builtin(_heappop, args, kwargs)
+    return _heap_pop(heap, _siftup)
+
+
+@standin(_heapreplace, keywords=False)
+def heapreplace(*args, **kwargs):
+    heap = _heap_of(args, kwargs, 2)
+    if heap is _NONE:
+        return _builtin(_heapreplace, args, kwargs)
+    return _heap_replace(heap, args[1], _siftup)
+
+
+@standin(_heappushpop, keywords=False)
+def heappushpop(*args, **kwargs):
+    heap = _heap_of(args, kwargs, 2)
+    if heap is _NONE:
+        return _builtin(_heappushpop, args, kwargs)
+    item = args[1]
+    if not heap:
+        return item
+    if not (heap[0] < item):
+        return item
+    return _heap_push_pop(heap, item, _siftup)
+
+
+@standin(_heapify, keywords=False)
+def heapify(*args, **kwargs):
+    heap = _heap_of(args, kwargs, 1)
+    if heap is _NONE:
+        return _builtin(_heapify, args, kwargs)
+    _heap_build(heap, _siftup)
+
+
+def heappush_max(*args, **kwargs):
+    heap = _heap_of(args, kwargs, 2)
+    if heap is _NONE:
+        return _builtin(_heappush_max, args, kwargs)
+    heap.append(args[1])
+    _siftdown_max(heap, 0, len(heap) - 1)
+
+
+def heappop_max(*args, **kwargs):
+    heap = _heap_of(args, kwargs, 1)
+    if heap is _NONE:
+        return _builtin(_heappop_max, args, kwargs)
+    return _heap_pop(heap, _siftup_max)
+
+
+def heapreplace_max(*args, **kwargs):
+    heap = _heap_of(args, kwargs, 2)
+    if heap is _NONE:
+        return _builtin(_heapreplace_max, args, kwargs)
+    return _heap_replace(heap, args[1], _siftup_max)
+
+
+def heappushpop_max(*args, **kwargs):
+    heap = _heap_of(args, kwargs, 2)
+    if heap is _NONE:
+        return _builtin(_heappushpop_max, args, kwargs)
+    item = args[1]
+    if not heap:
+        return item
+    if not (item < heap[0]):
+        return item
+    return _heap_push_pop(heap, item, _siftup_max)
+
+
+def heapify_max(*args, **kwargs):
+    heap = _heap_of(args, kwargs, 1)
+    if heap is _NONE:
+        return _builtin(_heapify_max, args, kwargs)
+    _heap_build(heap, _siftup_max)
+
+
+for _f, _b in ((heappush_max, _heappush_max), (heappop_max, _heappop_max),
+               (heapreplace_max, _heapreplace_max),
+               (heappushpop_max, _heappushpop_max),
+               (heapify_max, _heapify_max)):
+    if _b is not None:
+        standin(_b, keywords=False)(_f)
+del _f, _b
