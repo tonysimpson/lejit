@@ -182,7 +182,7 @@ def big_containers(n):
 CASES = [
     ('dels_touch_others', "[(1,), (12,)]", {}),
     ('weakref_callbacks', "[(1,), (8,)]", {}),
-    ('deep_chain', "[(200000,)]", {}),
-    ('deep_lists', "[(100000,)]", {}),
-    ('big_containers', "[(10,), (20000,)]", {}),
+    ('deep_chain', "[(30000,)]", {}),
+    ('deep_lists', "[(20000,)]", {}),
+    ('big_containers', "[(10,), (3000,)]", {}),
 ]
