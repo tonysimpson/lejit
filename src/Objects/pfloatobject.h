@@ -68,6 +68,10 @@ PsycoFloat_AS_DOUBLE(PsycoObject *po, vinfo_t *v)
    doesn't own it alone. */
 EXTERNFN vinfo_t *
 PsycoFloat_TakeFresh(PsycoObject *po, vinfo_t *x);
+/* the condition that word 'w' is within 2**53 of zero, where its double
+   is exact */
+EXTERNFN condition_code_t
+word_exact_as_double(PsycoObject *po, vinfo_t *w);
 
 /* PyFloat_AsDouble's meta (pfloatobject.c): a new reference
    to the double, NULL on error */

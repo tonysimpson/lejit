@@ -2011,6 +2011,66 @@ bininstrmul(PsycoObject *po, bool ovf, bool nonneg, vinfo_t *v1, vinfo_t *v2)
 }
 
 DEFINEFN
+void
+psyco_int_floor_divmod(PsycoObject *po, vinfo_t *a, vinfo_t *b, vinfo_t **pq,
+                       vinfo_t **pm)
+{
+    reg_t rg;
+    bool known = is_compiletime(b->source);
+    long d = known ? CompileTime_Get(b->source)->value : 0;
+    /* floor rounding gives the remainder the divisor's sign */
+    bool m_nonneg = known ? d > 0 : is_nonneg(b->source);
+    bool q_nonneg = m_nonneg && is_nonneg(a->source);
+    extra_assert(!(known && is_compiletime(a->source)));
+    BEGIN_CODE
+    NEED_CC();
+    NEED_REGISTER(REG_X64_RAX);
+    NEED_REGISTER(REG_X64_RDX);
+    LOAD_REG_FROM(a->source, REG_X64_RAX);
+    CQO();
+    if (known) {
+        /* idiv truncates; the remainder needs the divisor added (and the
+           quotient one taken) where it is non-zero and of the other sign */
+        MOV_R_I(REG_TRANSIENT_1, d);
+        IDIV_R(REG_TRANSIENT_1);
+        TEST_R_R(REG_X64_RDX, REG_X64_RDX);
+        BEGIN_SHORT_COND_JUMP(0, d > 0 ? CC_NS : CC_LE);
+        if (pq != NULL)
+            COMMON_INSTR_IMMED(0, REG_X64_RAX, -1); /* ADD rax, -1 */
+        if (pm != NULL)
+            ADD_R_R(REG_X64_RDX, REG_TRANSIENT_1);
+        END_SHORT_JUMP(0);
+    }
+    else {
+        IDIV_FROM_RT(b->source);
+        TEST_R_R(REG_X64_RDX, REG_X64_RDX);
+        BEGIN_SHORT_COND_JUMP(1, CC_E);
+        MOV_R_R(REG_TRANSIENT_1, REG_X64_RDX);
+        COMMON_INSTR_FROM_RT(6, REG_TRANSIENT_1, b->source); /* XOR */
+        BEGIN_SHORT_COND_JUMP(2, CC_NS);
+        if (pq != NULL)
+            COMMON_INSTR_IMMED(0, REG_X64_RAX, -1);
+        if (pm != NULL)
+            COMMON_INSTR_FROM_RT(0, REG_X64_RDX, b->source); /* ADD */
+        END_SHORT_JUMP(1);
+        END_SHORT_JUMP(2);
+    }
+    /* rax and rdx are not allocated: the results move to registers that
+       are */
+    if (pq != NULL) {
+        NEED_FREE_REG(rg);
+        MOV_R_R(rg, REG_X64_RAX);
+        *pq = new_rtvinfo(po, rg, false, q_nonneg);
+    }
+    if (pm != NULL) {
+        NEED_FREE_REG(rg);
+        MOV_R_R(rg, REG_X64_RDX);
+        *pm = new_rtvinfo(po, rg, false, m_nonneg);
+    }
+    END_CODE
+}
+
+DEFINEFN
 vinfo_t *
 unaryinstrgrp(PsycoObject *po, int group, bool ovf, bool nonneg, vinfo_t *v1)
 {
