@@ -551,6 +551,32 @@ def module_constant(n):
     return out
 
 
+class _Unordered:
+    pass
+
+
+class _UnorderedToo:
+    pass
+
+
+UNORDERED = _Unordered()
+
+
+# constants whose class can be assigned, compared where neither orders
+# them: the error names the classes they have when compared
+def constants_not_ordered(n):
+    out = []
+    for i in range(n):
+        try:
+            out.append(UNORDERED < UNORDERED)
+        except TypeError as e:
+            out.append(str(e))
+        if i == n // 2:
+            UNORDERED.__class__ = _UnorderedToo
+    UNORDERED.__class__ = _Unordered
+    return out
+
+
 class _Kind(enum.IntEnum):
     FIRST = 0
     SECOND = 1
@@ -732,6 +758,7 @@ CASES = [
     ('default_argument', [(6,)], {}),
     ('in_constant_tuple', [(6,)], {}),
     ('module_constant', [(4,)], MISREAD),
+    ('constants_not_ordered', [(6,)], {}),
     ('enum_constants', [(6,)], {}),
     ('megamorphic_type', [(10, False)] * 5 + [(10, True)] * 6, {}),
     ('changed_mid_instruction', [()], {}),

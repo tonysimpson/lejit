@@ -79,19 +79,28 @@ Psyco_ClassMutable(PyTypeObject *tp)
     return Psyco_TypeMutable(tp) || PyType_IsSubtype(tp, &PyModule_Type);
 }
 
+/* Whether class tp's state is a fact of this path: its first check on it
+   is watched (pobject.c:class_spot_or_check), so a change to the class
+   from then on hands off the running frames (frames.c:class_changed).
+   False without LeJIT's type watcher. */
+EXTERNFN bool
+Psyco_ClassStateWatched(PsycoObject *po, PyTypeObject *tp);
+
 /* Whether what was read of a or b when compiling, earlier in this
-   instruction, may have changed since: a class's slots, after a call that
-   may have run Python code (po->pr.python_call), as assigning a class's
-   attributes hands no frame to ceval where the class has no valid version
-   tag, which a slot read doesn't check (frames.c:le_class_watch); or a
-   mutable one's class, in a
-   hand-off's replay (po->pr.class_unchecked). What is left of the
+   instruction, may have changed since: a mutable one's class, in a
+   hand-off's replay (po->pr.class_unchecked); or, after a call that may
+   have run Python code (po->pr.python_call), the slots of a mutable class
+   whose state isn't watched on the path, as assigning a class's
+   attributes then hands no frame to ceval. What is left of the
    instruction is then CPython's function, which reads them again. */
 PSY_INLINE bool
 Psyco_TypesStale(PsycoObject *po, PyTypeObject *a, PyTypeObject *b)
 {
-    return (po->pr.python_call || po->pr.class_unchecked) &&
-           (Psyco_ClassMutable(a) || Psyco_ClassMutable(b));
+    if (po->pr.class_unchecked)
+        return Psyco_ClassMutable(a) || Psyco_ClassMutable(b);
+    return po->pr.python_call &&
+           ((Psyco_ClassMutable(a) && !Psyco_ClassStateWatched(po, a)) ||
+            (Psyco_ClassMutable(b) && !Psyco_ClassStateWatched(po, b)));
 }
 
 /* In a hand-off's replay (po->pr.class_unchecked), forgets the run-time

@@ -3,7 +3,10 @@
 # loads after the change must see it: a finaliser, a C call, Python code
 # called in the middle of an instruction, __bases__ assignment, a
 # metaclass's __setattr__, class creation, a base's change, a paused
-# generator, and a class changed until it has no version tags left. New
+# generator, and a class changed until it has no version tags left. A
+# slot read before a call in the same instruction is seen changed after
+# it: a class whose state the path checked is handed off, any other's is
+# read again. New
 # instance attribute names are no change to the class: where CPython tells
 # of one, a change after it is still seen. A frame handed off keeps the
 # frame object its traceback entry gave.
@@ -11,6 +14,8 @@ import abc
 import collections.abc
 import enum
 import sys
+
+from not_inlined import not_inlined
 
 
 def _one(self):
@@ -381,6 +386,187 @@ def traceback_frame_after(n):
     return r
 
 
+# A slot read before a Python call that is not inlined, in the same
+# instruction, used after it: the call gives a class a slot it lacked. The
+# class's state is checked on the path (its attribute is loaded), or never
+# checked anywhere (an instance made before compiling, never looked into).
+class GainsGt:
+    tag = 'r'
+
+
+class GainsGtUnseen:
+    pass
+
+
+GAINS_GT_UNSEEN = GainsGtUnseen()
+
+
+class GivesGt:
+    def __init__(self, v, cls):
+        self.v = v
+        self.cls = cls
+
+    @not_inlined
+    def __lt__(self, other):
+        if self.v == 7:
+            self.cls.__gt__ = lambda self, other: 'changed'
+        return NotImplemented
+
+
+def _without(cls, name):
+    if name in cls.__dict__:
+        delattr(cls, name)
+
+
+def compare_slot_gained(n):
+    _without(GainsGt, '__gt__')
+    r = GainsGt()
+    out = []
+    for i in range(n):
+        try:
+            out.append((r.tag, GivesGt(i, GainsGt) < r))
+        except TypeError as e:
+            out.append(str(e))
+    return out
+
+
+def unseen_slot_gained(n):
+    _without(GainsGtUnseen, '__gt__')
+    r = GAINS_GT_UNSEEN
+    out = []
+    for i in range(n):
+        try:
+            out.append(GivesGt(i, GainsGtUnseen) < r)
+        except TypeError as e:
+            out.append(str(e))
+    return out
+
+
+# the same through type.__setattr__ on a base class
+class EqBase:
+    pass
+
+
+class EqGained(EqBase):
+    tag = 'r'
+
+
+class EqBaseUnseen:
+    pass
+
+
+class EqGainedUnseen(EqBaseUnseen):
+    pass
+
+
+EQ_GAINED_UNSEEN = EqGainedUnseen()
+
+
+class GivesBaseEq:
+    def __init__(self, v, base):
+        self.v = v
+        self.base = base
+
+    @not_inlined
+    def __eq__(self, other):
+        if self.v == 7:
+            type.__setattr__(self.base, '__eq__', lambda self, other: 'base')
+        return NotImplemented
+
+
+def base_slot_gained(n):
+    _without(EqBase, '__eq__')
+    r = EqGained()
+    return [(r.tag, GivesBaseEq(i, EqBase) == r) for i in range(n)]
+
+
+def unseen_base_slot_gained(n):
+    _without(EqBaseUnseen, '__eq__')
+    r = EQ_GAINED_UNSEEN
+    return [GivesBaseEq(i, EqBaseUnseen) == r for i in range(n)]
+
+
+# __class__ assigned to the other operand
+class AssignedTo:
+    tag = 'r'
+
+
+class AssignedGt:
+    tag = 'r'
+
+    def __gt__(self, other):
+        return 'assigned'
+
+
+class AssignsClass:
+    def __init__(self, v):
+        self.v = v
+
+    @not_inlined
+    def __lt__(self, other):
+        if self.v == 7:
+            other.__class__ = AssignedGt
+        return NotImplemented
+
+
+def class_assigned_mid_compare(n):
+    out = []
+    for i in range(n):
+        r = AssignedTo()
+        try:
+            out.append((r.tag, AssignsClass(i) < r))
+        except TypeError as e:
+            out.append(str(e))
+    return out
+
+
+# a __hash__ that gives its class an __eq__, before the key is compared
+class GainsEq:
+    tag = 'k'
+
+    def __init__(self, v):
+        self.v = v
+
+    @not_inlined
+    def __hash__(self):
+        if self.v == 7:
+            GainsEq.__eq__ = lambda self, other: True
+        return 1
+
+
+def hash_gives_eq(n):
+    _without(GainsEq, '__eq__')
+    d = {GainsEq(0): 'found'}
+    out = []
+    for i in range(n):
+        k = GainsEq(i)
+        out.append((k.tag, d.get(k, 'none')))
+    return out
+
+
+# an __index__ that gives the sequence's class a __getitem__: the
+# subscript running goes on with list's
+class IndexedList(list):
+    tag = 's'
+
+
+class ChangesIndexed:
+    def __init__(self, v):
+        self.v = v
+
+    @not_inlined
+    def __index__(self):
+        if self.v == 7:
+            IndexedList.__getitem__ = lambda self, i: 'new'
+        return 1
+
+
+def index_gives_getitem(n):
+    _without(IndexedList, '__getitem__')
+    s = IndexedList([10, 20, 30])
+    return [(s.tag, s[ChangesIndexed(i)]) for i in range(n)]
+
+
 CASES = [
     ('dunder_by_finaliser', [(20,)], {}),
     ('type_setattr_between', [(20,)], {}),
@@ -396,4 +582,11 @@ CASES = [
     ('tags_exhausted', [(2000,)], {}),
     ('new_names_between', [(24,)], {}),
     ('traceback_frame_after', [(2,), (3,)], {}),
+    ('compare_slot_gained', [(20,)], {}),
+    ('unseen_slot_gained', [(20,)], {}),
+    ('base_slot_gained', [(20,)], {}),
+    ('unseen_base_slot_gained', [(20,)], {}),
+    ('class_assigned_mid_compare', [(20,)], {}),
+    ('hash_gives_eq', [(20,)], {}),
+    ('index_gives_getitem', [(20,)], {}),
 ]

@@ -951,6 +951,22 @@ type_changed(PsycoObject *po, PyTypeObject *tp, attr_guard_t *guard)
     return CC_ALWAYS_FALSE;
 }
 
+DEFINEFN bool
+Psyco_ClassStateWatched(PsycoObject *po, PyTypeObject *tp)
+{
+#if LE_HAS_TYPE_WATCHERS
+    int i;
+    if (le_class_watcher < 0)
+        return false;
+    for (i = 0; i < po->pr.types_checked; i++)
+        if (po->pr.type_checked[i].tp == tp)
+            return po->pr.type_checked[i].state != NULL;
+#endif
+    (void)po;
+    (void)tp;
+    return false;
+}
+
 /* borrowed, or NULL with no exception set (PyDict_GetItem) */
 static PyObject *
 cimpl_instance_dict_get(PyObject *obj, PyObject *name)
@@ -1281,34 +1297,20 @@ values_inline_load(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp,
 #define LE_FIXED_VALUES \
     (LE_CLASS_SPOTS && (LE_HAS_INLINE_VALUES || LE_HAS_TAGGED_DICT_OR_VALUES))
 #if LE_FIXED_VALUES
-/* whether class tp's state is a fact of this path: its first check on it
-   is a watched spot (class_spot_or_check) */
-static bool
-class_state_watched(PsycoObject *po, PyTypeObject *tp)
-{
-    int i;
-    if (le_class_watcher < 0)
-        return false;
-    for (i = 0; i < po->pr.types_checked; i++)
-        if (po->pr.type_checked[i].tp == tp)
-            return po->pr.type_checked[i].state != NULL;
-    return false;
-}
-
 #define VALUES_valid FMUT(DEF_ARRAY(unsigned char, 0))
 #define VALUES_item FMUT(DEF_ARRAY(PyObject *, 0))
 #define KEYS_nentries FMUT(DEF_ARRAY(Py_ssize_t, 0))
 
-/* The attribute of an instance of class tp, whose state is a fact of the
-   path (class_state_watched), as CPython's LOAD_ATTR_INSTANCE_VALUE reads
-   it: a borrowed pointer or NULL. The class keys are made with the class
-   and only grow, so a name they hold has its index for good: while the
-   instance's values are its attributes, the load is the value at that
-   index, NULL where unset. A name they don't hold is absent while they
-   keep their count of names; past it, the read is compiled again for the
-   keys as they are then. Values that are no longer the attributes (a
-   dict was made apart from them) are the inline load through the cache,
-   which probes the dict inline (values_inline_load). */
+/* The attribute of an instance of class tp, whose state is a fact of the path
+   (Psyco_ClassStateWatched), as CPython's LOAD_ATTR_INSTANCE_VALUE reads it: a
+   borrowed pointer or NULL. The class keys are made with the class and only
+   grow, so a name they hold has its index for good: while the instance's
+   values are its attributes, the load is the value at that index, NULL where
+   unset. A name they don't hold is absent while they keep their count of
+   names; past it, the read is compiled again for the keys as they are then.
+   Values that are no longer the attributes (a dict was made apart from them)
+   are the inline load through the cache, which probes the dict inline
+   (values_inline_load). */
 static vinfo_t *
 values_fixed_get(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp,
                  PyObject *name, bool absent)
@@ -1410,7 +1412,7 @@ instance_dict_get(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp,
     condition_code_t cc;
 #if LE_MANAGED_VALUES
 #if LE_FIXED_VALUES
-    if (has_managed_values(tp) && class_state_watched(po, tp))
+    if (has_managed_values(tp) && Psyco_ClassStateWatched(po, tp))
         return values_fixed_get(po, obj, tp, name, absent);
 #endif
     if (has_managed_values(tp))
@@ -9911,9 +9913,11 @@ richcompare_flags(richcmpfunc f)
 /* do_richcompare's slots, with the types and slots read when compiling.
    NotImplemented if none answered. Once a slot declines after a call that
    may have changed them (Psyco_TypesStale), cimpl_richcompare_rest
-   finishes the comparison, default included. */
+   finishes the comparison, default included. Where none answered, tps[0]
+   and tps[1] are the types of v and w the slots were read from. */
 static vinfo_t *
-try_rich_compare(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op)
+try_rich_compare(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op,
+                 PyTypeObject *tps[2])
 {
     bool swap;
     PyTypeObject *vtp;
@@ -9939,6 +9943,8 @@ try_rich_compare(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op)
         default:
             return NULL;
     }
+    tps[0] = vtp;
+    tps[1] = wtp;
     if (Psyco_TypesStale(po, vtp, wtp)) /* min(a, b, c)'s second compare */
         goto changed;
     switch (Psyco_TypeSlot(po, vtp, &vtp->tp_richcompare, (void **)&fv)) {
@@ -10024,7 +10030,8 @@ DEFINEFN vinfo_t *
 PsycoObject_RichCompare(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op)
 {
     condition_code_t cc;
-    vinfo_t *res = try_rich_compare(po, v, w, op);
+    PyTypeObject *tps[2];
+    vinfo_t *res = try_rich_compare(po, v, w, op, tps);
     if (IS_IMPLEMENTED(res))
         return res;
     vinfo_decref(res, po);
@@ -10036,9 +10043,9 @@ PsycoObject_RichCompare(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op)
                 return NULL;
             return PsycoBool_FromCondition(po, cc);
         default:
-            PycException_SetTypeFormat(
-                po, PyExc_TypeError, LE_MSG_COMPARE_NOT_SUPPORTED,
-                opstrings[op], Psyco_FastType(v), Psyco_FastType(w));
+            PycException_SetTypeFormat(po, PyExc_TypeError,
+                                       LE_MSG_COMPARE_NOT_SUPPORTED,
+                                       opstrings[op], tps[0], tps[1]);
             return NULL;
     }
 }
