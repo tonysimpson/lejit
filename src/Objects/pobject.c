@@ -888,7 +888,7 @@ instance_has_dict(PyTypeObject *tp)
    of the attribute only where the class's lookup of its name finds its
    descriptor (member_slot). */
 static int
-class_members(PyTypeObject *tp, PyMemberDef **defs)
+class_members_scan(PyTypeObject *tp, PyMemberDef **defs)
 {
     PyObject *mro = tp->tp_mro;
     Py_ssize_t i;
@@ -923,6 +923,46 @@ class_members(PyTypeObject *tp, PyMemberDef **defs)
             defs[n++] = m;
         }
     }
+    return n;
+}
+
+static bool
+mega_witness_tagged(void);
+static unsigned long mega_renewals;
+
+/* class_members_scan's answers, by type and version tag, as the
+   megamorphic attribute cache keeps them (mega_witness_tagged): making a
+   compact instance real asks for every slot it fills */
+#define MEMBERS_ENTRIES 64
+typedef struct {
+    PyTypeObject *tp; /* NULL: unused */
+    unsigned int tag;
+    unsigned long renewals;
+    int n;
+    PyMemberDef *defs[INST_SLOTS_MAX];
+} members_entry_t;
+static members_entry_t members_table[MEMBERS_ENTRIES];
+
+static int
+class_members(PyTypeObject *tp, PyMemberDef **defs)
+{
+    members_entry_t *e;
+    int n;
+    if (!version_tag_valid(tp) || !mega_witness_tagged())
+        return class_members_scan(tp, defs);
+    e = &members_table[((size_t)tp >> 4 ^ tp->tp_version_tag) &
+                       (MEMBERS_ENTRIES - 1)];
+    if (e->tp != tp || e->tag != tp->tp_version_tag ||
+        e->renewals != mega_renewals) {
+        e->tp = NULL;
+        e->n = class_members_scan(tp, e->defs);
+        e->tp = tp;
+        e->tag = tp->tp_version_tag;
+        e->renewals = mega_renewals;
+    }
+    n = e->n;
+    if (n > 0)
+        memcpy(defs, e->defs, n * sizeof(PyMemberDef *));
     return n;
 }
 
