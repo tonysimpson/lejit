@@ -928,47 +928,34 @@ class_members_scan(PyTypeObject *tp, PyMemberDef **defs)
 
 static bool
 mega_witness_tagged(void);
-static unsigned long mega_renewals;
 
-/* class_members_scan's answers, by type and version tag, as the
-   megamorphic attribute cache keeps them (mega_witness_tagged): making a
-   compact instance real asks for every slot it fills */
+/* class_members_scan's answers, by type and version tag: making a compact
+   instance real asks for every slot it fills. A type's tag changes with
+   its MRO, and the table is emptied with the megamorphic attribute
+   cache's, where every type's tag was taken (mega_witness_tagged). */
 #define MEMBERS_ENTRIES 64
 typedef struct {
     PyTypeObject *tp; /* NULL: unused */
     unsigned int tag;
-    unsigned long renewals;
     int n;
     PyMemberDef *defs[INST_SLOTS_MAX];
 } members_entry_t;
 static members_entry_t members_table[MEMBERS_ENTRIES];
 
-/* tp's entry, filled; NULL where its tag can't stand for its state */
-static members_entry_t *
-members_entry(PyTypeObject *tp)
+static int
+class_members(PyTypeObject *tp, PyMemberDef **defs)
 {
     members_entry_t *e;
     if (!version_tag_valid(tp) || !mega_witness_tagged())
-        return NULL;
+        return class_members_scan(tp, defs);
     e = &members_table[((size_t)tp >> 4 ^ tp->tp_version_tag) &
                        (MEMBERS_ENTRIES - 1)];
-    if (e->tp != tp || e->tag != tp->tp_version_tag ||
-        e->renewals != mega_renewals) {
+    if (e->tp != tp || e->tag != tp->tp_version_tag) {
         e->tp = NULL;
         e->n = class_members_scan(tp, e->defs);
         e->tp = tp;
         e->tag = tp->tp_version_tag;
-        e->renewals = mega_renewals;
     }
-    return e;
-}
-
-static int
-class_members(PyTypeObject *tp, PyMemberDef **defs)
-{
-    members_entry_t *e = members_entry(tp);
-    if (e == NULL)
-        return class_members_scan(tp, defs);
     if (e->n > 0)
         memcpy(defs, e->defs, e->n * sizeof(PyMemberDef *));
     return e->n;
@@ -8912,13 +8899,7 @@ static int __attribute__((noinline, cold))
 member_fill(PyObject *obj, Py_ssize_t s, PyObject *value)
 {
     PyMemberDef *defs[INST_SLOTS_MAX];
-    members_entry_t *e = members_entry(Py_TYPE(obj));
-    int m;
-    if (e != NULL && s < e->n) {
-        *(PyObject **)((char *)obj + e->defs[s]->offset) = value;
-        return 0;
-    }
-    m = layout_members(Py_TYPE(obj), defs);
+    int m = layout_members(Py_TYPE(obj), defs);
     if (s >= m)
         return instance_fill_rest(obj, s, m, value);
     *(PyObject **)((char *)obj + defs[s]->offset) = value;
@@ -9049,8 +9030,8 @@ mega_slot(unsigned int tag, PyObject *name)
 /* the times the witness was found without a tag */
 static unsigned long mega_renewals = 0;
 
-/* whether the witness has a tag, given it again, with the table emptied
-   first, where every type's tag was taken */
+/* whether the witness has a tag, given it again, with this table and the
+   members table emptied first, where every type's tag was taken */
 static bool
 mega_witness_tagged(void)
 {
@@ -9063,6 +9044,7 @@ mega_witness_tagged(void)
         mega_table[i].tp = NULL;
         Py_CLEAR(mega_table[i].name);
     }
+    for (i = 0; i < MEMBERS_ENTRIES; i++) members_table[i].tp = NULL;
     if (witness_name == NULL &&
         (witness_name = PyUnicode_InternFromString("tag")) == NULL)
         OUT_OF_MEMORY();
