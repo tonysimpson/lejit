@@ -1327,8 +1327,15 @@ plist_item(PsycoObject *po, vinfo_t *a, vinfo_t *i)
     if (ob_item == NULL)
         return NULL;
 
-    result = psyco_get_field_array(po, ob_item, FPYREF(LIST_itemsarray), i);
+    /* borrowed from the list, owned before anything could change it
+       (Objects/pobject.h:PsycoItem_Lend) */
+    result = psyco_get_field_array(po, ob_item, LIST_itemsarray, i);
     vinfo_decref(ob_item, po);
+    if (result != NULL && is_runtime(result->source) &&
+        !has_rtref(result->source))
+        PsycoItem_Lend(po, result, a);
+    else if (result != NULL)
+        need_reference(po, result);
     return result;
 }
 
@@ -1385,6 +1392,8 @@ plist_ass_item(PsycoObject *po, vinfo_t *a, vinfo_t *i, vinfo_t *v)
         return VINFO_OK;
     }
 
+    /* the old item may be one the frame borrows */
+    PsycoList_OwnItems(po);
     ob_item = psyco_get_field(po, a, LIST_ob_item);
     if (ob_item == NULL)
         return NULL;

@@ -1051,6 +1051,32 @@ EXTERNVAR le_layout_t *psyco_gen_block_layout;
 EXTERNFN bool
 PsycoCompact_Borrows(PsycoObject *po);
 
+/* A real list's item read borrowed (plistobject.c:plist_item): a run-time
+   value with no reference of its own whose array holds, at
+   iBORROWED_FROM, the list it was read from, which stays while the item
+   is borrowed. It is owned wherever a compact instance borrowed from a
+   lender is (PsycoCompact_OwnBorrowed), and before anything else that
+   could change a real list: any C call (codegen.c:generic_call) and a
+   store into a list (PsycoList_OwnItems). The index is past any field's:
+   psyco_internal_getfld neither reads nor caches a run-time value's field
+   there. PsycoItem_Lend: run-time 'item', read with no reference, made
+   so, borrowed from 'list'. PsycoItem_Own: borrowed item v owned, its
+   list let go and its array left as long as its other facts.
+   PsycoList_OwnItems: every such item the frame holds owned. */
+#define iBORROWED_FROM (FIELD_RESERVED_INDEX - 1)
+static inline bool
+PsycoItem_Borrowed(vinfo_t *v)
+{
+    return is_runtime(v->source) && v->array->count > iBORROWED_FROM &&
+           v->array->items[iBORROWED_FROM] != NULL;
+}
+EXTERNFN void
+PsycoItem_Lend(PsycoObject *po, vinfo_t *item, vinfo_t *list);
+EXTERNFN void
+PsycoItem_Own(PsycoObject *po, vinfo_t *v);
+EXTERNFN void
+PsycoList_OwnItems(PsycoObject *po);
+
 /* A link or None (pobject.c:psyco_link_or_none): what a read of a slot of
    format LE_SLOT_LINK_OR_NONE gives, a compact block or None, not known
    until tested. Its part iCOMPACT_BLOCK is the block's word, NULL for None
