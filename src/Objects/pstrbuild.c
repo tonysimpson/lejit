@@ -1251,9 +1251,13 @@ join_parts(PsycoObject *po, vinfo_t *sep, vinfo_t *x, PyTypeObject *tp)
     int n = known_items(x, &items), i, r = 1;
     if (n < 0 || n > PARTS_MAX || Psyco_KnownType(sep) != tp)
         return VINFO_OK;
-    for (i = 0; i < n; i++)
-        if (Psyco_KnownType(items[i]) != tp)
+    for (i = 0; i < n; i++) {
+        PyTypeObject *itp = Psyco_NeedType(po, items[i]);
+        if (itp == NULL)
+            return NULL;
+        if (itp != tp)
             return VINFO_OK;
+    }
     if (n == 1) {
         vinfo_incref(items[0]);
         return items[0];
@@ -1284,8 +1288,10 @@ PsycoUnicode_JoinParts(PsycoObject *po, vinfo_t *sep, vinfo_t *x)
 static vinfo_t *
 str_of(PsycoObject *po, vinfo_t *v)
 {
-    PyTypeObject *tp = Psyco_KnownType(v);
+    PyTypeObject *tp = Psyco_NeedType(po, v);
     vinfo_t *r;
+    if (tp == NULL)
+        return NULL;
     if (tp == &PyLong_Type) {
         switch (PsycoUnicode_DecimalPart(po, v, &r)) {
             case 1:
@@ -1301,7 +1307,9 @@ str_of(PsycoObject *po, vinfo_t *v)
 static vinfo_t *
 format_empty(PsycoObject *po, vinfo_t *v)
 {
-    PyTypeObject *tp = Psyco_KnownType(v);
+    PyTypeObject *tp = Psyco_NeedType(po, v);
+    if (tp == NULL)
+        return NULL;
     if (tp == &PyUnicode_Type) {
         vinfo_incref(v);
         return v;
@@ -1494,10 +1502,14 @@ format_build(PsycoObject *po, format_t *f, vinfo_t **args, bool braces,
     int i;
     if (f->npieces == 1 && tp == &PyUnicode_Type) {
         vinfo_t *v = args[f->p[0].arg];
-        if ((f->p[0].conv == 's' || (braces && f->p[0].conv == 0)) &&
-            Psyco_KnownType(v) == &PyUnicode_Type) {
-            vinfo_incref(v);
-            return v;
+        if (f->p[0].conv == 's' || (braces && f->p[0].conv == 0)) {
+            PyTypeObject *vtp = Psyco_NeedType(po, v);
+            if (vtp == NULL)
+                return NULL;
+            if (vtp == &PyUnicode_Type) {
+                vinfo_incref(v);
+                return v;
+            }
         }
         return VINFO_OK;
     }
@@ -1727,6 +1739,38 @@ pbytes_join(PsycoObject *po, vinfo_t *self, vinfo_t *x)
                               "vv", self, x);
 }
 
+static PyCFunction bytes_join_meth;
+
+DEFINEFN
+PyObject *
+le_standin_join(PyObject *self, PyObject *args)
+{
+    PyObject *sep, *x;
+    if (!PyArg_UnpackTuple(args, "_join", 2, 2, &sep, &x))
+        return NULL;
+    if (PyUnicode_Check(sep))
+        return PyUnicode_Join(sep, x);
+    return bytes_join_meth(sep, x);
+}
+
+static vinfo_t *
+pstandin_join(PsycoObject *po, vinfo_t *module, vinfo_t *args)
+{
+    if (PsycoTuple_Load(args) == 2) {
+        vinfo_t *sep = PsycoTuple_GET_ITEM(args, 0);
+        vinfo_t *x = PsycoTuple_GET_ITEM(args, 1);
+        PyTypeObject *tp = Psyco_NeedType(po, sep);
+        if (tp == NULL)
+            return NULL;
+        if (PyType_IsSubtype(tp, &PyUnicode_Type))
+            return PsycoUnicode_Join(po, sep, x);
+        if (PyType_IsSubtype(tp, &PyBytes_Type))
+            return pbytes_join(po, sep, x);
+    }
+    return psyco_generic_call(po, le_standin_join, CfCommonNewRefPyObject,
+                              "lv", 0L, args);
+}
+
 /* ---- reading a built string without making it ---- */
 
 static bool
@@ -1908,6 +1952,10 @@ psy_strbuild_init(void)
                                                     flags, punicode_format);
     cfunc_bytes_join =
         Psyco_DefineMethodFn(&PyBytes_Type, "join", METH_O, pbytes_join);
+    bytes_join_meth = method_flags(&PyBytes_Type, "join", &flags);
+    if (bytes_join_meth == NULL || flags != METH_O)
+        Py_FatalError("lejit: bytes.join is not METH_O");
+    Psyco_DefineMeta(le_standin_join, pstandin_join);
     INIT_SVIRTUAL(psyco_computed_strparts, compute_parts, direct_compute_parts,
                   ~0UL << iPARTS_FIRST, 4, NW_FORCE);
     INIT_SVIRTUAL(psyco_computed_bytesparts, compute_parts,

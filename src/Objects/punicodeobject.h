@@ -73,4 +73,8 @@ PsycoUnicode_KeyChars(le_strkey_t *k, Py_hash_t *hash, char *buf,
                       PyObject *root, Py_ssize_t start, Py_ssize_t len,
                       long map);
 
+/* str.join(self, x) */
+EXTERNFN vinfo_t *
+PsycoUnicode_Join(PsycoObject *po, vinfo_t *self, vinfo_t *x);
+
 #endif /* _PSY_UNICODEOBJECT_H */

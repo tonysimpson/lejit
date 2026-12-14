@@ -1708,8 +1708,9 @@ static PyCFunction cfunc_unicode_join;
 /* unicode_join is PyUnicode_Join(self, x), which for an exact list or
    tuple is _PyUnicode_JoinArray over its items, one buffer: called
    directly */
-static vinfo_t *
-punicode_join(PsycoObject *po, vinfo_t *self, vinfo_t *x)
+DEFINEFN
+vinfo_t *
+PsycoUnicode_Join(PsycoObject *po, vinfo_t *self, vinfo_t *x)
 {
     vinfo_t *list, *r;
     PyTypeObject *tp;
@@ -1807,8 +1808,8 @@ psy_unicodeobject_init(void)
     cfunc_unicode_upper = Psyco_DefineMethodFn(&PyUnicode_Type, "upper",
                                                METH_NOARGS, punicode_upper);
     check_case_map();
-    cfunc_unicode_join =
-        Psyco_DefineMethodFn(&PyUnicode_Type, "join", METH_O, punicode_join);
+    cfunc_unicode_join = Psyco_DefineMethodFn(&PyUnicode_Type, "join", METH_O,
+                                              PsycoUnicode_Join);
     cfunc_unicode_partition = Psyco_DefineMethodFn(
         &PyUnicode_Type, "partition", METH_O, punicode_partition);
     cfunc_unicode_rpartition = Psyco_DefineMethodFn(

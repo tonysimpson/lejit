@@ -399,6 +399,7 @@ _str, _bytes, _sorted, _sum = (
     builtins.str, builtins.bytes, builtins.sorted, builtins.sum)
 _list_extend, _set_update, _dict_update = _list.extend, _set.update, _dict.update
 _str_join, _bytes_join = _str.join, _bytes.join
+_join = _core._join
 _length_hint = _operator.length_hint
 _int_value = int.__index__
 _float_value = float.__float__
@@ -769,7 +770,7 @@ def str_join(*args, **kwargs):
         return _builtin(_str_join, args, kwargs)
     if _stepped(x):
         return _str_join_of(args[0], x)
-    return _str_join(args[0], x)
+    return _join(args[0], x)
 
 
 @standin(_bytes.join)
@@ -779,7 +780,7 @@ def bytes_join(*args, **kwargs):
         return _builtin(_bytes_join, args, kwargs)
     if _stepped(x):
         return _bytes_join_of(args[0], x)
-    return _bytes_join(args[0], x)
+    return _join(args[0], x)
 
 
 def _sum_rejects(start):

@@ -54,4 +54,10 @@ PsycoUnicode_BuiltItem(PsycoObject *po, vinfo_t *v, vinfo_t *i);
 EXTERNFN vinfo_t *
 PsycoBytes_BuiltLength(PsycoObject *po, vinfo_t *v);
 
+/* lejit._core._join(sep, x): sep.join(x) for a str or bytes sep, which
+   the join standins call, so that compiled code reaches the joins' own
+   compiling (a call of the unbound method would not) */
+EXTERNFN PyObject *
+le_standin_join(PyObject *self, PyObject *args);
+
 #endif /* _PSY_STRBUILD_H */
