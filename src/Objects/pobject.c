@@ -7347,6 +7347,19 @@ PsycoCompact_OfBlock(PsycoObject *po, vinfo_t *block)
 
 DEFINEFN
 vinfo_t *
+PsycoCompact_Returned(PsycoObject *po, vinfo_t *block)
+{
+    vinfo_t *v = block_value(po, block, NULL, true);
+    if (v == NULL || !is_virtualtime(v->source))
+        return v;
+    vinfo_array_grow(v, iCOMPACT_TAKEN + 1);
+    v->array->items[iCOMPACT_TAKEN] = vinfo_new(CompileTime_New(1));
+    po->pr.compact_taken = 1;
+    return v;
+}
+
+DEFINEFN
+vinfo_t *
 PsycoCompact_ValueTaken(PsycoObject *po, vinfo_t *w)
 {
     return compact_value_of(po, w, NULL, true, false);

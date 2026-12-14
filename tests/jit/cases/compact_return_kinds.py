@@ -8,11 +8,9 @@
 import gc, json, sys
 from not_inlined import not_inlined
 
+# value_at returns more kinds than a callee's return contexts hold: a
+# value holding a dict or list returns as one compact block
 CHECKED = {'checked': 'reads lejit._core._stats'}
-# value_at returns more kinds than a callee's return contexts hold: the
-# rest return as objects, and a dict or list among them is made real
-MADE_REAL = dict(CHECKED, xfail='a value with no return context of its '
-                 'own is made real')
 
 
 def _made_real():
@@ -102,7 +100,7 @@ def returned(n):
     out = []
     for i in range(n):
         d = passed_on(passed_on(parse(DOC), 'p%d' % i), 'q')
-        out.append((sorted(d.keys()) == sorted(d), d['p%d' % i], d['q']))
+        out.append((len(d), 'q' in d, d['p%d' % i], d['q']))
     return out, _made_real() - before
 
 
@@ -148,8 +146,8 @@ def to_c(n):
 
 
 CASES = [
-    ('parsed', [(1,), (6,)], MADE_REAL),
-    ('returned', [(1,), (6,)], MADE_REAL),
+    ('parsed', [(1,), (6,)], CHECKED),
+    ('returned', [(1,), (6,)], CHECKED),
     ('kinds', [(1,), (3,)], {}),
     ('frame_read', [(1,), (4,)], {}),
     ('gc_seen', [(1,), (4,)], {}),

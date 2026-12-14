@@ -2384,6 +2384,9 @@ struct le_return_shape_s {
 #define VRF_BOOL 2
 #define VRF_FLOAT 3
 #define VRF_TUPLE 4
+/* the block context's (returns.h): its one part a compact block, whose
+   layout and class its caller reads at run time */
+#define VRF_BLOCK 5
 
 struct vr_walk {
     long items[3 * VR_NODES];
@@ -2519,7 +2522,9 @@ vr_walk(struct vr_walk *w, vinfo_t *vi, bool obj, int level)
                         return false;
                     return vr_part(w, vi, VR_OBJ | VR_NONNEG);
                 }
-                flags &= ~SkFlagBorrowed;
+                /* the caller marks what its own code relies on, so
+                   returns that differ only in that share a shape */
+                flags &= ~(SkFlagBorrowed | SkFlagFixed);
             }
             return vr_add(w, VR_CONST, sk->value, flags);
         }
@@ -2873,31 +2878,48 @@ le_returns_end_object(le_returns_t *t)
 }
 
 /* the context of the walked shape, the end's or not, numbered if it is
-   new and there is room for it beside the object's; -1 if not. A shape
-   holding a virtual instance leaves the last room for the instances made
-   compact where no context is left for theirs (return_context), whose
-   layouts join there into one context (returns_join): else each further
-   shape would be made real. */
+   new and there is room for it beside the object's and the block
+   context's; -1 if not. A shape holding a virtual instance leaves the last
+   room for the instances made compact where no context is left for theirs
+   (return_context), whose layouts join there into one context
+   (returns_join): else each further shape would go as a block. */
 static int
 returns_shape(le_returns_t *t, struct vr_walk *w, bool end)
 {
     int k;
-    bool object = false;
+    bool object = false, block = false;
     for (k = 0; k < t->count; k++) {
         le_return_shape_t *sh = t->shapes[k];
-        if (LE_RETURNS_IS_END(t, k) != end)
+        if (sh != NULL && sh->fast == VRF_BLOCK)
+            block = true;
+        else if (LE_RETURNS_IS_END(t, k) != end)
             continue;
-        if (sh == NULL)
+        else if (sh == NULL)
             object = true;
         else if (sh->nitems == w->count &&
                  memcmp(sh->items, w->items, w->count * sizeof(long)) == 0)
             return k;
     }
-    if (t->count >= LE_RETURN_CONTEXTS - (object ? 0 : 1) - w->instance)
+    if (t->count >= LE_RETURN_CONTEXTS - !object - !block - w->instance)
         return -1;
     t->shapes[t->count] = shape_new(w);
     if (end)
         t->ends |= 1u << t->count;
+    return t->count++;
+}
+
+/* the block context (returns.h), numbered if it has none: the walk 'w'
+   holds the block as its one part */
+static int
+returns_block(le_returns_t *t, struct vr_walk *w)
+{
+    int k;
+    for (k = 0; k < t->count; k++)
+        if (t->shapes[k] != NULL && t->shapes[k]->fast == VRF_BLOCK)
+            return k;
+    psyco_assert(t->count < LE_RETURN_CONTEXTS);
+    t->shapes[t->count] = shape_new(w);
+    t->shapes[t->count]->fast = VRF_BLOCK;
     return t->count++;
 }
 
@@ -3022,7 +3044,8 @@ return_context(PsycoObject *po, vinfo_t *retval, Source *retsource, bool lives,
                bool instances)
 {
     le_returns_t *t = le_returns_of(po->pr.co);
-    bool end = !lives && t->ends != 0, shaped = false, compacted = false;
+    bool end = !lives && t->ends != 0, shaped = false, compacted = false,
+         blocks = false;
     struct vr_walk w;
     vinfo_t *v = retval, *made = NULL, *writes = NULL;
     vinfo_t *holder = !lives && po->vlocals.count > INDEX_LOC_SHARED
@@ -3068,9 +3091,10 @@ again:
             return -1;
         }
         /* an instance the call shares is no virtual of this value's */
+        blocks = false;
         if (vr_walk(&w, v, true, 0) &&
             (w.nvirtuals > 0 || w.compact || w.shares)) {
-            bool blocks = w.compact;
+            blocks = w.compact;
             for (j = 0; j < w.nparts; j++)
                 blocks = blocks || (w.pflags[j] & VR_BLOCK);
             shaped = !lives || !blocks;
@@ -3102,6 +3126,27 @@ again:
             !returns_join(po, t, retval))
             return -1;
         goto again;
+    }
+    if (k < 0 && shaped && blocks && !end && !lives && instances &&
+        !w.shares) {
+        /* no context is left for a value holding compact blocks: it goes
+           compact itself, a block in the block context, whose caller reads
+           its layout, rather than real */
+        vinfo_t *block;
+        if (!PsycoCompact_Ready(po, retval))
+            return -1;
+        block = PsycoInstance_IsCompact(retval) &&
+                        (retval->array->count <= iCOMPACT_LENDER ||
+                         retval->array->items[iCOMPACT_LENDER] == NULL)
+                    ? retval->array->items[iCOMPACT_BLOCK]
+                    : NULL;
+        if (block != NULL && is_runtime(block->source)) {
+            w.count = w.nparts = w.nvirtuals = 0;
+            if (vr_part(&w, block,
+                        VR_OBJ | VR_BLOCK |
+                            (is_rtnonneg(block->source) ? VR_NONNEG : 0)))
+                k = returns_block(t, &w);
+        }
     }
     /* the frame's hold on them goes as its locals' did; 'writes' keeps
        what it gives back */
@@ -3197,6 +3242,10 @@ le_return_box(le_return_shape_t *sh, const long *slots)
     int j;
     for (j = 0; j < sh->nparts; j++) parts[j] = slots[sh->slot[j]];
     switch (sh->fast) {
+        case VRF_BLOCK:
+            o = le_compact_real((le_compact_t *)parts[0]);
+            le_compact_drop((le_compact_t *)parts[0]);
+            return o;
         case VRF_LONG:
             return PyLong_FromLong(parts[sh->fastitems[0]]);
         case VRF_BOOL:
@@ -3305,6 +3354,14 @@ return_received(PsycoObject *po, le_returns_t *t, int k,
         v = run_time_result(po, CfReturnTypePtr);
         v->source = add_rtref(v->source);
         return v;
+    }
+    if (sh->fast == VRF_BLOCK) {
+        reg_t rg;
+        BEGIN_CODE
+        NEED_FREE_REG(rg);
+        MOV_R_R(rg, le_return_regs[sh->slot[0]]);
+        END_CODE
+        return PsycoCompact_Returned(po, new_rtvinfo(po, rg, false, true));
     }
     v = vr_received_value(po, sh, &i, parts, shared, nshared);
     if (i < sh->nitems) {
