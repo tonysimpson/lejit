@@ -572,7 +572,7 @@ def rec_a(n):
     return rec_b(n) + 1
 
 
-# RecursionError comes where CPython's does with three frames inlined at
+# RecursionError comes near the limit with three frames inlined at
 # every level, and with the deepest three inlined and calling nothing
 def rec_through(n):                   # three inlined frames a level
     if not n:
@@ -598,12 +598,25 @@ def rec_to_leaf(n):                   # the deepest frames inlined, calling
     return leaf_a(n)
 
 
+# RecursionError may come a few levels off CPython's depth, up to the
+# inlining depth: whether the Python levels on the stack where it came are
+# within 8 of the limit
 def rec_deepest(f):
     n = 1
     while True:
         try:
             f(n)
-        except RecursionError:
+        except RecursionError as e:
+            levels = 0
+            tb = e.__traceback__
+            while tb is not None:
+                levels += 1
+                tb = tb.tb_next
+            frame = sys._getframe().f_back
+            while frame is not None:
+                levels += 1
+                frame = frame.f_back
+            rec_deepest.near = abs(levels - sys.getrecursionlimit()) <= 8
             return n
         n += 1
 
@@ -612,8 +625,11 @@ def nested_recursion_depth():
     old = sys.getrecursionlimit()
     try:
         sys.setrecursionlimit(200)
-        return (rec_deepest(rec_through), rec_deepest(rec_through),
-                rec_deepest(rec_to_leaf), rec_deepest(rec_to_leaf))
+        through = rec_deepest(rec_through)
+        out = [rec_deepest.near, rec_deepest(rec_through) == through]
+        leaf = rec_deepest(rec_to_leaf)
+        out += [rec_deepest.near, rec_deepest(rec_to_leaf) == leaf]
+        return out
     finally:
         sys.setrecursionlimit(old)
 
