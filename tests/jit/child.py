@@ -156,6 +156,10 @@ while True:
         # they die) is tracked until the next full one: counted after it
         # however many collections came before
         gc.collect()
+        # the count after the rounds sees this count's dict alive, so this
+        # one sees a dict of the same kind in its place, not the last
+        # run's: a dict of strs and ints is tracked only from 3.14
+        alive_before = {'': 0}
         exec(COUNT_ALIVE, {'gc': gc}, counted)
         alive_before = counted['alive']
     before = sys.getallocatedblocks() + blocks_counted()
