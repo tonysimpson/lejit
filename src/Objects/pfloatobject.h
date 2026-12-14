@@ -105,6 +105,11 @@ PsycoFloat_Trunc(PsycoObject *po, vinfo_t *vd);
 EXTERNFN vinfo_t *
 PsycoFloat_RoundEven(PsycoObject *po, vinfo_t *vd);
 
+/* repr() and str() of exact float v as a new str, where le_double_repr
+   writes it (pfloatdigits.h); VINFO_OK where CPython's is legacy */
+EXTERNFN vinfo_t *
+PsycoFloat_Repr(PsycoObject *po, vinfo_t *v);
+
 /* Some C implementations made visible for Modules/pmath.c */
 /*
 EXTERNFN void

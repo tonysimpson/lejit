@@ -12,6 +12,7 @@
 #include "Python/pycompiler.h"
 #include "Objects/pmethodobject.h"
 #include "Objects/pobject.h"
+#include "Objects/pfloatdigits.h"
 #include "codemanager.h"
 #include "dispatcher.h"
 #include "mergepoints.h"
@@ -807,6 +808,68 @@ le_gen_stacks_check(PyObject *self, PyObject *unused)
     }
     Py_RETURN_NONE;
 }
+
+/* lejit._core._float_repr_check(kind, start, count): le_double_repr of
+   'count' doubles against PyOS_double_to_string(x, 'r', 0,
+   Py_DTSF_ADD_DOT_0, NULL), which a legacy repr makes differ. Kind 0: the
+   bit patterns from 'start' up; 1: random bit patterns, 'start' the seed;
+   2: the whole numbers from 'start' up; 3: random whole numbers below
+   2**53, 'start' the seed; 4: random subnormals, of either sign. None, or an
+   AssertionError naming the first that differs. */
+static PyObject *
+le_float_repr_check(PyObject *self, PyObject *args)
+{
+    int kind;
+    unsigned long long start, count, i, bits = 0, seed;
+    char mine[LE_DOUBLE_REPR_MAX + 1], *theirs;
+    double x;
+    int n;
+    if (!PyArg_ParseTuple(args, "iKK", &kind, &start, &count))
+        return NULL;
+    seed = start | 1;
+    for (i = 0; i < count; i++) {
+        if (kind != 0 && kind != 2) {
+            /* xorshift64* */
+            seed ^= seed >> 12;
+            seed ^= seed << 25;
+            seed ^= seed >> 27;
+            bits = seed * 0x2545F4914F6CDD1Dull;
+        }
+        switch (kind) {
+            case 0:
+                bits = start + i;
+                memcpy(&x, &bits, sizeof(x));
+                break;
+            case 1:
+                memcpy(&x, &bits, sizeof(x));
+                break;
+            case 2:
+                x = (double)(start + i);
+                break;
+            case 4:
+                bits &= 0x800fffffffffffffull;
+                memcpy(&x, &bits, sizeof(x));
+                break;
+            default:
+                x = (double)(bits >> 11);
+                break;
+        }
+        n = le_double_repr(x, mine);
+        mine[n] = '\0';
+        theirs = PyOS_double_to_string(x, 'r', 0, Py_DTSF_ADD_DOT_0, NULL);
+        if (theirs == NULL)
+            return NULL;
+        if (strcmp(mine, theirs) != 0) {
+            memcpy(&bits, &x, sizeof(bits));
+            PyErr_Format(PyExc_AssertionError, "0x%016llx: %s, not %s",
+                         (unsigned long long)bits, mine, theirs);
+            PyMem_Free(theirs);
+            return NULL;
+        }
+        PyMem_Free(theirs);
+    }
+    Py_RETURN_NONE;
+}
 #endif
 
 DEFINEVAR PyMethodDef le_testing_methods[] = {
@@ -843,5 +906,7 @@ DEFINEVAR PyMethodDef le_testing_methods[] = {
      "None if generators' stack pool behaves, else AssertionError."},
     {"_unregistered_metas", le_unregistered_metas, METH_NOARGS,
      "['module.name: why'] for each meta that wasn't registered."},
+    {"_float_repr_check", le_float_repr_check, METH_VARARGS,
+     "None if float repr's digits are CPython's, else AssertionError."},
 #endif
     {NULL, NULL, 0, NULL}};
