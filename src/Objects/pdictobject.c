@@ -1059,6 +1059,25 @@ cimpl_dict_lookup_rest(le_compact_t *c, uintptr_t key, Py_hash_t hash,
     }
 }
 
+/* start == key compiled where start's class is known, unless it is a
+   tuple's: its items are read from the table's word, which no local holds,
+   and a compiled == would promote their types */
+static vinfo_t *
+stored_eq(PsycoObject *po, vinfo_t *start, vinfo_t *key)
+{
+    PyTypeObject *ts = Psyco_KnownType(start);
+    if (ts == NULL && PsycoInstance_IsCompact(start)) {
+        vinfo_t *vl = start->array->items[iCOMPACT_LAYOUT];
+        if (is_compiletime(vl->source))
+            ts = ((le_layout_t *)CompileTime_Get(vl->source)->value)->tp;
+    }
+    if (ts == NULL || PyType_IsSubtype(ts, &PyTuple_Type))
+        return psyco_generic_call(po, PyObject_RichCompareBool,
+                                  CfCommonInquiry, "vvl", start, key,
+                                  (long)Py_EQ);
+    return PsycoObject_RichCompareBool(po, start, key, Py_EQ);
+}
+
 /* stored key start == key, as CPython's probe compares them: compiled
    where start's class is known, as it is (behind a guard) where it is
    key's */
@@ -1070,7 +1089,7 @@ key_eq(PsycoObject *po, vinfo_t *start, vinfo_t *key)
         vinfo_t *vl = start->array->items[iCOMPACT_LAYOUT], *kl;
         condition_code_t cc;
         if (!is_runtime(vl->source))
-            return PsycoObject_RichCompareBool(po, start, key, Py_EQ);
+            return stored_eq(po, start, key);
         kl = PsycoInstance_IsCompact(key) ? key->array->items[iCOMPACT_LAYOUT]
                                           : NULL;
         if (kl != NULL && is_compiletime(kl->source)) {
@@ -1082,7 +1101,7 @@ key_eq(PsycoObject *po, vinfo_t *start, vinfo_t *key)
                 vinfo_setitem(
                     po, start, iCOMPACT_LAYOUT,
                     vinfo_new(CompileTime_NewSk(sk_new(layout, SkFlagFixed))));
-                return PsycoObject_RichCompareBool(po, start, key, Py_EQ);
+                return stored_eq(po, start, key);
             }
         }
         return psyco_generic_call(po, PyObject_RichCompareBool,
@@ -1099,11 +1118,7 @@ key_eq(PsycoObject *po, vinfo_t *start, vinfo_t *key)
         if (runtime_condition_t(po, cc))
             Psyco_AssertType(po, start, tk);
     }
-    if (Psyco_KnownType(start) == NULL)
-        return psyco_generic_call(po, PyObject_RichCompareBool,
-                                  CfCommonInquiry, "vvl", start, key,
-                                  (long)Py_EQ);
-    return PsycoObject_RichCompareBool(po, start, key, Py_EQ);
+    return stored_eq(po, start, key);
 }
 
 /* The entry of key (its hash and word given) in checked table dict v, as

@@ -357,7 +357,24 @@ def fused_get_store(n):
     return out
 
 
+def tuple_keys(n):
+    # tuples stored as keys, compared with == to a looked-up tuple
+    out = []
+    for i in range(n):
+        depth = 0
+        seen = {}
+        for kind, name in [(1, 'a'), (1, 'b'), (2, 'b'), (2, 'a'), (2, 'c')]:
+            if kind == 1:
+                seen[(depth, name)] = i
+                depth += 1
+            else:
+                depth -= 1
+                out.append((depth, name) in seen)
+    return out
+
+
 CASES = [
+    ('tuple_keys', [(30,)], {}),
     ('fused_get_store', [(5,)], {}),
     ('holes', [(4,)], {}),
     ('run_time_keys', [(6,)], {}),
