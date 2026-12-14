@@ -12302,6 +12302,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             po->pr.proxy_write = 0;
             po->pr.inline_tail = 0;
             po->pr.inline_op = NULL;
+            po->pr.kept_key = NULL;
             po->pr.number_at = 0;
 
             /* a yield leaves the frame: its handled exception made real */

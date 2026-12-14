@@ -400,6 +400,8 @@ DEFINEFN
 void
 PsycoTuple_CompactDone(PsycoObject *po, vinfo_t *v)
 {
+    if (v == po->pr.kept_key)
+        return; /* its dict operation drops the items */
     if (PsycoInstance_IsCompact(v) && vinfo_getitem(v, iCTUPLE_VIEW) != NULL)
         vinfo_setitem(po, v, iCTUPLE_VIEW, NULL);
 }
@@ -427,7 +429,8 @@ items_of(PsycoObject *po, vinfo_t *t, vinfo_t **items)
 }
 
 /* tuplerichcompare's == or != (op) of tuples of known items a and b: the
-   items compared in turn, each by identity first, until one differs */
+   items compared in turn, each by identity first, until one differs. An
+   item pair whose types aren't both known is compared at run time. */
 static bool
 need_item_types(PsycoObject *po, vinfo_t *a, int n);
 
@@ -436,14 +439,21 @@ items_equal(PsycoObject *po, vinfo_t *a, vinfo_t *b, int op)
 {
     int n = PsycoTuple_Load(a), m = PsycoTuple_Load(b), i;
     /* promoted before any comparison runs code, as a promotion restarts
-       the instruction */
-    if (!need_item_types(po, a, n < m ? n : m) ||
-        !need_item_types(po, b, n < m ? n : m))
+       the instruction, and only where the frame holds the items (a stored
+       key read from a dict's table is held by no local) */
+    if ((psyco_held_in(&po->vlocals, a) &&
+         !need_item_types(po, a, n < m ? n : m)) ||
+        (psyco_held_in(&po->vlocals, b) &&
+         !need_item_types(po, b, n < m ? n : m)))
         return NULL;
     for (i = 0; i < n && i < m; i++) {
         condition_code_t cc;
-        vinfo_t *k = PsycoObject_RichCompareBool(
-            po, PsycoTuple_GET_ITEM(a, i), PsycoTuple_GET_ITEM(b, i), Py_EQ);
+        vinfo_t *x = PsycoTuple_GET_ITEM(a, i), *y = PsycoTuple_GET_ITEM(b, i);
+        vinfo_t *k = Psyco_KnownType(x) != NULL && Psyco_KnownType(y) != NULL
+                         ? PsycoObject_RichCompareBool(po, x, y, Py_EQ)
+                         : psyco_generic_call(po, PyObject_RichCompareBool,
+                                              CfCommonInquiry, "vvl", x, y,
+                                              (long)Py_EQ);
         if (k == NULL)
             return NULL;
         cc = integer_non_null(po, k);

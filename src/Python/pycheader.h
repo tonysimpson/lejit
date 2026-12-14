@@ -327,6 +327,9 @@ typedef struct {
     /* the step a special method's meta gives the call it makes next, for
        the continuation if it is inlined (psyfunc.c:psyco_call_with_step) */
     struct inline_step_s *inline_step;
+    /* the compact tuple key of the dict operation being compiled, whose
+       items stay read until it ends (Objects/pdictobject.c:key_kept) */
+    vinfo_t *kept_key;
     char in_step; /* an inlined call's step is being compiled: nothing may
                      promote (psyfunc.c:psyco_inline_continue) */
     co_report_t *merge_points; /* see mergepoints.h */

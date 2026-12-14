@@ -1342,24 +1342,6 @@ known_items(vinfo_t *x, vinfo_t ***items)
     return -1;
 }
 
-/* whether v is among the vinfos of 'a' (not under a constant), so that its
-   items' types may be promoted: the instruction starts again, and nothing
-   but these checks is compiled before them */
-static bool
-held_in(vinfo_array_t *a, vinfo_t *v)
-{
-    int i;
-    for (i = 0; i < a->count; i++) {
-        vinfo_t *w = a->items[i];
-        if (w == v)
-            return true;
-        if (w != NULL && w->array != NullArray && !is_compiletime(w->source) &&
-            held_in(w->array, v))
-            return true;
-    }
-    return false;
-}
-
 /* _PyUnicode_JoinArray or _PyBytes_Join of the items, with sep between */
 static vinfo_t *
 join_parts(PsycoObject *po, vinfo_t *sep, vinfo_t *x, PyTypeObject *tp)
@@ -1370,7 +1352,8 @@ join_parts(PsycoObject *po, vinfo_t *sep, vinfo_t *x, PyTypeObject *tp)
     bool held;
     if (n < 0 || n > PARTS_MAX || Psyco_KnownType(sep) != tp)
         return VINFO_OK;
-    held = held_in(&po->vlocals, x);
+    /* nothing but these checks is compiled before them */
+    held = psyco_held_in(&po->vlocals, x);
     for (i = 0; i < n; i++) {
         PyTypeObject *itp = Psyco_KnownType(items[i]);
         if (itp == NULL && held &&

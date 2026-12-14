@@ -1059,25 +1059,6 @@ cimpl_dict_lookup_rest(le_compact_t *c, uintptr_t key, Py_hash_t hash,
     }
 }
 
-/* start == key compiled where start's class is known, unless it is a
-   tuple's: its items are read from the table's word, which no local holds,
-   and a compiled == would promote their types */
-static vinfo_t *
-stored_eq(PsycoObject *po, vinfo_t *start, vinfo_t *key)
-{
-    PyTypeObject *ts = Psyco_KnownType(start);
-    if (ts == NULL && PsycoInstance_IsCompact(start)) {
-        vinfo_t *vl = start->array->items[iCOMPACT_LAYOUT];
-        if (is_compiletime(vl->source))
-            ts = ((le_layout_t *)CompileTime_Get(vl->source)->value)->tp;
-    }
-    if (ts == NULL || PyType_IsSubtype(ts, &PyTuple_Type))
-        return psyco_generic_call(po, PyObject_RichCompareBool,
-                                  CfCommonInquiry, "vvl", start, key,
-                                  (long)Py_EQ);
-    return PsycoObject_RichCompareBool(po, start, key, Py_EQ);
-}
-
 /* stored key start == key, as CPython's probe compares them: compiled
    where start's class is known, as it is (behind a guard) where it is
    key's */
@@ -1089,7 +1070,7 @@ key_eq(PsycoObject *po, vinfo_t *start, vinfo_t *key)
         vinfo_t *vl = start->array->items[iCOMPACT_LAYOUT], *kl;
         condition_code_t cc;
         if (!is_runtime(vl->source))
-            return stored_eq(po, start, key);
+            return PsycoObject_RichCompareBool(po, start, key, Py_EQ);
         kl = PsycoInstance_IsCompact(key) ? key->array->items[iCOMPACT_LAYOUT]
                                           : NULL;
         if (kl != NULL && is_compiletime(kl->source)) {
@@ -1101,7 +1082,7 @@ key_eq(PsycoObject *po, vinfo_t *start, vinfo_t *key)
                 vinfo_setitem(
                     po, start, iCOMPACT_LAYOUT,
                     vinfo_new(CompileTime_NewSk(sk_new(layout, SkFlagFixed))));
-                return stored_eq(po, start, key);
+                return PsycoObject_RichCompareBool(po, start, key, Py_EQ);
             }
         }
         return psyco_generic_call(po, PyObject_RichCompareBool,
@@ -1118,7 +1099,11 @@ key_eq(PsycoObject *po, vinfo_t *start, vinfo_t *key)
         if (runtime_condition_t(po, cc))
             Psyco_AssertType(po, start, tk);
     }
-    return stored_eq(po, start, key);
+    if (Psyco_KnownType(start) == NULL)
+        return psyco_generic_call(po, PyObject_RichCompareBool,
+                                  CfCommonInquiry, "vvl", start, key,
+                                  (long)Py_EQ);
+    return PsycoObject_RichCompareBool(po, start, key, Py_EQ);
 }
 
 /* The entry of key (its hash and word given) in checked table dict v, as
@@ -1462,7 +1447,7 @@ enum { TABLE_GETITEM, TABLE_GET, TABLE_CONTAINS };
 
 /* d[key], d.get(key, dflt), key in d */
 static vinfo_t *
-table_read(PsycoObject *po, vinfo_t *v, vinfo_t *key, int op, vinfo_t *dflt)
+table_read_in(PsycoObject *po, vinfo_t *v, vinfo_t *key, int op, vinfo_t *dflt)
 {
     vinfo_t *hash, *word, *ix, *r;
     condition_code_t cc;
@@ -1575,8 +1560,8 @@ table_replace(PsycoObject *po, vinfo_t *v, vinfo_t *ix, vinfo_t *vw)
 
 /* d[key] = value: VINFO_OK; 'fresh' for a display's store */
 static vinfo_t *
-table_store(PsycoObject *po, vinfo_t *v, vinfo_t *key, vinfo_t *value,
-            bool fresh)
+table_store_in(PsycoObject *po, vinfo_t *v, vinfo_t *key, vinfo_t *value,
+               bool fresh)
 {
     vinfo_t *hash, *word, *ix, *vw = NULL, *r = NULL;
     condition_code_t cc;
@@ -1641,7 +1626,7 @@ done:
    d.setdefault(key, dflt) ('pop' false, dflt given) */
 enum { TABLE_DEL, TABLE_POP, TABLE_SETDEFAULT };
 static vinfo_t *
-table_take(PsycoObject *po, vinfo_t *v, vinfo_t *key, int op, vinfo_t *dflt)
+table_take_in(PsycoObject *po, vinfo_t *v, vinfo_t *key, int op, vinfo_t *dflt)
 {
     vinfo_t *hash, *word, *ix, *r = NULL, *vw = NULL;
     condition_code_t cc;
@@ -1743,13 +1728,49 @@ table_len(PsycoObject *po, vinfo_t *v)
     return used;
 }
 
+/* A table operation keeps a compact tuple key's items read from its hash
+   to its last comparison (pr.kept_key), dropping them once it ends: a
+   promotion of an item's type, which restarts the instruction, must
+   still be known when the probe compares the key. */
+static vinfo_t *
+key_kept(PsycoObject *po, vinfo_t *key, vinfo_t *outer, vinfo_t *r)
+{
+    po->pr.kept_key = outer;
+    if (r != NULL)
+        PsycoTuple_CompactDone(po, key);
+    return r;
+}
+
+static vinfo_t *
+table_read(PsycoObject *po, vinfo_t *v, vinfo_t *key, int op, vinfo_t *dflt)
+{
+    vinfo_t *outer = po->pr.kept_key;
+    po->pr.kept_key = key;
+    return key_kept(po, key, outer, table_read_in(po, v, key, op, dflt));
+}
+
+static vinfo_t *
+table_store(PsycoObject *po, vinfo_t *v, vinfo_t *key, vinfo_t *value,
+            bool fresh)
+{
+    vinfo_t *outer = po->pr.kept_key;
+    po->pr.kept_key = key;
+    return key_kept(po, key, outer, table_store_in(po, v, key, value, fresh));
+}
+
+static vinfo_t *
+table_take(PsycoObject *po, vinfo_t *v, vinfo_t *key, int op, vinfo_t *dflt)
+{
+    vinfo_t *outer = po->pr.kept_key;
+    po->pr.kept_key = key;
+    return key_kept(po, key, outer, table_take_in(po, v, key, op, dflt));
+}
+
 DEFINEFN
 bool
 PsycoDict_TableStore(PsycoObject *po, vinfo_t *d, vinfo_t *key, vinfo_t *value)
 {
     vinfo_t *r = table_store(po, d, key, value, true);
-    if (r != NULL)
-        PsycoTuple_CompactDone(po, key);
     /* a display's dict joins the frame only once made: a call while it
        is filled, finding no compact instance there, said none was */
     po->pr.instances = 1;
@@ -3245,8 +3266,6 @@ pdict_ass_sub(PsycoObject *po, vinfo_t *mp, vinfo_t *key, vinfo_t *value)
     if (table_wanted(mp)) {
         vinfo_t *r = value != NULL ? table_store(po, mp, key, value, false)
                                    : table_take(po, mp, key, TABLE_DEL, NULL);
-        if (r != NULL)
-            PsycoTuple_CompactDone(po, key);
         if (r != PSYCO_ITEM_REAL)
             return r;
     }
