@@ -173,6 +173,9 @@ le_record_thaw_done(le_call_record_t *r, vinfo_array_t *a)
     array_delete(a, NULL);
 }
 
+static void
+record_slots_forget(void);
+
 DEFINEFN void
 le_record_thaws_forget(void)
 {
@@ -185,6 +188,7 @@ le_record_thaws_forget(void)
             t->a = NULL;
         }
     }
+    record_slots_forget();
 }
 
 DEFINEFN vinfo_t **
@@ -1167,7 +1171,9 @@ typedef struct {
 typedef struct {
     frame_value_t *v;
     int n, size;
-    bool failed; /* out of memory: some are missing */
+    bool failed;  /* out of memory: some are missing */
+    bool offsets; /* record_slots: keys are offsets from the data, and
+                     no word is read */
 } frame_values_t;
 
 static void
@@ -1191,6 +1197,16 @@ fv_add(frame_values_t *fv, long key, void *value, int form, int owned)
     fv->v[fv->n++].owned = owned;
 }
 
+/* the word at offset 'off' of the data at 'data' to 'fv' */
+static void
+fv_word(frame_values_t *fv, char *data, long off, int form, int owned)
+{
+    if (fv->offsets)
+        fv_add(fv, off, (void *)1, form, owned);
+    else
+        fv_add(fv, (long)(data + off), *(void **)(data + off), form, owned);
+}
+
 /* adds the run-time words of 'vi', in the frame whose record's data is
    at 'data', to 'fv': a Python value where 'object' or owned */
 static void
@@ -1204,11 +1220,10 @@ record_collect(vinfo_t *vi, char *data, bool object, frame_values_t *fv)
             /* a block's word outside a compact value: an id int's cell */
             if (getstack(vi->source) != RUNTIME_STACK_NONE &&
                 (object || !(vi->source & RunTime_NoRef))) {
-                char *at = data + getstack(vi->source);
-                fv_add(fv, (long)at, *(void **)at,
-                       Psyco_KnownType(vi) == &le_block_type ? LE_FORM_COMPACT
-                                                             : LE_FORM_REAL,
-                       !(vi->source & RunTime_NoRef));
+                fv_word(fv, data, getstack(vi->source),
+                        Psyco_KnownType(vi) == &le_block_type ? LE_FORM_COMPACT
+                                                              : LE_FORM_REAL,
+                        !(vi->source & RunTime_NoRef));
             }
             /* what the compiler knows it holds, as a tuple built of items
                it still owns until the tuple's last use */
@@ -1226,9 +1241,8 @@ record_collect(vinfo_t *vi, char *data, bool object, frame_values_t *fv)
                                  : NULL;
                 if (b != NULL && is_runtime(b->source) &&
                     getstack(b->source) != RUNTIME_STACK_NONE) {
-                    char *at = data + getstack(b->source);
-                    fv_add(fv, (long)at, *(void **)at, LE_FORM_COMPACT,
-                           !(b->source & RunTime_NoRef));
+                    fv_word(fv, data, getstack(b->source), LE_FORM_COMPACT,
+                            !(b->source & RunTime_NoRef));
                 }
                 return;
             }
@@ -1240,16 +1254,15 @@ record_collect(vinfo_t *vi, char *data, bool object, frame_values_t *fv)
     }
 }
 
-/* adds every value of every level of the record 'r' of the machine frame
-   whose frame base is 'base' to 'fv': each level's locals, the
+/* adds every value of every level of the record 'r', whose machine
+   frame's data is at 'data', to 'fv': each level's locals, the
    compiler's own words between them and its value stack (only those it
    owns: the rest may be raw), and its value stack up to its first
    unset item */
 static void
-record_values(le_call_record_t *r, char *base, frame_values_t *fv)
+record_collect_all(le_call_record_t *r, char *data, frame_values_t *fv)
 {
     vinfo_array_t *a = le_record_thaw(r);
-    char *data = le_record_data(r, base);
     int k, i;
     for (k = 0; k < r->count; k++) {
         PyCodeObject *co = le_record_code(r, k);
@@ -1267,6 +1280,82 @@ record_values(le_call_record_t *r, char *base, frame_values_t *fv)
         }
     }
     le_record_thaw_done(r, a);
+}
+
+/* Which words of its data a record's values are in depends on the record
+   alone, so each record's list is kept, as its thawed state is, until the
+   code collection runs (le_record_thaws_forget): the collector traverses
+   paused generators over and over. */
+typedef struct {
+    int off;
+    char form, owned;
+} rec_slot_t;
+typedef struct {
+    le_call_record_t *r; /* NULL: unused */
+    rec_slot_t *slots;
+    int n;
+} rec_slots_t;
+#define REC_SLOTS_BITS 10
+static rec_slots_t rec_slots[1 << REC_SLOTS_BITS];
+
+static rec_slots_t *
+record_slots(le_call_record_t *r)
+{
+    rec_slots_t *e =
+        &rec_slots[((uint64_t)(uintptr_t)r * 0x9E3779B97F4A7C15ull) >>
+                   (64 - REC_SLOTS_BITS)];
+    frame_values_t b = {NULL, 0, 0, false, true};
+    rec_slot_t *slots;
+    int i;
+    if (e->r == r)
+        return e;
+    record_collect_all(r, NULL, &b);
+    slots = PyMem_Malloc(b.n * sizeof(rec_slot_t) + 1);
+    if (b.failed || slots == NULL) {
+        PyMem_Free(b.v);
+        PyMem_Free(slots);
+        return NULL;
+    }
+    for (i = 0; i < b.n; i++) {
+        slots[i].off = (int)b.v[i].key;
+        slots[i].form = (char)b.v[i].form;
+        slots[i].owned = (char)b.v[i].owned;
+    }
+    PyMem_Free(b.v);
+    PyMem_Free(e->slots);
+    e->r = r;
+    e->slots = slots;
+    e->n = b.n;
+    return e;
+}
+
+static void
+record_slots_forget(void)
+{
+    int i;
+    for (i = 0; i < (1 << REC_SLOTS_BITS); i++) {
+        rec_slots[i].r = NULL;
+        PyMem_Free(rec_slots[i].slots);
+        rec_slots[i].slots = NULL;
+    }
+}
+
+/* adds every value of every level of the record 'r' of the machine frame
+   whose frame base is 'base' to 'fv', as record_collect_all finds them */
+static void
+record_values(le_call_record_t *r, char *base, frame_values_t *fv)
+{
+    char *data = le_record_data(r, base);
+    rec_slots_t *e = record_slots(r);
+    int i;
+    if (e == NULL) {
+        record_collect_all(r, data, fv);
+        return;
+    }
+    for (i = 0; i < e->n; i++)
+        fv_add(fv, (long)(data + e->slots[i].off),
+               *(void **)(data + e->slots[i].off), e->slots[i].form,
+               e->slots[i].owned);
 }
 
 DEFINEFN int
