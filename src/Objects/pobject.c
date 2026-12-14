@@ -9913,9 +9913,11 @@ richcompare_flags(richcmpfunc f)
 /* do_richcompare's slots, with the types and slots read when compiling.
    NotImplemented if none answered. Once a slot declines after a call that
    may have changed them (Psyco_TypesStale), cimpl_richcompare_rest
-   finishes the comparison, default included. */
+   finishes the comparison, default included. Where none answered, tps[0]
+   and tps[1] are the types of v and w the slots were read from. */
 static vinfo_t *
-try_rich_compare(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op)
+try_rich_compare(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op,
+                 PyTypeObject *tps[2])
 {
     bool swap;
     PyTypeObject *vtp;
@@ -9941,6 +9943,8 @@ try_rich_compare(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op)
         default:
             return NULL;
     }
+    tps[0] = vtp;
+    tps[1] = wtp;
     if (Psyco_TypesStale(po, vtp, wtp)) /* min(a, b, c)'s second compare */
         goto changed;
     switch (Psyco_TypeSlot(po, vtp, &vtp->tp_richcompare, (void **)&fv)) {
@@ -10026,7 +10030,8 @@ DEFINEFN vinfo_t *
 PsycoObject_RichCompare(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op)
 {
     condition_code_t cc;
-    vinfo_t *res = try_rich_compare(po, v, w, op);
+    PyTypeObject *tps[2];
+    vinfo_t *res = try_rich_compare(po, v, w, op, tps);
     if (IS_IMPLEMENTED(res))
         return res;
     vinfo_decref(res, po);
@@ -10038,9 +10043,9 @@ PsycoObject_RichCompare(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op)
                 return NULL;
             return PsycoBool_FromCondition(po, cc);
         default:
-            PycException_SetTypeFormat(
-                po, PyExc_TypeError, LE_MSG_COMPARE_NOT_SUPPORTED,
-                opstrings[op], Psyco_FastType(v), Psyco_FastType(w));
+            PycException_SetTypeFormat(po, PyExc_TypeError,
+                                       LE_MSG_COMPARE_NOT_SUPPORTED,
+                                       opstrings[op], tps[0], tps[1]);
             return NULL;
     }
 }
