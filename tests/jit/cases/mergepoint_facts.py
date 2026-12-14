@@ -82,6 +82,25 @@ def joins():
     return out
 
 
+
+# a conditional expression's two arms meet at the store that kills the
+# value they tested: what each arm knew of it doesn't split the join
+def dead_tested(t):
+    t = t * 3 + 1 if t < 1001 else t - 1
+    t = t * 3 + 2 if t < 1002 else t - 2
+    t = t * 3 + 3 if t < 1003 else t - 3
+    t = t * 3 + 4 if t < 1004 else t - 4
+    return t
+
+
+def dead_tested_all():
+    out = [dead_tested(t) for t in (1, 5000, 2, 600, 300, 7000, 400, -9)]
+    lejit = sys.modules.get('lejit')
+    blocks = (lejit._core._merge_capped(dead_tested.__code__).values()
+              if lejit is not None else [(1, 0, False)])
+    out.append(max(n for n, _, _ in blocks) == 1)
+    return out
+
 # while loops: from 3.10 to 3.13 the test is also at the bottom, and
 # jumps back to the head knowing it
 def while_bottom(s, i):
@@ -277,6 +296,8 @@ def many_all():
 CASES = [
     ('chains', [()], {}),
     ('joins', [()], {}),
+    ('dead_tested_all', [()],
+     {'checked': 'reads lejit._core._merge_capped'}),
     ('whiles', [()], {}),
     ('regeneralised_all', [()], {}),
     ('promoted_all', [()], {}),

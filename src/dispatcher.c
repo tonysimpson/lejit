@@ -3378,6 +3378,31 @@ holds_reference(vinfo_array_t *a)
    promoted values (psyco_forget_values). Nothing reads one of them before
    it is rebound, so no fact or flag is relied on; a deletion reads it,
    so it isn't dead. Only loads of constants are emitted. */
+/* the facts about a dead local 'vi', held by it alone, or about what its
+   array holds alone, dropped: they would only split the merge point's
+   blocks, as one held at the store that kills it (the old value of 'x' in
+   'x = a if x < k else b') */
+static void
+forget_dead_facts(PsycoObject *po, vinfo_t *vi)
+{
+    int j, i;
+    for (j = 0; j < LE_FACTS; j++) {
+        struct le_fact_s *f = &po->facts[j];
+        bool dead = false;
+        if (f->kind == 0)
+            continue;
+        if (f->lo == vi || f->hi == vi)
+            dead = true;
+        for (i = 0; !dead && i < vi->array->count; i++) {
+            vinfo_t *item = vi->array->items[i];
+            dead = item != NULL && item->refcount == 1 &&
+                   (f->lo == item || f->hi == item);
+        }
+        if (dead)
+            f->kind = 0;
+    }
+}
+
 DEFINEFN
 void
 psyco_forget_dead_vars(PsycoObject *po, mergepoint_t *mp, bool unfix)
@@ -3392,6 +3417,8 @@ psyco_forget_dead_vars(PsycoObject *po, mergepoint_t *mp, bool unfix)
         vi = *slot;
         if (vi == NULL)
             continue;
+        if (unfix && vi->refcount == 1)
+            forget_dead_facts(po, vi);
         if (unfix && is_compiletime(vi->source)) {
             source_known_t *sk = CompileTime_Get(vi->source);
             bool unbound =
