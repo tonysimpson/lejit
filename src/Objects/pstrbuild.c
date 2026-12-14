@@ -1625,6 +1625,13 @@ format_build(PsycoObject *po, format_t *f, vinfo_t **args, bool braces,
                 return v;
             }
         }
+        /* '%s' or '%r' alone: the str the conversion gives, written whole
+           (an exact int's digits are written as they are made) */
+        if (!braces && shares[0] &&
+            (f->p[0].conv == 's' || f->p[0].conv == 'r') &&
+            Psyco_KnownType(v) != NULL && Psyco_KnownType(v) != &PyLong_Type)
+            return f->p[0].conv == 's' ? PsycoObject_Str(po, v)
+                                       : PsycoObject_Repr(po, v);
         return VINFO_OK;
     }
     for (i = 0; i < f->npieces; i++) {
