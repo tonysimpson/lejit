@@ -241,7 +241,10 @@ def many(items, s):
     acc = 0
     for x in items:
         if i < n:
-            out.append(s[i])
+            try:
+                out.append(s[i])
+            except IndexError as e:
+                out.append(str(e))
         acc = x
         out.append(type(acc).__name__)
         i += 1
