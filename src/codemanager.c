@@ -2428,9 +2428,19 @@ scan_find(PyCodeObject ***out, le_piece_t ***cases, long *ncases)
     while (modules != NULL && PyDict_Check(modules) &&
            PyDict_Next(modules, &pos, &k, &m))
         if (PyModule_Check(m)) {
+            PyObject *d = PyModule_GetDict(m), *name, *value;
+            Py_ssize_t at = 0;
             scan_node(m, NODE_PRUNED);
-            if (PyModule_GetDict(m) != NULL)
-                scan_node(PyModule_GetDict(m), NODE_PRUNED);
+            if (d == NULL)
+                continue;
+            scan_node(d, NODE_PRUNED);
+            /* what a module's globals hold is alive too: pruned, its
+               graph isn't walked, which finds the same garbage, since
+               what it reaches is alive. A code object is left to be
+               found as one. */
+            while (PyDict_Next(d, &at, &name, &value))
+                if (PyObject_IS_GC(value) && !PyCode_Check(value))
+                    scan_node(value, NODE_PRUNED);
         }
     for (x = le_code_extras; x != NULL; x = x->next)
         if (x->pieces != NULL)
