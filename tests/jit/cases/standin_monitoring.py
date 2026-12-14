@@ -312,16 +312,20 @@ INLINED = {} if mon is None else {
              "map's): it goes on compiled past the inlined function's "
              "return, whose own events are lost"}
 
+# a release build inlines the function the builtin calls, as in
+# inlined_in_standin
+NOT_INLINED = {'checked': 'calls a function not_inlined marks'}
+
 CASES = [
-    ('line_call_return', "[(4,)]", {}),
-    ('for_loop', "[(4,)]", {}),
+    ('line_call_return', "[(4,)]", NOT_INLINED),
+    ('for_loop', "[(4,)]", NOT_INLINED),
     ('every_event', "[(4,)]", {}),
-    ('raise_events', "[(5,)]", {}),
+    ('raise_events', "[(5,)]", NOT_INLINED),
     ('stop_iteration', "[(4,)]", {}),
     ('generator_given', "[(4,)]", {}),
-    ('two_tools', "[(4,)]", {}),
-    ('disabled', "[(4,)]", {}),
-    ('callback_calls_standins', "[(4,)]", {}),
+    ('two_tools', "[(4,)]", NOT_INLINED),
+    ('disabled', "[(4,)]", NOT_INLINED),
+    ('callback_calls_standins', "[(4,)]", NOT_INLINED),
     ('other_thread', "[(4,)]", {}),
     ('inlined_in_standin', "[(4,)]", INLINED),
 ]
