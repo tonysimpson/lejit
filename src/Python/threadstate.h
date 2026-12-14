@@ -68,8 +68,10 @@ typedef struct le_thread_state_s {
        next stops there: the frame base of the innermost compiled frame it
        walked, the two words there (its return address and its caller's
        frame base), the levels out from that frame, and the entry and
-       counted_frame it held for; walked_base is 0 for none, and each
-       entry from C clears it (mechanisms/recursion.h:le_depth_enter). */
+       counted_frame it held for. While it is kept, le_walked_stub
+       (x64/iprocessor.c) stands in the frame's return address, so that
+       its return forgets it: walked_base is 0 for none, and each entry
+       from C forgets it (frames.c:psyco_walked_forget). */
     uintptr_t walked_base, walked_words[2], walked_entry, walked_counted;
     int walked_outer;
     /* the settings version (settings.h) this thread last saw */
@@ -100,6 +102,9 @@ typedef struct le_thread_state_s {
    entry, c_stack_soft_limit and depth_low, the same for every thread */
 EXTERNVAR long le_current_frame_at, le_thread_entry_at,
     le_thread_soft_limit_at, le_thread_depth_low_at;
+/* the offsets from the thread pointer of this thread's walked_base and of
+   the return address le_walked_stub stands in for */
+EXTERNVAR long le_thread_walked_base_at, le_thread_walked_ret_at;
 /* the offset from the thread pointer of this thread's 'returned' */
 EXTERNVAR long le_returned_at;
 

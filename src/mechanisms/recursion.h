@@ -514,7 +514,8 @@ le_depth_enter(PyThreadState *ts, le_depth_t *d, bool untested)
     le_thread_state *t = le_thread_state_get();
     if (le_stack_refused((uintptr_t)__builtin_frame_address(0)))
         return -1;
-    t->walked_base = 0;
+    if (t->walked_base != 0)
+        psyco_walked_forget(t);
     le_depth_limit_seen(ts);
     le_depth_count(ts, d);
 #if LE_HAS_EX_CALL_SKIPS_RECURSION_TEST || LE_HAS_SEND_GEN_SKIPS_RECURSION_TEST
@@ -560,21 +561,14 @@ static inline bool
 le_depth_move_on(PyThreadState *ts, uintptr_t top)
 {
     le_thread_state *t = le_thread_state_get();
-    long room = le_recursion_room(ts), left = room;
-    int levels;
+    int levels = psyco_levels_uncounted_since();
+    long left = le_recursion_room(ts) - levels;
     uintptr_t low;
-    left -= psyco_levels_uncounted_since();
-    /* at the limit by the remembered count: by the exact one too */
     if (left < 2) {
-        t->walked_base = 0;
-        levels = psyco_levels_uncounted_since();
-        left = room - levels;
-        if (left < 2) {
-            t->limit_base = *(uintptr_t *)t->current_frame;
-            t->limit_entry = t->entry;
-            t->limit_levels = levels;
-            return false;
-        }
+        t->limit_base = *(uintptr_t *)t->current_frame;
+        t->limit_entry = t->entry;
+        t->limit_levels = levels;
+        return false;
     }
     low = le_depth_low_for(top, left - 1);
     le_thread_depth_low_set(low > t->c_stack_low ? low : t->c_stack_low);

@@ -1152,6 +1152,23 @@ write_handoff_stub(PsycoObject *po)
     END_CODE
 }
 
+/* Where the return address of the compiled frame whose levels out from it
+   a count remembers is replaced (Python/frames.c:
+   psyco_levels_uncounted_since): entered by its return, in any context.
+   The count is forgotten, and it goes on at the return address it stands
+   in for. Only R11, the encoder's scratch, is changed. */
+DEFINEVAR code_t *le_walked_stub;
+
+static void
+write_walked_stub(PsycoObject *po)
+{
+    BEGIN_CODE
+    MOV_R_FS(REG_X64_R11, le_thread_walked_ret_at);
+    MOV_FS_I32(le_thread_walked_base_at, 0);
+    JMP_R(REG_X64_R11);
+    END_CODE
+}
+
 DEFINEFN code_t *
 psyco_write_stub(code_t *code, void *record)
 {
@@ -1273,6 +1290,8 @@ psyco_processor_init(void)
     write_stub_trampoline(po, true);
     le_handoff_stub = po->code;
     write_handoff_stub(po);
+    le_walked_stub = po->code;
+    write_walked_stub(po);
     write_gen_handoff_stub(po);
     write_gen_stubs(po);
     write_gen_step_glue(po);

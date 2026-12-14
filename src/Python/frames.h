@@ -498,15 +498,18 @@ psyco_complete_frame(le_frame_t *f);
    the innermost entry from C (threadstate.h:counted_frame), beyond which
    no level is counted. A run in no known call, or whose frame ceval runs
    on, has none. Walked only as far as the innermost frame the last call
-   of this walked, if it is still the same there (its frame base, return
-   address and caller's frame base, under the same entry and
-   counted_frame), whose levels out from it it remembered; remembers them
-   for the next. A frame at that place with other levels out from it
-   would make the count wrong: only for placing depth_low
-   (mechanisms/recursion.h:le_depth_move_on), which walks again, without
-   it, before it raises. */
+   of this walked, under the same entry and counted_frame, whose levels
+   out from it it remembered until that frame returned (le_walked_stub);
+   remembers them for the next. */
 EXTERNFN int
 psyco_levels_uncounted_since(void);
+/* where the return address of the frame such a count remembers is
+   replaced while it is remembered (x64/iprocessor.c) */
+EXTERNVAR code_t *le_walked_stub;
+/* the count remembered for thread 't' forgotten, and the return address
+   le_walked_stub stood in for put back */
+EXTERNFN void
+psyco_walked_forget(le_thread_state *t);
 #if LE_STACK_SEGMENTS
 /* the C stack that this thread's calls on its stack from 'lo' up to 'hi'
    take, of those CPython makes with none: compiled calls not through_c,
