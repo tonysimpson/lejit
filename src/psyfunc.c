@@ -2544,6 +2544,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
     int tuple_size, argcount, defcount = -2;
     int nfrees, bound;
     bool inlining, generator, coroutine, made_here, may_inline, share;
+    bool standin = le_standin_code(co);
     vinfo_t *vbuiltins;
     vinfo_t **frees = NULL;
     vinfo_t *freebuf[MAX_CALL_FREES];
@@ -2581,7 +2582,11 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
     generator = (co->co_flags & LE_BODY_FLAGS) != 0;
     coroutine = generator && (co->co_flags & CO_COROUTINE);
     made_here = coroutine && !awaited_at_once(po, co);
-    if (--recursion < 0)
+    /* standin code isn't made the real call for the budget: that would
+       make a standin's own objects it is given real, as the builtin's,
+       which its code can't read. Past the budget it is compiled still,
+       and its calls of other code are the real calls. */
+    if (--recursion < 0 && !standin)
         goto fail_to_default;
     if (generator && !made_here &&
         (vfunc == NULL || is_runtime(vfunc->source) ||
@@ -2765,7 +2770,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
     /* a traced call, or one under another eval hook, goes through the
        hook (call_refused). An inlined standin stands for C, which neither
        hook sees and whose entry tests nothing: it has no test. */
-    if (!inlining || !le_standin_code(co)) {
+    if (!inlining || !standin) {
         bool refused, entered = true;
         int checked;
         vinfo_t *vts = load_tstate(po);
@@ -2823,8 +2828,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
            does (mechanisms/recursion.h:le_depth_t); one CPython counts
            untested isn't tested, nor a standin's, which stands for C that
            counts no level (frames.c:le_walk_next skips it) */
-        if (checked > 0 && !refused && entered && !untested &&
-            !le_standin_code(co))
+        if (checked > 0 && !refused && entered && !untested && !standin)
             refused = runtime_condition_f(po, psyco_depth_low(po, 1));
 #if LE_HAS_EX_CALL_SKIPS_RECURSION_TEST
         /* the frame isn't entered through LeCode_Run, so no other frame
