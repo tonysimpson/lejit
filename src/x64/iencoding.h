@@ -2,8 +2,9 @@
  * The x86-64 backend's macro layer: instruction encoders, the register and
  * condition-code model stored in PsycoObject, spill/reload, SysV C-call macros
  * and jumps. Conventions to know before editing:
- *  - Only callee-saved registers (R13, R14, R15, RBX, and RBP where it is
- * not the frame pointer: see RegistersLoop in iencoding.c) hold tracked
+ *  - Only callee-saved registers (R13, R14, R15, RBX, R12 but in a
+ * generator's body, and RBP where it is not the frame pointer: see
+ * RegistersLoop in iencoding.c) hold tracked
  * values, which is why C calls need no spilling,
  *    and XMM8-XMM14, which hold only doubles and are stored at every call
  *    (iencoding.c:psyco_xmm_store). R10/R11 and XMM15 are encoder scratch
@@ -112,9 +113,15 @@ EXTERNVAR const reg_t le_return_regs[LE_RETURN_PARTS];
  *    as a circular linked list */
 EXTERNVAR reg_t RegistersLoop[REG_TOTAL];
 
+/* the register after 'rg' in the loop for po's code: in a body's code
+   R12 holds its frame base (LE_BODY_STACK), never a value */
+#define LE_NEXT_REG(po, rg)                                      \
+    (RegistersLoop[(int)(rg)] == REG_X64_R12 && LE_BODY_CODE(po) \
+         ? RegistersLoop[REG_X64_R12]                            \
+         : RegistersLoop[(int)(rg)])
 /* returns the next register that should be used */
 #define next_free_reg(po) \
-    ((po)->last_used_reg = RegistersLoop[(int)((po)->last_used_reg)])
+    ((po)->last_used_reg = LE_NEXT_REG(po, (po)->last_used_reg))
 
 typedef enum {
     CC_O = 0, /* overflow */
@@ -2073,12 +2080,12 @@ psyco_xmm_may_call(PsycoObject *po);
 
 /* make sure that the register 'reg' will not
    be returned by the next call to NEED_FREE_REG() */
-#define DELAY_USE_OF(reg)                                   \
-    do {                                                    \
-        if (RegistersLoop[(int)po->last_used_reg] == (reg)) \
-            po->last_used_reg = (reg);                      \
-        if (po->last_used_reg == (reg))                     \
-            NEXT_FREE_REG();                                \
+#define DELAY_USE_OF(reg)                                \
+    do {                                                 \
+        if (LE_NEXT_REG(po, po->last_used_reg) == (reg)) \
+            po->last_used_reg = (reg);                   \
+        if (po->last_used_reg == (reg))                  \
+            NEXT_FREE_REG();                             \
     } while (0)
 
 /*****************************************************************/

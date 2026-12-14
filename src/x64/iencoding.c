@@ -33,21 +33,22 @@
 #include "../generators.h"
 
 /* RBP is allocated only where CPython's C doesn't keep it as the frame
-   pointer (LE_KEEPS_FRAME_POINTERS, from setup.py) */
+   pointer (LE_KEEPS_FRAME_POINTERS, from setup.py); R12 only outside a
+   generator's body, whose frame base it holds (LE_NEXT_REG) */
 DEFINEVAR reg_t RegistersLoop[REG_TOTAL] = {
     /* RAX > */ REG_NONE,
     /* RCX > */ REG_NONE,
     /* RDX > */ REG_NONE,
-    /* RBX > */ LE_KEEPS_FRAME_POINTERS ? REG_LOOP_START : REG_X64_RBP,
+    /* RBX > */ LE_KEEPS_FRAME_POINTERS ? REG_X64_R12 : REG_X64_RBP,
     /* RSP > */ REG_NONE,
-    /* RBP > */ LE_KEEPS_FRAME_POINTERS ? REG_NONE : REG_LOOP_START,
+    /* RBP > */ LE_KEEPS_FRAME_POINTERS ? REG_NONE : REG_X64_R12,
     /* RSI > */ REG_NONE,
     /* RDI > */ REG_NONE,
     /* R8  > */ REG_NONE,
     /* R9  > */ REG_NONE,
     /* R10 > */ REG_NONE,
     /* R11 > */ REG_NONE,
-    /* R12 > */ REG_NONE,
+    /* R12 > */ REG_LOOP_START,
     /* R13 > */ REG_X64_R14,
     /* R14 > */ REG_X64_R15,
     /* R15 > */ REG_X64_RBX};
