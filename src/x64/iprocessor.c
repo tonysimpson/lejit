@@ -2,8 +2,7 @@
  * Entry from C into compiled code. Glue generated at start-up converts the C
  * ABI to the Psyco convention: it saves the callee-saved registers, aligns the
  * stack, keeps the words frame walks read (processor.h:LE_GLUE_*) and pushes
- * the arguments. This file also generates psyco_int_mul_ovf (used for
- * compile-time overflow checks).
+ * the arguments.
  */
 #include "../Python/frames.h"
 #include "../Python/pyruntime.h"
@@ -229,21 +228,6 @@ le_return_from_c(le_code_extra_t *x, PyObject *r)
     if (t->shapes[k] == NULL)
         return (PyObject *)kept[1];
     return le_return_box(t->shapes[k], kept + 2);
-}
-
-typedef char (*psyco_int_mul_ovf_fn)(long a, long b);
-
-DEFINEVAR psyco_int_mul_ovf_fn psyco_int_mul_ovf;
-
-static void
-write_psyco_int_mul_ovf(PsycoObject *po)
-{
-    BEGIN_CODE
-    IMUL_R_R(REG_X64_RDI, REG_X64_RSI);
-    XOR_R_R(REG_X64_RAX, REG_X64_RAX);
-    SET_R_CC(REG_X64_RAX, CC_O);
-    RET();
-    END_CODE
 }
 
 /* The shared half of every stub (idispatcher.h:psyco_write_stub). A stub
@@ -1249,8 +1233,6 @@ psyco_processor_init(void)
     write_glue_run_code_fn(po, true);
     le_glue_run[1] = (le_glue_run_fn)po->code;
     write_glue_run_code_fn(po, false);
-    psyco_int_mul_ovf = (psyco_int_mul_ovf_fn)po->code;
-    write_psyco_int_mul_ovf(po);
     psyco_stub_trampoline = po->code;
     write_stub_trampoline(po, false);
     psyco_respawn_trampoline = po->code;

@@ -74,9 +74,6 @@ le_function_gate_new(void *frameless, void ***original);
             INITIAL_STACK_DEPTH - 2 * sizeof(long)) /                     \
            sizeof(long)))
 
-/* check for signed integer multiplication overflow */
-EXTERNVAR char (*psyco_int_mul_ovf)(long a, long b);
-
 /* code that compiled code may 'call' with arguments in the SysV
    registers and the stack at any alignment: it aligns the stack and calls
    'fn' (made once, at start-up); the dealloc glue deallocates the

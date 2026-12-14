@@ -169,6 +169,7 @@ def huge_all():
 
 
 def long_counters():
+    # products of constants past the word are long ints too
     big = sys.maxsize
     return [huge(i, n) for i, n in ((big * 4, big * 4 + 3), (0, 3))]
 
@@ -293,10 +294,8 @@ CASES = [
     ('going_down_all', [()], {}),
     ('huge_all', [()], {}),
     ('huge_index', [('abc',), ('',)], {}),
-    ('long_counters', [()],
-     {'xfail': 'a long int counter is computed as its low word'}),
-    ('long_index', [('abc',), ('',)],
-     {'xfail': 'a long int index is read as its low word'}),
+    ('long_counters', [()], {}),
+    ('long_index', [('abc',), ('',)], {}),
     ('after_loops', [()], {}),
     ('raising_all', [()], {}),
     ('made_for_compare_all', [()], {}),

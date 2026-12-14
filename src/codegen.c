@@ -1748,11 +1748,10 @@ integer_mul(PsycoObject *po, vinfo_t *v1, vinfo_t *v2, bool ovf)
         long a = CompileTime_Get(v1->source)->value;
         if (is_compiletime(v2->source)) {
             long b = CompileTime_Get(v2->source)->value;
-            /* unlike Python, we use a function written in assembly
-               to perform the product overflow checking */
-            if (ovf && psyco_int_mul_ovf(a, b))
+            long c;
+            if (__builtin_mul_overflow(a, b, &c) && ovf)
                 return NULL; /* overflow */
-            return vinfo_new(CompileTime_New(a * b));
+            return vinfo_new(CompileTime_New(c));
         }
         return int_mul_i(po, v2, a, ovf);
     }
