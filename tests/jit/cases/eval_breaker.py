@@ -311,6 +311,37 @@ def keyboard_interrupt_inlined_body():
         signal.signal(signal.SIGALRM, old)
 
 
+def _inc_inner(box):
+    box.n += 1
+
+
+def _inc_mid(box):
+    _inc_inner(box)
+
+
+def _inc_outer(box):
+    _inc_mid(box)
+
+
+# the same where the call inlines two more levels: only the outermost
+# frame of the group tests the eval breaker, and the group makes no call,
+# so the loop head's test or that one stops it
+def keyboard_interrupt_nested_inlined():
+    old = signal.signal(signal.SIGALRM, signal.default_int_handler)
+    box = Box()
+    box.n = 0
+    try:
+        try:
+            signal.setitimer(signal.ITIMER_REAL, 0.001)
+            while True:
+                _inc_outer(box)
+        except KeyboardInterrupt:
+            return 'interrupted'
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+
+
 _set_async_exc = ctypes.pythonapi.PyThreadState_SetAsyncExc
 _set_async_exc.argtypes = [ctypes.c_ulong, ctypes.py_object]
 
@@ -660,6 +691,9 @@ CASES = [
                                'first time the signal lands there'))),
     ('signal_in_c_call_from_c_loop', [()], TIMED),
     ('keyboard_interrupt_inlined_body', [()],
+     dict(TIMED, warmup=(5000, 'the entry check compiles its branch the '
+                               'first time the signal lands there'))),
+    ('keyboard_interrupt_nested_inlined', [()],
      dict(TIMED, warmup=(5000, 'the entry check compiles its branch the '
                                'first time the signal lands there'))),
     ('async_exc_from_thread', [()], TIMED),

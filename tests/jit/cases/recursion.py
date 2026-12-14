@@ -153,6 +153,20 @@ def through_ping(n):
     return ping(ping, pong, n)
 
 
+def nest_a(n):                       # each inlined into the one before
+    if not n:
+        return base_case()
+    return nest_b(n) + 1
+
+
+def nest_b(n):
+    return nest_c(n) + 1
+
+
+def nest_c(n):
+    return nest_a(n - 1) + 1
+
+
 def fails(n):                         # inlined, left by an exception
     raise ValueError(n)
 
@@ -182,6 +196,17 @@ def inlined_levels_counted():
             except ValueError:
                 pass
         return first, deepest(through_inlined), deepest(through_ping)
+    finally:
+        sys.setrecursionlimit(old)
+
+
+# where RecursionError comes through levels each of three frames inlined
+# in one another, which test only the stack against the depth mark
+def nested_inlined_limit():
+    old = sys.getrecursionlimit()
+    try:
+        sys.setrecursionlimit(150)
+        return deepest(nest_a), deepest(nest_a)
     finally:
         sys.setrecursionlimit(old)
 
@@ -591,6 +616,7 @@ CASES = [
     ('recursion_through_exceptions', [()], {}),
     ('inlined_levels_counted', [()], {}),
     ('deeper_each_time', [()], {}),
+    ('nested_inlined_limit', [()], {}),
     ('c_stack_limit', [()], {
         'skip': "the collector's walk of a million nested real generators "
                 "(frames.c:le_gen_refs) is quadratic"}),

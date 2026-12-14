@@ -10556,6 +10556,60 @@ psyco_virtual_own(PsycoObject *po, vinfo_t *v)
    parents' (LOC_INLINING) */
 #define OWN_DEPTH 32
 
+DEFINEFN
+void
+PsycoItem_Lend(PsycoObject *po, vinfo_t *item, vinfo_t *list)
+{
+    extra_assert(is_runtime(item->source) && !has_rtref(item->source));
+    vinfo_array_grow(item, iBORROWED_FROM + 1);
+    vinfo_incref(list);
+    item->array->items[iBORROWED_FROM] = list;
+    po->pr.instances = 1;
+}
+
+DEFINEFN
+void
+PsycoItem_Own(PsycoObject *po, vinfo_t *v)
+{
+    vinfo_t *list = v->array->items[iBORROWED_FROM];
+    int n = iBORROWED_FROM;
+    need_reference(po, v);
+    v->array->items[iBORROWED_FROM] = NULL;
+    while (n > 0 && v->array->items[n - 1] == NULL) n--;
+    vinfo_array_shrink(po, v, n);
+    vinfo_decref(list, po);
+}
+
+/* the borrowed list items in 'a' owned */
+static void
+items_own(PsycoObject *po, vinfo_array_t *a, int depth)
+{
+    int i;
+    for (i = 0; i < a->count; i++) {
+        vinfo_t *v = a->items[i];
+        if (v == NULL || v->array == NullArray)
+            continue;
+        if (v->refcount != 0 && PsycoItem_Borrowed(v))
+            PsycoItem_Own(po, v);
+        if (depth < OWN_DEPTH)
+            items_own(po, v->array, depth + 1);
+    }
+}
+
+DEFINEFN
+void
+PsycoList_OwnItems(PsycoObject *po)
+{
+    if (!po->pr.instances)
+        return;
+    items_own(po, &po->vlocals, 0);
+    if (po->pr.val != NULL && po->pr.val->array != NullArray) {
+        if (PsycoItem_Borrowed(po->pr.val))
+            PsycoItem_Own(po, po->pr.val);
+        items_own(po, po->pr.val->array, 0);
+    }
+}
+
 /* the compact instances in 'a' borrowed from a lender, each owned where
    'own', else only looked for: whether there is one */
 static bool
@@ -10572,6 +10626,13 @@ own_walk(PsycoObject *po, vinfo_array_t *a, int depth, bool own)
             if (!own)
                 return true;
             psyco_compact_own(po, v);
+            found = true;
+        }
+        /* one being released is no longer the frame's */
+        if (v->refcount != 0 && PsycoItem_Borrowed(v)) {
+            if (!own)
+                return true;
+            PsycoItem_Own(po, v);
             found = true;
         }
         if (depth < OWN_DEPTH && own_walk(po, v->array, depth + 1, own)) {
@@ -10609,6 +10670,8 @@ any_borrowed(vinfo_array_t *a, int depth)
         if (psyco_block_word(v) != NULL && v->array->count > iCOMPACT_LENDER &&
             v->array->items[iCOMPACT_LENDER] != NULL)
             return true;
+        if (PsycoItem_Borrowed(v))
+            return true;
         if (depth < OWN_DEPTH && any_borrowed(v->array, depth + 1))
             return true;
     }
@@ -10625,7 +10688,8 @@ PsycoCompact_AnyBorrowed(PsycoObject *po)
             any_borrowed(val->array, 0)) ||
            (val != NULL && psyco_block_word(val) != NULL &&
             val->array->count > iCOMPACT_LENDER &&
-            val->array->items[iCOMPACT_LENDER] != NULL);
+            val->array->items[iCOMPACT_LENDER] != NULL) ||
+           (val != NULL && PsycoItem_Borrowed(val));
 }
 
 DEFINEVAR vinfo_t *psyco_raw_block_word = NULL;

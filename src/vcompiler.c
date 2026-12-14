@@ -136,6 +136,13 @@ vinfo_array_shrink(PsycoObject *po, vinfo_t *vi, int ncount)
     int i = array->count;
     if (i <= ncount)
         return;
+    /* a borrowed item keeps its list until it is owned */
+    if (ncount <= iBORROWED_FROM && PsycoItem_Borrowed(vi)) {
+        PsycoItem_Own(po, vi);
+        array = vi->array;
+        if ((i = array->count) <= ncount)
+            return;
+    }
 
     while (i > ncount) {
         vinfo_t *v1 = array->items[--i];
@@ -784,6 +791,10 @@ psyco_internal_getfld(PsycoObject *po, int findex, defield_t df, vinfo_t *vi,
 {
     bool newref = !((long)df & FIELD_INTL_NOREF);
     vinfo_t *vf;
+    /* a borrowed item's list is there: it is owned, and the place a
+       field's again */
+    if (findex == iBORROWED_FROM && PsycoItem_Borrowed(vi))
+        PsycoItem_Own(po, vi);
     if (is_virtualtime(vi->source)) {
         vf = vinfo_getitem(vi, findex);
         if (vf != NULL)
@@ -893,6 +904,8 @@ bool
 psyco_internal_putfld(PsycoObject *po, int findex, defield_t df, vinfo_t *vi,
                       long offset, vinfo_t *value)
 {
+    if (findex == iBORROWED_FROM && PsycoItem_Borrowed(vi))
+        PsycoItem_Own(po, vi);
     if (is_virtualtime(vi->source)) {
         vinfo_t *vf = vinfo_getitem(vi, findex);
         if (vf != NULL) {

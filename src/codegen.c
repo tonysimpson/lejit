@@ -491,6 +491,9 @@ generic_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
        direct_compute_instance); a block made real there is taken up at
        the frame's next head check. What the frame borrows is owned first,
        as the call may drop its lender. */
+    /* a C call may change a real list a borrowed item was read from */
+    if (flags & CfNoPython)
+        PsycoList_OwnItems(po);
     if (po->pr.instances && !(flags & CfNoPython)) {
         int held = PsycoInstance_Crossing(po, &po->vlocals);
         if (!PsycoCompact_OwnBorrowed(po, NULL))
