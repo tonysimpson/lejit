@@ -620,6 +620,52 @@ object_method(PyObject *d, PyObject *name)
     return d;
 }
 
+/* type_getattro's result for a static type 'cls', where it is the same
+   object at every load, else NULL: an attribute in cls's MRO that isn't a
+   descriptor, or a slot wrapper or method descriptor, which give
+   themselves with no instance, unless type has a data descriptor of that
+   name. Nothing changes a static type's dict or MRO. */
+static PyObject *
+static_type_attr(PyTypeObject *cls, PyObject *name)
+{
+    PyObject *meta = _PyType_Lookup(&PyType_Type, name);
+    PyObject *d;
+    PyTypeObject *dtp;
+    if (meta != NULL && Py_TYPE(meta)->tp_descr_set != NULL)
+        return NULL;
+    d = _PyType_Lookup(cls, name);
+    if (d == NULL)
+        return NULL;
+    dtp = Py_TYPE(d);
+    if (dtp->tp_descr_get == NULL || dtp == &PyWrapperDescr_Type ||
+        dtp == &PyMethodDescr_Type)
+        return d;
+    return NULL;
+}
+
+/* o.name for an 'o' whose type is type: static_type_attr's constant,
+   with o promoted where it is a static type (type(x).attr). NULL when not
+   taken, and on an error (PycException_Occurred). */
+static vinfo_t *
+static_type_load(PsycoObject *po, vinfo_t *o, vinfo_t *vname)
+{
+    PyObject *cls, *d;
+    if (is_virtualtime(o->source) || PsycoInstance_IsCompact(o) ||
+        !is_compiletime(vname->source) ||
+        !PyUnicode_CheckExact(
+            (PyObject *)CompileTime_Get(vname->source)->value))
+        return NULL;
+    if (psyco_atcompiletime_static_type(po, o, &cls) <= 0 ||
+        Psyco_TypeMutable((PyTypeObject *)cls))
+        return NULL;
+    d = static_type_attr((PyTypeObject *)cls,
+                         (PyObject *)CompileTime_Get(vname->source)->value);
+    if (d == NULL)
+        return NULL;
+    Py_INCREF(d);
+    return vinfo_new(CompileTime_NewSk(sk_new((long)d, SkFlagPyObj)));
+}
+
 DEFINEFN
 vinfo_t *
 PsycoObject_GetAttr(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name)
@@ -684,6 +730,11 @@ getattr_as(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name, bool method)
             return vinfo_new(CompileTime_NewSk(sk_new((long)d, SkFlagPyObj)));
         }
     }
+    if (r > 0 && tp == &PyType_Type) {
+        vinfo_t *v = static_type_load(po, o, attr_name);
+        if (v != NULL || PycException_Occurred(po))
+            return v;
+    }
 generic:
     return psyco_generic_call(po, PyObject_GetAttr, CfCommonNewRefPyObject,
                               "vv", o, attr_name);
@@ -701,6 +752,11 @@ PsycoObject_LookupAttr(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name)
     int r = Psyco_NeedTypeMega(po, o, &tp);
     if (r < 0)
         return NULL;
+    if (r > 0 && tp == &PyType_Type) {
+        v = static_type_load(po, o, attr_name);
+        if (v != NULL || PycException_Occurred(po))
+            return v;
+    }
     if (r > 0 && is_compiletime(attr_name->source) &&
         PyUnicode_CheckExact(
             (PyObject *)CompileTime_Get(attr_name->source)->value) &&

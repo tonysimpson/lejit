@@ -5369,6 +5369,26 @@ dict_known_empty(vinfo_t *d)
     return keys != NULL && PyTuple_GET_SIZE(keys) == 0;
 }
 
+/* the keywords shaped dict 'd' gives a call, its keys all exact str: the
+   names, with *values set; NULL for anything else, and for a shared one,
+   which a callee may change */
+static PyObject *
+shaped_keywords(vinfo_t *d, vinfo_t ***values)
+{
+    PyObject *keys;
+    long made;
+    int i, k;
+    if (d == NULL || !PsycoDict_IsShaped(d) || PsycoDict_IsShared(d))
+        return NULL;
+    k = PsycoDict_ShapedParts(d, &keys, &made);
+    for (i = 0; i < PyTuple_GET_SIZE(keys); i++)
+        if (!PyUnicode_CheckExact(PyTuple_GET_ITEM(keys, i)) ||
+            d->array->items[k + i] == NULL)
+            return NULL;
+    *values = d->array->items + k;
+    return keys;
+}
+
 /* psyco_ext_do_call_ex's call, once callargs' type 't' is known. A
    compact list's items are made a tuple from its block, as
    PySequence_Tuple would make it from the list, which stays compact. */
@@ -5400,17 +5420,29 @@ ex_call(PsycoObject *po, vinfo_t *func, vinfo_t *callargs, vinfo_t *kwargs,
         if (ft == &PyType_Type)
             kwargs = zero = psyco_vi_Zero();
     }
-    if (t == &PyTuple_Type && zero == NULL &&
-        PsycoDict_PendingNames(kwargs, &kwvalues) != NULL) {
-        /* f(*args, **k) with k empty (DICT_MERGE): a function's or a
-           method's vectorcall takes an empty dict as none */
-        PyTypeObject *ft = Psyco_NeedType(po, func);
-        if (ft == NULL)
-            return NULL;
-        if (ft == &PyFunction_Type || ft == &PyMethod_Type)
-            kwargs = zero = psyco_vi_Zero();
-        result = ex_direct_call(po, func, callargs, kwargs);
-        goto done;
+    if (t == &PyTuple_Type && zero == NULL) {
+        /* f(*args, **k) with k's keywords known: pending names (DICT_MERGE),
+           or a shaped k nothing else holds. A function or a method binds
+           them as a keyword call's, its own dict being new, and its
+           vectorcall takes none for an empty k. */
+        PyObject *names = PsycoDict_PendingNames(kwargs, &kwvalues);
+        bool pending = names != NULL;
+        if (!pending)
+            names = shaped_keywords(kwargs, &kwvalues);
+        if (names != NULL) {
+            PyTypeObject *ft = Psyco_NeedType(po, func);
+            if (ft == NULL)
+                return NULL;
+            if (ft == &PyFunction_Type || ft == &PyMethod_Type)
+                kwargs = zero =
+                    PyTuple_GET_SIZE(names) == 0
+                        ? psyco_vi_Zero()
+                        : PsycoDict_PendingKeywords(names, kwvalues);
+            if (pending || zero != NULL) {
+                result = ex_direct_call(po, func, callargs, kwargs);
+                goto done;
+            }
+        }
     }
     if (t == &PyTuple_Type && zero != NULL) {
         /* f(*args): the call can be specialised. With **kwargs it goes to the
@@ -9059,7 +9091,22 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
         /* an error names the callable: under the arguments, and under
            its NULL too where CALLABLE_UNDER_NULL */
         case DICT_MERGE: {
-            int empty = PsycoDict_MergeEmpty(po, NTOP(oparg + 1), TOP());
+            int empty;
+            vinfo_t **values, **kwvalues;
+            PyObject *into = PsycoDict_PendingNames(NTOP(oparg + 1), &values);
+            PyObject *names = NULL;
+            if (into != NULL && PyTuple_GET_SIZE(into) == 0)
+                names = shaped_keywords(TOP(), &kwvalues);
+            if (names != NULL) {
+                /* a shaped dict's str keys merged into none: the call's
+                   pending keywords */
+                x = PsycoDict_PendingKeywords(names, kwvalues);
+                vinfo_decref(NTOP(oparg + 1), po);
+                stack_a[po->pr.stack_level - (oparg + 1)] = x;
+                POP_DECREF();
+                goto fine;
+            }
+            empty = PsycoDict_MergeEmpty(po, NTOP(oparg + 1), TOP());
             if (empty < 0)
                 break;
             if (empty == 0) {

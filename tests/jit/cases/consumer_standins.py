@@ -149,6 +149,8 @@ def results(n):
                     dict(pairs(i % 3)), dict(It([(i, 1), [2, 3]])),
                     dict(zip('ab', gen(2))), dict(Mapping({'x': i})),
                     dict(It(['ab', (i, 2)])),
+                    dict([(i, 1), [2, i], 'cd', It([3, i])]),
+                    dict([(i, j) for j in range(i % 4)]),
                     sum(gen(i % 5)), sum(It([1, 2.5, i])), sum(gen(3), 10),
                     sum(It([[i], [2]]), []), sum(Seq(3)),
                     ','.join(str(v) for v in gen(i % 4)), '-'.join(It('ab')),
@@ -164,6 +166,7 @@ def results(n):
         d = {'a': i}
         d.update(pairs(2))
         d.update(It([('b', 2)]))
+        d.update([('c', i), ['e', 0]])
         d.update(Mapping({'m': 1}))
         out.append([l, sorted(s), d])
         out.append([i in gen(3), 9 in gen(2), i in It([0, 1, i]),
@@ -185,6 +188,11 @@ def errors(n):
                     run(lambda: dict(It([(1, 2), It([1], fail_at=0,
                                                    exc=TypeError)]))),
                     run(lambda: {}.update(It([[1]]))),
+                    run(lambda: dict([(1, 2), (1, 2, 3)])),
+                    run(lambda: dict([(1, 2)] * i + [5])),
+                    run(lambda: dict([It([1], fail_at=0, exc=TypeError)])),
+                    run(lambda: {}.update([[[], 1]])),
+                    run(lambda: dict([(Key(i), 1), (Key(i), 2)])),
                     run(lambda: ''.join(Seq(2))),
                     run(lambda: ''.join(It([1]))),
                     run(lambda: b''.join(gen(2))),

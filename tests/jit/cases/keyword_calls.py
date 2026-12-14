@@ -80,6 +80,59 @@ def nested(n):
     return out
 
 
+def made(k):
+    def f(a, b=k, *, c=k * 2, d):
+        return a, b, c, d
+
+    def g(*args, **kwargs):
+        return args, sorted(kwargs.items())
+
+    def w(*args, **kwargs):
+        return f(*args, **kwargs), g(*args, **kwargs)
+    return f, g, w
+
+
+def passed_on(n):
+    # a **kwargs dict passed on whole, merged, changed, or not all str
+    out = []
+
+    def g(*args, **kwargs):
+        kwargs['seen'] = len(kwargs)
+        return args, sorted(kwargs.items())
+
+    def w(*args, **kwargs):
+        return g(*args, **kwargs), kwargs, dict(*args, **kwargs)
+
+    for i in range(n):
+        k = {'a': i}
+        out.append((w(x=i, y=2), w(), w([(1, 2)], z=i), g(**k), k,
+                    g(*[i], **{'b': 1}, **k)))
+        for bad in (lambda: g(**{1: 2}), lambda: g(**k, **{'a': 0}),
+                    lambda: w(1, 2, x=i)):
+            try:
+                bad()
+            except TypeError as e:
+                out.append(str(e))
+    return out
+
+
+def closures(n):
+    # functions made at run time, called with keywords: the binder takes
+    # what it can, the real call the defaults and the errors
+    out = []
+    for i in range(n):
+        f, g, w = made(i)
+        out.append((f(1, b=2, c=3, d=4), f(1, d=i), f(d=0, a=i),
+                    g(i, x=1, y=2), g(), w(5, d=i, b=1)))
+        for bad in (lambda: f(1, 2, a=3, d=0), lambda: f(1, e=0, d=0),
+                    lambda: f(1), lambda: w(1, 2, 3, d=0)):
+            try:
+                bad()
+            except TypeError as e:
+                out.append(str(e))
+    return out
+
+
 def others(n):
     # C functions, classes and a builtin method with keywords
     out = []
@@ -156,6 +209,8 @@ CASES = [
     ('errors', [(2,)], {}),
     ('positional_only', [(3,)], {}),
     ('nested', [(3,)], {}),
+    ('closures', [(3,)], {}),
+    ('passed_on', [(3,)], {}),
     ('others', [(3,)], {}),
     ('seen_by_frames', [(3,)], {}),
     ('changing', [(3,)], {}),

@@ -32,7 +32,7 @@ psyco_dict_keywords(PsycoObject *po, vinfo_t *kw);
 /* the same for a run-time function whose closure code 'co' is known */
 EXTERNFN vinfo_t *
 psyco_call_closure(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
-                   vinfo_t *arg_tuple);
+                   vinfo_t *arg_tuple, vinfo_t *kw);
 /* the same for a compact function of code 'co' (compact.h:
    le_layout_function), with 'kw' as pfuncobject.c's call has it */
 EXTERNFN vinfo_t *

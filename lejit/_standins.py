@@ -653,8 +653,10 @@ def set_update(*args, **kwargs):
 
 def _seq2(x):
     """Whether dict_update_arg takes x as a sequence of pairs, iterated here:
-    a generator, or an instance whose 'keys' is found nowhere, a lookup
-    that runs no Python."""
+    an exact list, a generator, or an instance whose 'keys' is found
+    nowhere, a lookup that runs no Python."""
+    if type(x) is _list:
+        return True
     if not _stepped(x):
         return False
     tp = type(x)

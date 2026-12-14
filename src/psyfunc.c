@@ -3076,16 +3076,17 @@ psyco_call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
    The globals must be this frame's (a run-time test), as for a closure made
    here, so that they and the builtins stay constants that no promotion holds.
    Defaults are per function object, so a call that would use them is the real
-   one; keyword-only arguments never come here (pfunction_call). */
+   one: the binder, given none, fails to it (psyco_call_pyfunc). 'kw' as
+   pfuncobject.c's call has it. */
 DEFINEFN
 vinfo_t *
 psyco_call_closure(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
-                   vinfo_t *arg_tuple)
+                   vinfo_t *arg_tuple, vinfo_t *kw)
 {
     vinfo_t *vglobals, *vnodefaults, *result;
     condition_code_t cc;
     int n = PsycoTuple_Load(arg_tuple);
-    if (n < co->co_argcount)
+    if (n < 0 || (n < co->co_argcount && psyco_known_NULL(kw)))
         goto fallback; /* unknown count, or defaults wanted */
     vglobals = psyco_get_const(po, vfunc, FUNC_globals);
     if (vglobals == NULL)
@@ -3098,12 +3099,12 @@ psyco_call_closure(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
     vnodefaults = psyco_vi_Zero();
     result =
         psyco_call_pyfunc(po, vfunc, co, LOC_GLOBALS, vnodefaults, arg_tuple,
-                          NULL, NULL, po->pr.auto_recursion, true);
+                          kw, NULL, po->pr.auto_recursion, true);
     vinfo_decref(vnodefaults, po);
     return result;
 
 fallback:
-    return PsycoFunction_RealCall(po, vfunc, arg_tuple, NULL, true);
+    return PsycoFunction_RealCall(po, vfunc, arg_tuple, kw, true);
 }
 
 /* A compact function (compact.h:le_layout_function) of code 'co', called
@@ -3112,8 +3113,8 @@ fallback:
    Its globals are this frame's (a run-time test), or else promoted: a
    function passed on, say to a builtin's standin, whose globals are its
    module's, is called compiled, not made real for the real call. Past the
-   site's values, and for a call that would use its defaults or that has
-   keywords, the call is the real one. */
+   site's values, and for a call that would use its defaults, the call is
+   the real one. */
 DEFINEFN
 vinfo_t *
 psyco_call_compact_function(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
@@ -3122,7 +3123,7 @@ psyco_call_compact_function(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
     vinfo_t *vglobals, *vnodefaults, *result;
     condition_code_t cc;
     int n = PsycoTuple_Load(arg_tuple);
-    if (!psyco_known_NULL(kw) || n < co->co_argcount)
+    if (n < 0 || (n < co->co_argcount && psyco_known_NULL(kw)))
         goto fallback;
     vglobals = function_slot(po, vfunc, LE_FUNC_GLOBALS);
     if (vglobals == NULL)
@@ -3142,7 +3143,7 @@ psyco_call_compact_function(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
     }
     vnodefaults = psyco_vi_Zero();
     result = psyco_call_pyfunc(po, vfunc, co, vglobals, vnodefaults, arg_tuple,
-                               NULL, NULL, po->pr.auto_recursion, true);
+                               kw, NULL, po->pr.auto_recursion, true);
     vinfo_decref(vnodefaults, po);
     return result;
 

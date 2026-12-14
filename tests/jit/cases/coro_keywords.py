@@ -265,9 +265,12 @@ def recursion(n):
             for k in (50, 97, 102, 150):
                 row.append(ends(fn(k, *args)))
             out.append(row)
+        # compiled f(**kw) recursion tests the limit as a named keyword
+        # call's does, which can trip some levels past it on 3.7-3.11, so
+        # the depth asked to fail is well past it
         sys.setrecursionlimit(depth() + 100)
         row = []
-        for k in (90, 97, 99, 101):
+        for k in (90, 97, 99, 150):
             try:
                 row.append(ends(makes_kw(k, z=1)))
             except RecursionError:
