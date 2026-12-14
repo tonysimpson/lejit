@@ -1430,6 +1430,25 @@ typedef enum {
         }                                                                \
     } while (0)
 
+/* Signed division of rdx:rax by a word: the quotient in rax, the
+   remainder in rdx. CQO sign-extends rax into rdx first */
+/* @asm: cqo */
+#define CQO()          \
+    do {               \
+        WRITE_1(0x48); \
+        WRITE_1(0x99); \
+    } while (0)
+/* @asm: idiv {rm} */
+#define IDIV_R(rm) \
+    DIRECT_ENCODING(true, 1, 0xF7, 0, 0, _ENCODE_COMMON_INSTR(7), 0, rm)
+/* @asm: idiv qword ptr [{rm}{o}] */
+#define IDIV_O(rm, o)                                                       \
+    OFFSET_ENCODING(false, true, 1, 0xF7, 0, 0, _ENCODE_COMMON_INSTR(7), 0, \
+                    0, rm, o)
+#define IDIV_FROM_RT(source)                           \
+    DIRECT_OR_RSP_OFFSET_ENCODING(true, 1, 0xF7, 0, 0, \
+                                  _ENCODE_COMMON_INSTR(7), 0, source)
+
 /* a call of 'c_function' made now, at compile time, or emitted to run
    (codegen.h:psyco_generic_call) */
 EXTERNFN vinfo_t *
@@ -1452,6 +1471,13 @@ EXTERNFN condition_code_t
 bininstrcmp(PsycoObject *po, int base_py_op, vinfo_t *v1, vinfo_t *v2);
 EXTERNFN vinfo_t *
 unaryinstrgrp(PsycoObject *po, int group, bool ovf, bool nonneg, vinfo_t *v1);
+/* Python's floor division of words 'a' by 'b', run-time or known but not
+   both known, with idiv: the quotient in *pq and the remainder in *pm,
+   either NULL when not wanted. 'b' must not be zero, nor -1 when 'a' may
+   be the least word (the processor traps on both) */
+EXTERNFN void
+psyco_int_floor_divmod(PsycoObject *po, vinfo_t *a, vinfo_t *b, vinfo_t **pq,
+                       vinfo_t **pm);
 
 #define BINARY_INSTR_ADD(ovf, nonneg) bininstrgrp(po, 0, ovf, nonneg, v1, v2)
 #define BINARY_INSTR_OR(ovf, nonneg) bininstrgrp(po, 1, ovf, nonneg, v1, v2)

@@ -168,9 +168,7 @@ DEFINEVAR source_virtual_t psyco_computed_float;
 /***************************************************************/
 /*** float objects meta-implementation                       ***/
 
-/* the condition that word 'w' is within 2**53 of zero, where its double
-   is exact */
-static condition_code_t
+DEFINEFN condition_code_t
 word_exact_as_double(PsycoObject *po, vinfo_t *w)
 {
     vinfo_t *t;

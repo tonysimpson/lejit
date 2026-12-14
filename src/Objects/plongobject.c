@@ -10,9 +10,8 @@
  * longobject.c does. Where the word operation is exact on any word, a
  * virtual operand is its whole word instead, with no range test: + - *
  * with the processor's overflow test (only an overflow goes to the slot),
- * & | ^, the left side of >>, compares, and a dividend over a constant
- * divisor. Those take a constant or a real int that fits in a word too
- * (whole_word).
+ * & | ^, the left side of >>, compares, // % divmod() and /. Those take a
+ * constant or a real int that fits in a word too (whole_word).
  *
  * + - * unary - ~ + abs(), bool, / and ** are translated from
  * longobject.c with the word representation (below). Not translated: the
@@ -21,7 +20,7 @@
  * word form of: long_richcompare (long_compare is a digit loop), long_hash's
  * one-digit cases, & | ^ << >> (digit loops) and // % divmod() (3.7's fast
  * paths read the digit and the sign, which a virtual int doesn't have;
- * the helpers compute the same on words).
+ * they are computed on words with idiv).
  */
 #include "plongobject.h"
 #include "pboolobject.h"
@@ -850,12 +849,73 @@ long_pow(PsycoObject *po, vinfo_t *v, vinfo_t *w, vinfo_t *x)
                               CfCommonCheckNotImplemented, "vvv", v, w, x);
 }
 
+/* both words within 2**53 of zero and the divisor not zero: their doubles
+   are exact, so dividing those rounds correctly, as long_true_divide's
+   fast path does. 1 with the double in *px, 0 if not, -1 on error */
+static int
+true_divide_words(PsycoObject *po, vinfo_t *v, vinfo_t *w, vinfo_t *a,
+                  vinfo_t *b, vinfo_t **px)
+{
+    vinfo_t *da, *db;
+    condition_code_t cc = word_exact_as_double(po, a);
+    if (cc == CC_ERROR)
+        return -1;
+    if (!runtime_condition_t(po, cc))
+        return 0;
+    cc = word_exact_as_double(po, b);
+    if (cc == CC_ERROR)
+        return -1;
+    if (!runtime_condition_t(po, cc))
+        return 0;
+    cc = integer_cmp_i(po, b, 0, Py_NE);
+    if (cc == CC_ERROR)
+        return -1;
+    if (!runtime_condition_t(po, cc))
+        return 0;
+    if (is_compiletime(a->source) && is_compiletime(b->source)) {
+        double q = (double)CompileTime_Get(a->source)->value /
+                   (double)CompileTime_Get(b->source)->value;
+        long bits;
+        memcpy(&bits, &q, sizeof(bits));
+        *px = vinfo_new(CompileTime_New(bits));
+        return 1;
+    }
+    da = PsycoLong_AsDouble(po, v);
+    if (da == NULL)
+        return -1;
+    db = PsycoLong_AsDouble(po, w);
+    if (db == NULL) {
+        vinfo_decref(da, po);
+        return -1;
+    }
+    *px = psyco_float_op(po, FLOAT_OP_DIV, da, db);
+    vinfo_decref(da, po);
+    vinfo_decref(db, po);
+    return 1;
+}
+
 static vinfo_t *
 long_true_divide(PsycoObject *po, vinfo_t *v, vinfo_t *w)
 {
-    vinfo_t *x;
+    vinfo_t *x, *a, *b;
+    int r;
     if (!check_binop(po, v, w, &x))
         return x;
+    r = PsycoLong_Word(po, v, &a);
+    if (r < 0)
+        return NULL;
+    if (r > 0) {
+        r = PsycoLong_Word(po, w, &b);
+        if (r > 0) {
+            r = true_divide_words(po, v, w, a, b, &x);
+            vinfo_decref(b, po);
+        }
+        vinfo_decref(a, po);
+        if (r < 0)
+            return NULL;
+        if (r > 0)
+            return PsycoFloat_FROM_DOUBLE(x);
+    }
     x = psyco_generic_call(po, PyLong_Type.tp_as_number->nb_true_divide,
                            CfCommonCheckNotImplemented, "vv", v, w);
     if (x != NULL && !IS_NOTIMPLEMENTED(x)) {
@@ -1106,14 +1166,14 @@ BITOP(plong_lshift, OP_LSHIFT, nb_lshift)
 BITOP(plong_rshift, OP_RSHIFT, nb_rshift)
 #undef BITOP
 
-/* // and % on one-digit ints with Python's floor rounding (l_divmod).
-   The backend has no divide, so they are pure C helpers on words (they
-   fold on constants), except that a constant positive power-of-two
-   divisor is a mask or an arithmetic shift. A zero divisor is the real
-   slot, which raises. 3.7's fast_floor_div and fast_mod need exactly one
-   digit each and so are the same thing. */
+/* // and % on words with Python's floor rounding (l_divmod): a constant
+   positive power-of-two divisor is an arithmetic shift or a mask, any
+   other divisor an idiv with the rounding fixed after it. A zero divisor,
+   and -1 under the least word (the processor traps on both, and the
+   quotient wants a big int), go to the real slot. 3.7's fast_floor_div
+   and fast_mod need exactly one digit each and so are the same thing. */
 static long
-cimpl_floor_div(long a, long b)
+floor_div_known(long a, long b)
 {
     long q = a / b;
     if (a % b != 0 && (a < 0) != (b < 0))
@@ -1122,7 +1182,7 @@ cimpl_floor_div(long a, long b)
 }
 
 static long
-cimpl_floor_mod(long a, long b)
+floor_mod_known(long a, long b)
 {
     long m = a % b;
     if (m != 0 && (m < 0) != (b < 0))
@@ -1130,10 +1190,18 @@ cimpl_floor_mod(long a, long b)
     return m;
 }
 
-/* the quotient and/or remainder of two words, of which the dividend is
-   one digit or the divisor isn't -1 (*pq, *pm may be
-   NULL when not wanted): 1, 0 if the divisor is zero (the caller takes the
-   real slot, which raises), -1 on error */
+/* false where word 'w' may be LONG_MIN */
+static bool
+word_above_min(vinfo_t *w)
+{
+    return is_nonneg(w->source) ||
+           (is_compiletime(w->source) &&
+            CompileTime_Get(w->source)->value != LONG_MIN);
+}
+
+/* the quotient and/or remainder of two words (*pq, *pm may be NULL when
+   not wanted): 1, 0 if the slot must do it (it raises for a zero
+   divisor), -1 on error */
 static int
 floor_divmod_words(PsycoObject *po, vinfo_t *a, vinfo_t *b, vinfo_t **pq,
                    vinfo_t **pm)
@@ -1164,17 +1232,28 @@ floor_divmod_words(PsycoObject *po, vinfo_t *a, vinfo_t *b, vinfo_t **pq,
         return -1;
     if (!runtime_condition_t(po, cc))
         return 0;
-    if (pq != NULL && (*pq = psyco_generic_call(po, cimpl_floor_div,
-                                                CfPure | CfReturnTypeLong,
-                                                "vv", a, b)) == NULL)
-        return -1;
-    if (pm != NULL && (*pm = psyco_generic_call(po, cimpl_floor_mod,
-                                                CfPure | CfReturnTypeLong,
-                                                "vv", a, b)) == NULL) {
-        if (pq != NULL)
-            vinfo_decref(*pq, po);
-        return -1;
+    if (!word_above_min(a) &&
+        !(is_compiletime(b->source) &&
+          CompileTime_Get(b->source)->value != -1) &&
+        !is_nonneg(b->source)) {
+        /* LONG_MIN // -1: the test is on whichever isn't known */
+        cc = is_compiletime(a->source) ? integer_cmp_i(po, b, -1, Py_NE)
+                                       : integer_cmp_i(po, a, LONG_MIN, Py_NE);
+        if (cc == CC_ERROR)
+            return -1;
+        if (!runtime_condition_t(po, cc))
+            return 0;
     }
+    if (is_compiletime(a->source) && is_compiletime(b->source)) {
+        long x = CompileTime_Get(a->source)->value;
+        long y = CompileTime_Get(b->source)->value;
+        if (pq != NULL)
+            *pq = vinfo_new(CompileTime_New(floor_div_known(x, y)));
+        if (pm != NULL)
+            *pm = vinfo_new(CompileTime_New(floor_mod_known(x, y)));
+        return 1;
+    }
+    psyco_int_floor_divmod(po, a, b, pq, pm);
     return 1;
 }
 
@@ -1196,14 +1275,10 @@ plong_divmod_op(PsycoObject *po, vinfo_t *v, vinfo_t *w, int which, void *slot)
     int r = both_longs(po, v, w);
     if (r <= 0)
         return r < 0 ? NULL : psyco_vi_NotImplemented();
-    r = plong_medium_value(po, w, &b);
+    r = PsycoLong_Word(po, w, &b);
     if (r <= 0)
         return r < 0 ? NULL : divmod_fallback(po, which, slot, v, w);
-    /* over a constant divisor but -1 (LONG_MIN // -1 overflows), the
-       dividend may be any word */
-    r = is_compiletime(b->source) && CompileTime_Get(b->source)->value != -1
-            ? PsycoLong_Word(po, v, &a)
-            : plong_medium_value(po, v, &a);
+    r = PsycoLong_Word(po, v, &a);
     if (r <= 0) {
         vinfo_decref(b, po);
         return r < 0 ? NULL : divmod_fallback(po, which, slot, v, w);
