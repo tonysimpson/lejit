@@ -235,7 +235,7 @@ def main():
             print(again % name)
             counts['FAIL'] += 1
             continue
-        got, err = run_child(modname, fname, calls, 'release' if release else '1',
+        got, err = run_child(modname, fname, calls, '2' if release else '1',
                              warmup, env, clear, fresh, timeout)
         problem = None
         repeated = ''

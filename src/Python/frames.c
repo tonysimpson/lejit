@@ -220,9 +220,9 @@ le_record_callee(le_call_record_t *r, char *base)
 }
 
 /* whether 'vi' can be read in a frame: each run-time part has a place,
-   and each virtual one a compute function, a few levels deep */
+   and each virtual one a compute function, at any depth */
 static bool
-record_readable(vinfo_t *vi, int depth)
+record_readable(vinfo_t *vi)
 {
     int i;
     if (vi == NULL)
@@ -233,11 +233,10 @@ record_readable(vinfo_t *vi, int depth)
         case CompileTime:
             return true;
         default:
-            if (VirtualTime_Get(vi->source)->direct_compute_fn == NULL ||
-                depth > 3)
+            if (VirtualTime_Get(vi->source)->direct_compute_fn == NULL)
                 return false;
             for (i = 0; i < vi->array->count; i++)
-                if (!record_readable(vi->array->items[i], depth + 1))
+                if (!record_readable(vi->array->items[i]))
                     return false;
             return true;
     }
@@ -366,7 +365,7 @@ DEFINEFN PyObject *
 le_record_value(le_call_record_t *r, vinfo_t *vi, char *base)
 {
     PyObject *t, *v, *tb, *o;
-    if (vi == NULL || !record_readable(vi, 0))
+    if (vi == NULL || !record_readable(vi))
         return NULL;
     /* a constant or a run-time value is only read: nothing can fail */
     if (!is_virtualtime(vi->source))
@@ -3119,7 +3118,7 @@ le_proxy_place_value(const le_proxy_place_t *pl, int local,
     vl = le_record_level_vlocals(r, a, level, &nv) + INDEX_LOC_LOCALS_PLUS;
     nv -= INDEX_LOC_LOCALS_PLUS;
     vi = path_part(local < nv ? vl[local] : NULL, path, depth);
-    if (vi == NULL || !record_readable(vi, 0))
+    if (vi == NULL || !record_readable(vi))
         ;
     else if (!real)
         o = read_value(r, level, base, local, vi, path, depth);
@@ -8392,7 +8391,7 @@ handoff_readable(le_call_record_t *r, int level)
     for (i = 0; i < nlocals + kept && ok; i++) {
         int at = i < nlocals ? i : stack_base + i - nlocals;
         vinfo_t *vi = at < n ? vl[at] : NULL;
-        ok = vi != NULL ? record_readable(vi, 0) : i < nlocals;
+        ok = vi != NULL ? record_readable(vi) : i < nlocals;
     }
     le_record_thaw_done(r, a);
     return ok;
