@@ -9910,6 +9910,185 @@ psyco_compact_own(PsycoObject *po, vinfo_t *v)
     }
 }
 
+/***************************************************************/
+/***   Identity words (pobject.h:psyco_vshare)                ***/
+
+DEFINEFN
+PyObject *
+psyco_vshare_object(PyObject **word, PyObject *built)
+{
+    if (*word == NULL) {
+        Py_INCREF(built);
+        *word = built;
+    }
+    Py_INCREF(*word);
+    return *word;
+}
+
+/* each shared kind's 'make' and the items its real object keeps */
+#define VSHARE_KINDS 8
+static struct {
+    source_virtual_t *shared;
+    compute_fn_t make;
+    int kept;
+} vshare_kinds[VSHARE_KINDS];
+
+static int
+vshare_index(source_virtual_t *shared)
+{
+    int i;
+    for (i = 0; vshare_kinds[i].shared != shared; i++)
+        psyco_assert(i + 1 < VSHARE_KINDS);
+    return i;
+}
+
+/* made as the plain value, then the word's object */
+static bool
+compute_vshared(PsycoObject *po, vinfo_t *v)
+{
+    source_virtual_t *sv = VirtualTime_Get(v->source);
+    int n = psyco_virtual_items(v);
+    vinfo_t *vaddr = v->array->items[n], *built, *result;
+    vinfo_incref(vaddr);
+    vinfo_array_shrink(po, v, n);
+    built = vinfo_new(VirtualTime_New(sv->plain));
+    built->array = v->array;
+    v->array = NullArray;
+    if (!vshare_kinds[vshare_index(sv)].make(po, built)) {
+        vinfo_decref(built, po);
+        vinfo_decref(vaddr, po);
+        return false;
+    }
+    result = psyco_generic_call(
+        po, psyco_vshare_object,
+        CfCommonNewRefPyObject | CfNoPython | CfNoBlock, "vv", vaddr, built);
+    vinfo_decref(vaddr, po);
+    if (result == NULL) {
+        vinfo_decref(built, po);
+        return false;
+    }
+    /* the built object's known fields (a str's length) are the word's */
+    v->array = built->array;
+    built->array = NullArray;
+    vinfo_decref(built, po);
+    vinfo_move(po, v, result);
+    return true;
+}
+
+static PyObject *
+direct_compute_vshared(vinfo_t *v, char *data)
+{
+    source_virtual_t *sv = VirtualTime_Get(v->source);
+    PyObject **word =
+        (PyObject **)direct_read_vinfo(psyco_vshared_word(v), data);
+    if (*word == NULL) {
+        PyObject *o = sv->plain->direct_compute_fn(v, data);
+        if (o == NULL)
+            return NULL;
+        *word = o;
+    }
+    Py_INCREF(*word);
+    return *word;
+}
+
+DEFINEFN
+void
+psyco_vshare_kind(source_virtual_t *shared, source_virtual_t *plain,
+                  compute_fn_t make, int kept)
+{
+    int i = vshare_index(NULL);
+    if (shared->compute_fn == NULL) {
+        *shared = *plain;
+        shared->compute_fn = compute_vshared;
+        shared->direct_compute_fn = direct_compute_vshared;
+    }
+    shared->plain = plain;
+    shared->shared = NULL;
+    plain->shared = shared;
+    vshare_kinds[i].shared = shared;
+    vshare_kinds[i].make = make != NULL ? make : plain->compute_fn;
+    vshare_kinds[i].kept = kept;
+}
+
+DEFINEFN
+bool
+psyco_vshareable(vinfo_t *v)
+{
+    return is_virtualtime(v->source) &&
+           VirtualTime_Get(v->source)->shared != NULL;
+}
+
+DEFINEFN
+bool
+psyco_vshared(vinfo_t *v)
+{
+    return is_virtualtime(v->source) &&
+           VirtualTime_Get(v->source)->plain != NULL;
+}
+
+DEFINEFN
+void
+psyco_vshare(vinfo_t *v, vinfo_t *vaddr, int index)
+{
+    int n = v->array->count;
+    v->array = array_grow1(v->array, n + 2);
+    v->array->items[n] = vaddr;
+    v->array->items[n + 1] =
+        vinfo_new(CompileTime_NewSk(sk_new(index, SkFlagFixed)));
+    v->source = VirtualTime_New(VirtualTime_Get(v->source)->shared);
+}
+
+DEFINEFN
+int
+psyco_virtual_items(vinfo_t *v)
+{
+    return v->array->count - (psyco_vshared(v) ? 2 : 0);
+}
+
+DEFINEFN
+vinfo_t *
+psyco_vshared_word(vinfo_t *v)
+{
+    return v->array->items[v->array->count - 2];
+}
+
+DEFINEFN
+int
+psyco_vshared_index(vinfo_t *v)
+{
+    vinfo_t *k = v->array->items[v->array->count - 1];
+    return k != NULL && is_compiletime(k->source)
+               ? (int)CompileTime_Get(k->source)->value
+               : -1;
+}
+
+DEFINEFN
+int
+psyco_vshared_reindex(vinfo_t *v, int index)
+{
+    int was = psyco_vshared_index(v);
+    vinfo_t **k = &v->array->items[v->array->count - 1];
+    vinfo_xdecref(*k, NULL);
+    *k = vinfo_new(CompileTime_NewSk(sk_new(index, SkFlagFixed)));
+    return was;
+}
+
+DEFINEFN
+void
+psyco_vunshare(PsycoObject *po, vinfo_t *v, vinfo_t *vword)
+{
+    source_virtual_t *sv = VirtualTime_Get(v->source);
+    int kept = vshare_kinds[vshare_index(sv)].kept;
+    vinfo_array_shrink(po, v, psyco_virtual_items(v));
+    if (vword == NULL)
+        v->source = VirtualTime_New(sv->plain);
+    else {
+        if (kept >= 0)
+            vinfo_array_shrink(po, v, kept);
+        vinfo_move(po, v, vword);
+    }
+}
+
 DEFINEFN
 void
 psyco_virtual_own(PsycoObject *po, vinfo_t *v)
@@ -9920,9 +10099,8 @@ psyco_virtual_own(PsycoObject *po, vinfo_t *v)
         psyco_compact_own(po, v);
         return;
     }
-    /* a shared tuple's last item is its identity word's address */
-    if (PsycoTuple_IsShared(v))
-        n--;
+    /* not a shared value's word address and index */
+    n = psyco_virtual_items(v);
     for (i = 0; i < n; i++) {
         vinfo_t *part = v->array->items[i];
         if (part != NULL && (i < LONG_BIT - 1 ? (mask >> i) & 1 : mask < 0))

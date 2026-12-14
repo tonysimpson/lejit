@@ -70,7 +70,9 @@ with __slots__ made by a class call (slots_point), linked and walked
 getattr() and hasattr() and deleted (slots_unset), and made by a class
 method of a class whose metaclass is abc.ABCMeta (abc_classmethod); or a
 slice and a strip searched by startswith, endswith, find, rfind, count and
-`in` (str_search).
+`in` (str_search); or str views, slices, strip() and partition()'s,
+passed to inlined and compiled helpers and returned by one (str_parser),
+and bytes slices so (bytes_parser).
 Counts the object
 allocator's allocations outside compiles (testing.c:le_allocs_begin),
 blocks made real, and blocks C code made, after the loops are warm. That is speed, not a result:
@@ -979,6 +981,55 @@ def new_in_classmethod(n):
     return c
 
 
+LINES = ['  name = value one  ', 'key=v', ' x =  y z ', 'caf\xe9 = cr\xe8me']
+
+
+def field_width(w):
+    return len(w) + (w == 'key')
+
+
+@lejit._core._not_inlined
+def field_far(w):
+    return len(w) + (w == 'v')
+
+
+@lejit._core._not_inlined
+def trimmed_far(w):
+    return w.strip()
+
+
+def str_parser(n):
+    t = 0
+    for i in range(n):
+        line = LINES[i & 3]
+        k, sep, v = line.partition('=')
+        t += field_width(k.strip()) + field_far(v.strip())
+        t += field_far(line[1:5]) + len(trimmed_far(line[0:-1]))
+    return t
+
+
+PACKETS = [b'GET /a HTTP/1.1\r\n', b'\x00\x01\x02\x03payload', b'abcd']
+
+
+@lejit._core._not_inlined
+def chunk_far(c):
+    return len(c) + (c == b'GET ') + c[0]
+
+
+def chunk_head(c):
+    return c[0:2]
+
+
+def bytes_parser(n):
+    t = 0
+    for i in range(n):
+        data = PACKETS[i % 3]
+        head = data[0:4]
+        t += chunk_far(head) + chunk_far(data[1:]) + len(chunk_head(head))
+        t += head == b'abcd'
+    return t
+
+
 class SlotPoint:
     __slots__ = ('x', 'y')
 
@@ -1108,7 +1159,7 @@ LOOPS = [char_scan, char_index, bytes_scan, fast_class, point, contains_hash, id
          hasattr_block, del_block, setattr_hook, instance_set, hashed_set,
          class_read, super_init, frozen_dataclass, own_new, new_in_classmethod,
          slots_point, slots_mixed, slots_tree, slots_unset, abc_classmethod,
-         str_search]
+         str_search, str_parser, bytes_parser]
 # loops that make a block real each pass for now: not checked for it
 MAKE_REAL = {branched_init}
 # loops whose blocks C code must not make each pass either
