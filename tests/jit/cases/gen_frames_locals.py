@@ -168,8 +168,6 @@ def written_while_listed(n):
     return list(written_body(n))
 
 
-FUSED_WHY = ('a generator body compiled into its consumer refuses the '
-             "frame's hand-off: a write to its locals while it runs is lost")
 
 CASES = [
     ('paused_locals_live', "[(4,)]", {}),
@@ -183,6 +181,6 @@ CASES = [
     ('thrown_after_write', "[(3,)]", {}),
     ('written_then_closed', "[(3,)]", {}),
     ('frame_kept_after_end', "[(4,)]", {}),
-    ('written_while_running', "[(3,)]", {'xfail': FUSED_WHY}),
-    ('written_while_listed', "[(3,)]", {'xfail': FUSED_WHY}),
+    ('written_while_running', "[(3,)]", {}),
+    ('written_while_listed', "[(3,)]", {}),
 ]

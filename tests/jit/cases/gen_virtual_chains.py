@@ -518,13 +518,6 @@ def watched_walks(t, n, mon, tool):
     return out
 
 
-# a generator compiled into its loop doesn't see local events turned on
-# for its code while the loop runs
-LOCAL_EVENTS = {'xfail': 'local events turned on while a generator compiled '
-                         'into its loop runs are lost'} if hasattr(
-    sys, 'monitoring') else {}
-
-
 def local_resume_events(n):
     if not hasattr(sys, 'monitoring'):
         return None
@@ -626,7 +619,7 @@ CASES = [
     ('sent_objects', [(3,)], {}),
     ('ceval_paused', [(3,)], {}),
     ('tracing_between', [(7,)], {}),
-    ('local_resume_events', [(7,)], LOCAL_EVENTS),
+    ('local_resume_events', [(7,)], {}),
     ('globals_across_release', [(5,)], {}),
     ('alternating_globals', [(4,)], {}),
 ]

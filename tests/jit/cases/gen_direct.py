@@ -142,16 +142,6 @@ def locals_written(n):
     return [x for x in writes_local(n)] + [list(writes_local(n))]
 
 
-def frame_locals_proxy():
-    return type(sys._getframe().f_locals) is not dict
-
-
-# where a frame's f_locals writes its locals, a write while a generator
-# compiled into its loop runs is lost
-WRITTEN = {'xfail': 'a local of a generator compiled into its loop written '
-                    'through f_locals is lost'} if frame_locals_proxy() else {}
-
-
 # an exception out of the body, and caught inside it
 def raises_at(n):
     i = 0
@@ -635,7 +625,7 @@ CASES = [
     ('plain', [(3,), (0,)], {}),
     ('frames', [(2,)], {}),
     ('nested', [(3,)], {}),
-    ('locals_written', [(3,)], WRITTEN),
+    ('locals_written', [(3,)], {}),
     ('tracebacks', [(2,)], {}),
     ('running', [(0,)], {}),
     ('between', [(3,)], {}),

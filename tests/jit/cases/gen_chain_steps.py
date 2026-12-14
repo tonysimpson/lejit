@@ -514,7 +514,6 @@ KEPT_FRAMES = ({'xfail': 'gc.get_referents() of the frame object of a '
                          'out the iterator its yield from holds'}
                if 'YIELD_FROM' in dis.opmap else {})
 PROFILED = {'xfail': RUNNING_WHY} if 'YIELD_FROM' in dis.opmap else {}
-MONITORED = {'xfail': RUNNING_WHY} if hasattr(sys, 'monitoring') else {}
 
 CASES = [
     ('frames', [(3,)], {}),
@@ -527,7 +526,7 @@ CASES = [
     ('kept_frames', [(3,)], KEPT_FRAMES),
     ('handled', [(2,)], {}),
     ('profiled', [(1,)], PROFILED),
-    ('monitored', [(1,)], MONITORED),
+    ('monitored', [(1,)], {}),
     ('drops', [(4,)], {}),
     ('walks', [(40,)], {}),
     ('collected_first', [(40,)],

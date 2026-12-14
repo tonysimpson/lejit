@@ -175,6 +175,11 @@ typedef struct {
        check, ceval runs that instruction again with the whole stack;
        LE_TAKEOVER_FREED: the call is a free, the last thing f_lasti's
        instruction does, and ceval goes on after it with nothing pushed;
+       LE_TAKEOVER_STEP: the level inside is a generator compiled into
+       this one's loop, stepped by f_lasti's instruction (FOR_ITER, SEND,
+       YIELD_FROM or UNPACK_SEQUENCE) with the whole stack kept: where
+       ceval goes on depends on what the generator did
+       (le_handoff_returned);
        LE_TAKEOVER_NONE: ceval can't take over here, the call being inside
        an instruction it can't pick up half-way */
     int takeover;
@@ -188,7 +193,8 @@ enum {
     LE_TAKEOVER_NONE,
     LE_TAKEOVER_AFTER,
     LE_TAKEOVER_AGAIN,
-    LE_TAKEOVER_FREED
+    LE_TAKEOVER_FREED,
+    LE_TAKEOVER_STEP
 };
 
 /* The record of a call site from compiled code that can run Python (or
@@ -571,6 +577,10 @@ EXTERNFN PyFrameObject *
 le_gen_calling_body_frame(void);
 EXTERNFN int
 le_hand_off_all(void);
+/* while a hand-off builds its frames' values: a generator a caller shares
+   through its identity word is made real only then, as the hand-off gives
+   it to the caller (frames.c:words_given) */
+EXTERNVAR bool le_gen_words_giving;
 /* Called by le_handoff_stub: 'sp' is the stack pointer the call
    returned with, 'k' its return context (returns.h), 'saved' the
    registers the stub pushed: the parts, last first, RAX, then 'k', which

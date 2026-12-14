@@ -102,11 +102,18 @@ PsycoFunction_SetField(PsycoObject *po, vinfo_t *func, int which,
 #define iGENEXPR_UNTESTED (iOB_TYPE + 5)
 #define iGENEXPR_ITER (iOB_TYPE + 6)
 #define iGENEXPR_WORD (iOB_TYPE + 7)
+/* iGENEXPR_UNTESTED's value while the coroutine runs as its await's call
+   (psyfunc.c:psyco_call_genexpr): the coroutine running is then the one
+   its callee's record gives (Python/frames.c:psyco_coros_realise), never
+   a new one made from these values */
+#define GENEXPR_RUNS_AS_CALL 2
 EXTERNFN vinfo_t *
 PsycoGenexpr_New(vinfo_t *vfunc, vinfo_t *params, vinfo_t *vglobals,
                  PyCodeObject *co, bool untested, vinfo_t *viter);
 EXTERNFN bool
 PsycoGenexpr_Check(vinfo_t *v);
+EXTERNFN bool
+PsycoGenexpr_RunsAsCall(vinfo_t *v);
 /* A generator compiled into the for loop that steps it
    (psyfunc.c:psyco_gen_inline_next), or into the body of one such that
    steps it by a yield from (psyco_gen_inline_send): its code (a fixed

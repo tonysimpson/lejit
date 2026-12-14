@@ -485,6 +485,21 @@ le_gen_real_finished(PyObject *g);
    reference, or NULL with an exception */
 EXTERNFN PyObject *
 le_gen_new_finished(PyObject *func);
+/* real generator 'g' given to the caller that shares it through its
+   identity word 'word' (psyfunc.c:share_gen): a block made real as 'g',
+   counted for the word, which the caller reads as the generator made
+   compact (take_gen_word); -1 with MemoryError */
+EXTERNFN int
+le_gen_word_give(uintptr_t *word, PyObject *g);
+/* a real generator of 'func' paused at the yield whose resumption is
+   'place' (bytes; a YIELD_FROM itself, before 3.11), its frame's
+   locals then 'depth' stack items 'values' (references it takes), in
+   ceval's hands from now on (Python/frames.c), standing for one compiled
+   into its loop that paused there (pfuncobject.c); a new reference, or
+   NULL with an exception */
+EXTERNFN PyObject *
+le_gen_paused_new(PyFunctionObject *func, int place, PyObject **values,
+                  int depth);
 /* whether 'g' is a real generator of ours (the marker) */
 EXTERNFN bool
 le_gen_is_ours(PyObject *g);
