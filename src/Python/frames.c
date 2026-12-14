@@ -8739,6 +8739,53 @@ class_set(PyObject *self, PyObject *value, void *closure)
 #if LE_HAS_TYPE_WATCHERS
 DEFINEVAR int le_class_watcher = -1;
 
+#if LE_HAS_SHARED_KEYS_GROWTH_TOLD
+PyAPI_FUNC(uint32_t)
+    _PyDictKeys_GetVersionForCurrentState(PyInterpreterState *,
+                                          PyDictKeysObject *);
+
+/* CPython tells of a change to a class as a new name goes into the
+   class's shared keys, having set their version to 0, which nothing else
+   does to them. No lookup on the class finds anything else, and compiled
+   code reads the keys as they are (pobject.c:values_fixed_get), so that
+   is no change to LeJIT. LeJIT gives the keys a version each time it
+   relies on the class, and again as each new name goes in, so keys at 0
+   while CPython tells of a change are a new name going in. */
+static bool keys_versions_out; /* CPython has none left to give */
+
+static PyDictKeysObject *
+shared_keys(PyTypeObject *tp)
+{
+    le_dictkeys_t *keys;
+    if (!(tp->tp_flags & Py_TPFLAGS_HEAPTYPE))
+        return NULL;
+    keys = (le_dictkeys_t *)((PyHeapTypeObject *)tp)->ht_cached_keys;
+    if (keys == NULL || keys->dk_kind != DICT_KEYS_SPLIT)
+        return NULL;
+    return (PyDictKeysObject *)keys;
+}
+
+static void
+shared_keys_version(PyTypeObject *tp)
+{
+    PyDictKeysObject *keys = shared_keys(tp);
+    if (keys != NULL && _PyDictKeys_GetVersionForCurrentState(
+                            PyInterpreterState_Get(), keys) == 0)
+        keys_versions_out = true;
+}
+
+static bool
+shared_keys_growing(PyTypeObject *tp)
+{
+    PyDictKeysObject *keys = shared_keys(tp);
+    if (keys == NULL || keys_versions_out ||
+        ((le_dictkeys_t *)keys)->dk_version != 0)
+        return false;
+    shared_keys_version(tp);
+    return true;
+}
+#endif
+
 static int
 class_changed(PyTypeObject *tp)
 {
@@ -8746,6 +8793,10 @@ class_changed(PyTypeObject *tp)
        class being freed whatever its tag */
     if (tp->tp_version_tag == 0)
         return 0;
+#if LE_HAS_SHARED_KEYS_GROWTH_TOLD
+    if (shared_keys_growing(tp))
+        return 0;
+#endif
 #if LE_HAS_GC_COLLECTING_MARK && LE_HAS_GC_HEAD_INTERNAL
     /* the collector clearing a class it found garbage (type_clear) tells
        of a change too, and the class still has the collector's mark, bit 1
@@ -8766,6 +8817,9 @@ class_changed(PyTypeObject *tp)
 DEFINEFN void
 le_class_watch(PyTypeObject *tp)
 {
+#if LE_HAS_SHARED_KEYS_GROWTH_TOLD
+    shared_keys_version(tp);
+#endif
     if (le_class_watcher >= 0 &&
         PyType_Watch(le_class_watcher, (PyObject *)tp) < 0)
         OUT_OF_MEMORY(); /* only for a bad id or a non-type */

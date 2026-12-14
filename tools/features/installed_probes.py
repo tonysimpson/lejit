@@ -2063,6 +2063,46 @@ def _caches():
     return {name: n for name, n in entries.items() if n}
 
 
+@probe
+def SHARED_KEYS_GROWTH_TOLD():
+    """a new name in the attributes of a class's instances tells the
+    class's type watchers of a change (run: a watcher, through ctypes, on
+    a new class, then a new name set on an instance), and libpython
+    exports _PyDictKeys_GetVersionForCurrentState (ctypes)"""
+    api = ctypes.pythonapi
+    if not hasattr(api, 'PyType_AddWatcher'):
+        return False, 'ctypes.pythonapi.PyType_AddWatcher: none'
+    told = []
+
+    def changed(tp):
+        told.append(tp)
+        return 0
+    callback = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.py_object)(changed)
+    api.PyType_AddWatcher.argtypes = [ctypes.c_void_p]
+    api.PyType_AddWatcher.restype = ctypes.c_int
+    api.PyType_Watch.argtypes = [ctypes.c_int, ctypes.py_object]
+    api.PyType_ClearWatcher.argtypes = [ctypes.c_int]
+    watcher = api.PyType_AddWatcher(ctypes.cast(callback, ctypes.c_void_p))
+    if watcher < 0:
+        raise Unanswered('PyType_AddWatcher has no id left')
+
+    class Grown:
+        pass
+    obj = Grown()
+    obj.first = 1
+    api.PyType_Watch(watcher, Grown)
+    getattr(Grown, 'absent', None)      # a lookup gives the class a tag
+    obj.second = 2
+    api.PyType_ClearWatcher(watcher)
+    evidence = 'run: a type watcher told of a new instance attribute name'
+    if Grown not in told:
+        return False, evidence
+    exported, where = _exported('_PyDictKeys_GetVersionForCurrentState')
+    if not exported:
+        raise Unanswered('%s: none' % where)
+    return True, '%s, %s' % (evidence, where)
+
+
 def main(argv):
     names = set(argv)
     answers = {}

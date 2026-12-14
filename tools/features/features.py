@@ -671,6 +671,30 @@ def gc_collecting_mark(s):
     return True, where
 
 
+def shared_keys_growth_told(s):
+    """a new name in a class's shared keys (insert_split_key) first sets
+    their version (dk_version) to 0, then tells the class that owns them of
+    a change (dsk_owning_type), so its type watchers hear of it; and
+    _PyDictKeys_GetVersionForCurrentState, which gives keys a version, is
+    exported"""
+    path = 'Objects/dictobject.c'
+    body = s.body_of(s.tokens(path) or [], 'insert_split_key')
+    if body is None:
+        return False, path + ': no insert_split_key'
+    where = path + ':insert_split_key'
+    texts = _texts(body)
+    told = _run_at(texts, ['dsk_owning_type'])
+    if told is None:
+        return False, where
+    zeroed = _run_at(texts, _c('dk_version, 0'))
+    if zeroed is None or zeroed > told:
+        raise Unanswered('%s tells the owner without first setting dk_version to 0' % where)
+    exported, evidence = _exported(s, '_PyDictKeys_GetVersionForCurrentState')
+    if not exported:
+        raise Unanswered('%s is not exported' % evidence)
+    return True, '%s, %s' % (where, evidence)
+
+
 def gc_state_in_interp(s):
     """the interpreter state holds the GC's state (struct _is's gc, with
     the collecting flag its collector sets), not the runtime state"""
@@ -1968,6 +1992,7 @@ STATE = [
     ('GC_GENERATION0', gc_generation0),
     ('GC_STATE_IN_INTERP', gc_state_in_interp),
     ('GC_COLLECTING_MARK', gc_collecting_mark),
+    ('SHARED_KEYS_GROWTH_TOLD', shared_keys_growth_told),
     ('MONITORING', monitoring),
     ('INTERP_MONITORING_VERSION', interp_monitoring_version),
     ('THREAD_LOCAL_TSTATE', thread_local_tstate),
