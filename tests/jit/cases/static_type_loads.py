@@ -22,6 +22,7 @@ def loads(n):
                     r is typ.__repr__, getattr(typ, 'missing', 'none'),
                     getattr(typ, '__hash__') is None, typ.__qualname__,
                     typ.__module__, typ.mro() == list(typ.__mro__),
+                    hasattr(typ, '__len__'), getattr(typ, 'mro', 0) is typ.mro,
                     typ.__dict__ is typ.__dict__,
                     typ.__repr__(OBJS[i % len(OBJS)])))
         out.append((int.from_bytes is int.from_bytes, str.join is str.join,

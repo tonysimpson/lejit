@@ -641,6 +641,33 @@ static_type_attr(PyTypeObject *cls, PyObject *name)
     return NULL;
 }
 
+/* o.name for an 'o' whose type is type: static_type_attr's constant in
+   '*v', with o promoted where it is a static type (type(x).attr). 1 when
+   taken, 0 when not, -1 on an error. */
+static int
+static_type_load(PsycoObject *po, vinfo_t *o, vinfo_t *vname, vinfo_t **v)
+{
+    PyObject *cls, *d;
+    int m;
+    if (is_virtualtime(o->source) || PsycoInstance_IsCompact(o) ||
+        !is_compiletime(vname->source) ||
+        !PyUnicode_CheckExact(
+            (PyObject *)CompileTime_Get(vname->source)->value))
+        return 0;
+    m = psyco_atcompiletime_static_type(po, o, &cls);
+    if (m <= 0)
+        return m;
+    if (((PyTypeObject *)cls)->tp_flags & Py_TPFLAGS_HEAPTYPE)
+        return 0;
+    d = static_type_attr((PyTypeObject *)cls,
+                         (PyObject *)CompileTime_Get(vname->source)->value);
+    if (d == NULL)
+        return 0;
+    Py_INCREF(d);
+    *v = vinfo_new(CompileTime_NewSk(sk_new((long)d, SkFlagPyObj)));
+    return 1;
+}
+
 DEFINEFN
 vinfo_t *
 PsycoObject_GetAttr(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name)
@@ -693,21 +720,13 @@ PsycoObject_GetAttr(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name)
             return vinfo_new(CompileTime_NewSk(sk_new((long)d, SkFlagPyObj)));
         }
     }
-    /* a static type's, promoted where it is one (type(x).attr) */
-    if (r > 0 && tp == &PyType_Type && !is_virtualtime(o->source) &&
-        !PsycoInstance_IsCompact(o)) {
-        PyObject *cls, *d;
-        int m = psyco_atcompiletime_static_type(po, o, &cls);
-        if (m < 0)
-            return NULL;
-        if (m > 0 &&
-            !(((PyTypeObject *)cls)->tp_flags & Py_TPFLAGS_HEAPTYPE) &&
-            (d = static_type_attr(
-                 (PyTypeObject *)cls,
-                 (PyObject *)CompileTime_Get(attr_name->source)->value)) !=
-                NULL) {
-            Py_INCREF(d);
-            return vinfo_new(CompileTime_NewSk(sk_new((long)d, SkFlagPyObj)));
+    if (r > 0 && tp == &PyType_Type) {
+        vinfo_t *v;
+        switch (static_type_load(po, o, attr_name, &v)) {
+            case 1:
+                return v;
+            case -1:
+                return NULL;
         }
     }
 generic:
@@ -727,6 +746,14 @@ PsycoObject_LookupAttr(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name)
     int r = Psyco_NeedTypeMega(po, o, &tp);
     if (r < 0)
         return NULL;
+    if (r > 0 && tp == &PyType_Type) {
+        switch (static_type_load(po, o, attr_name, &v)) {
+            case 1:
+                return v;
+            case -1:
+                return NULL;
+        }
+    }
     if (r > 0 && is_compiletime(attr_name->source) &&
         PyUnicode_CheckExact(
             (PyObject *)CompileTime_Get(attr_name->source)->value) &&
