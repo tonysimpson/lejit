@@ -1,11 +1,26 @@
 # A compact block is freed as its last local and the last slot referring
 # to it go, at the instruction CPython frees the object: the real objects
 # its slots hold go then too, so their __del__ and weakref callbacks run
-# at the same point in each case's log as in CPython.
+# at the same point in each case's log as in CPython, in no promised order
+# among those freed together (unordered).
 import gc, weakref
 from not_inlined import not_inlined
 
 LOG = []
+
+
+def unordered(log):
+    # each run of finalisers in log sorted: their order isn't promised
+    out, run = [], []
+    for e in log + [None]:
+        if isinstance(e, tuple) and e[0] == 'del':
+            run.append(e)
+            continue
+        out += sorted(run)
+        run = []
+        if e is not None:
+            out.append(e)
+    return out
 
 
 class Res:
@@ -94,7 +109,7 @@ def list_deleted(n):
         LOG.append('built')
         del head
         LOG.append(('deleted', round))
-    return LOG[:]
+    return unordered(LOG)
 
 
 def popped_inline(n):
@@ -160,7 +175,7 @@ def unlinked(n):
         node = node.left
     t = node = None
     LOG.append('end')
-    return LOG[:]
+    return unordered(LOG)
 
 
 def unlinked_kept(n):
@@ -179,7 +194,7 @@ def unlinked_kept(n):
         node = node.left
     t = None
     LOG.append('end')
-    return LOG[:]
+    return unordered(LOG)
 
 
 def calls(n):

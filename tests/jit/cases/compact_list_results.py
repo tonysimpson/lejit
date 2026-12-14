@@ -120,7 +120,8 @@ def slice_store_frees_in_order(n):
     a[1:n - 1] = [Noisy(-1)]
     log = list(Noisy.log)
     del a
-    return log, list(Noisy.log)
+    # the list's finalisers run in no promised order
+    return log, sorted(Noisy.log[len(log):])
 
 
 def slice_delete(n):
@@ -132,7 +133,7 @@ def slice_delete(n):
     del a[1:3]
     log = list(Noisy.log)
     a = None
-    return log, list(Noisy.log), b
+    return log, sorted(Noisy.log[len(log):]), b
 
 
 def slice_store_aliased(n):

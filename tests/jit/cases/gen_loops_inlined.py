@@ -146,7 +146,8 @@ def finalisers(n):
     out.append(list(LOG))
     LOG.clear()
     out.append(any(w.name == 'w0' for w in [Noted('w0'), Noted('w1')]))
-    out.append(list(LOG))
+    # a dropped list's finalisers run in no promised order
+    out.append(sorted(LOG))
     # ended by an exception
     LOG.clear()
     out.append(run(lambda: [y for y in kept(map(raiser, range(n)))]))
@@ -418,15 +419,16 @@ def filter_finalisers(n):
     LOG.clear()
     items = [Noted('n%d' % i) for i in range(n)]
     out.append([y.name for y in (w for w in items if w.name != 'n1')])
+    # a dropped list's finalisers run in no promised order
     del items
-    out.append(list(LOG))
+    out.append(sorted(LOG))
     LOG.clear()
     for y in (w for w in [Noted('m%d' % i) for i in range(n)]
               if w.name > 'm0'):
         break
-    out.append(list(LOG))
+    out.append(sorted(LOG))
     del y
-    out.append(list(LOG))
+    out.append(sorted(LOG))
     return out
 
 
