@@ -441,6 +441,7 @@ HEADER_DETECTORS = {
     'TSTATE_ATTACH': features.tstate_attach,
     'TSTATE_HOLDS_GIL': features.tstate_holds_gil,
     'FUNCTION_VECTORCALL': features.function_vectorcall,
+    'STR_WSTR': features.str_wstr,
     'TSTATE_GIL_REQUESTED': features.tstate_gil_requested,
     'INTERP_MONITORING_VERSION': internal(features.interp_monitoring_version),
     'TRACEBACK_FROM_FRAME_API': traceback_from_frame_api,

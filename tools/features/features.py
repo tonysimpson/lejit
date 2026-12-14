@@ -798,6 +798,12 @@ def tstate_attach(s):
 
 
 
+def str_wstr(s):
+    """a str keeps a wchar_t form beside its data (PyASCIIObject's wstr),
+    which may share a str's memory where wchar_t is its kind"""
+    return _field(s, 'PyASCIIObject', 'wstr')
+
+
 def function_vectorcall(s):
     """a function keeps the C function its calls go through (vectorcall)"""
     return _field(s, 'PyFunctionObject', 'vectorcall')
@@ -1928,6 +1934,7 @@ STATE = [
     ('TSTATE_ATTACH', tstate_attach),
     ('TSTATE_HOLDS_GIL', tstate_holds_gil),
     ('FUNCTION_VECTORCALL', function_vectorcall),
+    ('STR_WSTR', str_wstr),
     ('TSTATE_GIL_REQUESTED', tstate_gil_requested),
     ('GENERATOR_RETURN_KIND', generator_return_kind),
     ('LAST_PROFILED_FRAME', last_profiled_frame),

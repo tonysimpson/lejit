@@ -836,9 +836,9 @@ cimpl_strbuf_finish(PyObject *a, Py_ssize_t len, long steal)
     if (Py_TYPE(a) == &StrBuf_Type && BUF_USED(a) == len) {
         bool alone = steal && Py_REFCNT(a) == 1;
         /* in place, but for a buffer of 4-byte characters made smaller
-           while shared: CPython up to 3.11 may share their memory as its
-           wchar_t string, whose length only PyUnicode_Resize keeps */
-        if (len == STR_LENGTH(a) || alone ||
+           while shared where a str keeps a wchar_t form: it may share
+           their memory, and only PyUnicode_Resize keeps its length */
+        if (len == STR_LENGTH(a) || alone || !LE_HAS_STR_WSTR ||
             PyUnicode_KIND(a) != PyUnicode_4BYTE_KIND) {
             ((PyObject *)a)->ob_type = &PyUnicode_Type;
             BUF_USED(a) = -1;

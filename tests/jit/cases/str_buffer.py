@@ -225,8 +225,9 @@ def frame_read(words):
     for w in words:
         text += w
         seen = peek_locals()
-        # a frame read of a buffer of 4-byte characters that can't be made
-        # shorter in place gives a copy (KNOWN_BUGS: frame reads build)
+        # where a str keeps a wchar_t form (up to 3.11), a frame read of
+        # 4-byte characters gives a copy: the buffer can't be made shorter
+        # in place
         out.append((seen, seen == text, seen is text or max(text) > '\uffff'))
         text += '+'
         out.append((seen, text))
