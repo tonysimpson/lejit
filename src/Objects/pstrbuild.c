@@ -240,21 +240,56 @@ str_parts_write(PyObject *res, Py_ssize_t pos, part_t *p, long n)
    where a part is whole: one PyUnicode_New, the copies. A format's result
    is _PyUnicodeWriter_Finish's: one character below 256 is the cached
    one. */
-/* cimpl_str_build where every part is a str (the most often): 1 with the
-   result or NULL on an error, 0 where a part is not a str */
+/* cimpl_str_build where every part is a str or an int that fits a word
+   (the most often): 1 with the result or NULL on an error, 0 for the
+   general way. Two whole strs are PyUnicode_Concat's. */
 static int
-str_build_strs(long n, const long *w, PyObject **res)
+str_build_simple(long n, const long *w, PyObject **res)
 {
-    Py_ssize_t sz = 0, pos = 0, len;
+    Py_ssize_t sz = 0, pos = 0, len, dl[PARTS_MAX];
     Py_UCS4 m = 0;
     long i, nonempty = 0, whole = 0;
     PyObject *o, *r, *sole = NULL;
+    char digits[PARTS_MAX][24];
+    const char *dp[PARTS_MAX];
     int kind;
     char *data;
+    if (n == 2 && w[0] == (PART_STR | PART_WHOLE) &&
+        w[2] == (PART_STR | PART_WHOLE)) {
+        *res = PyUnicode_Concat((PyObject *)w[1], (PyObject *)w[3]);
+        return 1;
+    }
     for (i = 0; i < n; i++) {
-        if ((w[2 * i] & PART_KIND) != PART_STR)
+        int tag = (int)(w[2 * i] & PART_KIND);
+        if (tag == PART_INT || tag == PART_WORD) {
+            long x = w[2 * i + 1];
+            unsigned long u;
+            char *end = digits[i] + sizeof(digits[i]), *d = end;
+            if (tag == PART_INT) {
+                int overflow;
+                x = PyLong_AsLongAndOverflow((PyObject *)x, &overflow);
+                if (overflow)
+                    return 0;
+                if (x == -1 && PyErr_Occurred())
+                    return 1;
+            }
+            u = x < 0 ? 0UL - (unsigned long)x : (unsigned long)x;
+            do *--d = (char)('0' + u % 10);
+            while ((u /= 10) != 0);
+            if (x < 0)
+                *--d = '-';
+            dp[i] = d;
+            dl[i] = end - d;
+            sz += dl[i];
+            nonempty += 2; /* never the sole part */
+            if (m < 127)
+                m = 127;
+            continue;
+        }
+        if (tag != PART_STR)
             return 0;
         o = (PyObject *)w[2 * i + 1];
+        dp[i] = NULL;
         if (PyUnicode_READY(o) == -1)
             return 1;
         if ((len = PyUnicode_GET_LENGTH(o)) > 0) {
@@ -277,6 +312,13 @@ str_build_strs(long n, const long *w, PyObject **res)
     data = (char *)PyUnicode_DATA(r);
     for (i = 0; i < n && pos < sz; i++) {
         int from;
+        Py_ssize_t j;
+        if (dp[i] != NULL) {
+            for (j = 0; j < dl[i]; j++)
+                PyUnicode_WRITE(kind, data, pos + j, dp[i][j]);
+            pos += dl[i];
+            continue;
+        }
         o = (PyObject *)w[2 * i + 1];
         len = PyUnicode_GET_LENGTH(o);
         from = PyUnicode_KIND(o);
@@ -284,7 +326,6 @@ str_build_strs(long n, const long *w, PyObject **res)
             memcpy(data + pos * kind, PyUnicode_DATA(o), len * kind);
         else {
             const void *src = PyUnicode_DATA(o);
-            Py_ssize_t j;
             for (j = 0; j < len; j++)
                 PyUnicode_WRITE(kind, data, pos + j,
                                 PyUnicode_READ(from, src, j));
@@ -304,7 +345,7 @@ cimpl_str_build(long n, const long *w)
     Py_ssize_t sz;
     Py_UCS4 maxchar;
     PyObject *res = NULL;
-    if (str_build_strs(n, w, &res))
+    if (str_build_simple(n, w, &res))
         return res;
     parts_parse(n, w, p);
     if (str_parts_load(p, n, &sz, &maxchar, &sole) < 0)
