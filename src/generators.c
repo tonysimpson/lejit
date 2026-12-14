@@ -1091,7 +1091,7 @@ step_refused(le_gen_words_t *w, PyThreadState *ts, int state)
                              le_thread_state_get()->c_stack_soft_limit,
                          1))
         return false;
-    if (le_call_guard() == 0)
+    if (le_call_guard(1) == 0)
         return false;
     if (state == LE_GEN_SUSPENDED && le_tracing_now(ts, code_of(w)) &&
         le_gen_hand_off(w))

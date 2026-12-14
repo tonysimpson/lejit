@@ -1391,9 +1391,10 @@ direct_call_refused(PsycoObject *po, vinfo_t *vts, PyCodeObject *co)
    can be installed with no setter LeJIT can replace, so that no threshold
    is tripped, each call also compares the interpreter's eval_frame on
    thread state 'vts' itself, and makes the exact tests where it is
-   another's. */
+   another's. The callee stands for 'levels' levels under the recursion
+   limit (call_pyfunc). */
 static int
-call_checked(PsycoObject *po, vinfo_t *vts)
+call_checked_for(PsycoObject *po, vinfo_t *vts, int levels)
 {
     condition_code_t cc;
     vinfo_t *v;
@@ -1407,7 +1408,7 @@ call_checked(PsycoObject *po, vinfo_t *vts)
         return 0;
     v = psyco_generic_call(po, le_call_guard,
                            CfReturnTypeInt | CfNoBlock | CfNoPython | CfWalks,
-                           "");
+                           "l", (long)levels);
     if (v == NULL)
         return -1;
     cc = integer_non_null(po, v);
@@ -1415,6 +1416,25 @@ call_checked(PsycoObject *po, vinfo_t *vts)
     if (cc == CC_ERROR)
         return -1;
     return runtime_condition_f(po, cc);
+}
+
+static int
+call_checked(PsycoObject *po, vinfo_t *vts)
+{
+    return call_checked_for(po, vts, 1);
+}
+
+/* whether an inlined level of po's machine frame made a call's tests as
+   it was entered: one that isn't a standin's, which tests nothing, as the
+   C it stands for */
+static bool
+group_tested(PsycoObject *po)
+{
+    int k;
+    for (k = 1; k <= po->pr.inline_depth; k++)
+        if (!le_standin_code(psyco_level_code(po, k)))
+            return true;
+    return false;
 }
 
 /* Whether a compiled call of code 'co', or an inlined frame of it, must
@@ -2821,19 +2841,33 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
     if (!inlining || !standin) {
         bool refused, entered = true;
         int checked;
-        /* the thread state, loaded where a test reads it: a frame inlined
-           in an inlined frame, which has no eval breaker test unless a
-           standin calls it, reads it only on its rare paths where an eval
-           hook has a setter */
+        /* A frame inlined below another that isn't a standin's makes no
+           compare with the threshold: the outermost such frame of the
+           group made it for every level the group may hold below it
+           (group_tested), and a setting
+           turned on meanwhile hands the thread's frames off
+           (Python/settings.c:le_settings_changed). Where no eval hook
+           setter can be replaced, it still compares the hook. Nor does it
+           have an eval breaker test unless a standin calls it. Each test
+           reads the thread state. */
+        bool nested = inlining && group_tested(po);
+        int levels =
+            inlining ? LE_TIER(po)->inline_depth - po->pr.inline_depth : 1;
         vinfo_t *vts = NULL;
-        if ((!LE_HAS_EVAL_FRAME_SETTER || !inlining || !po->pr.inline_depth ||
-             caller_standin) &&
+        if ((!nested || caller_standin || !LE_HAS_EVAL_FRAME_SETTER) &&
             (vts = load_tstate(po)) == NULL) {
             array_delete(fncall.inputvinfos, po);
             vinfo_decref(vbuiltins, po);
             return NULL;
         }
-        checked = call_checked(po, vts);
+        if (!nested)
+            checked = call_checked_for(po, vts, levels);
+        else
+#if LE_HAS_EVAL_FRAME_SETTER
+            checked = 0;
+#else
+            checked = le_hook_replaced(po, vts);
+#endif
         if (checked < 0)
             refused = true, entered = false;
         else if (checked && vts == NULL && (vts = load_tstate(po)) == NULL)
@@ -2852,8 +2886,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
            its outermost starts, so an event waits at most for the
            group; but those a standin calls are, as it tests nothing. A
            standin's own entry isn't, as C's isn't. */
-        if (!refused && !standin &&
-            (!inlining || !po->pr.inline_depth || caller_standin) &&
+        if (!refused && !standin && (!nested || caller_standin) &&
             !BREAKER_SKIPS(le_op(le_code(co), 0))) {
             int r = entry_breaker_refused(po, vts);
             if (r < 0)
@@ -2872,7 +2905,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
            untested isn't tested, nor a standin's, which stands for C that
            counts no level (frames.c:le_walk_next skips it) */
         if (checked > 0 && !refused && entered && !untested && !standin)
-            refused = runtime_condition_f(po, psyco_depth_low(po, 1));
+            refused = runtime_condition_f(po, psyco_depth_low(po, levels));
 #if LE_HAS_EX_CALL_SKIPS_RECURSION_TEST
         /* the frame isn't entered through LeCode_Run, so no other frame
            may take le_ex_callee's place */
@@ -3216,7 +3249,7 @@ static int
 cimpl_depth_test(void)
 {
     PyThreadState *ts = PyThreadState_GET();
-    if (le_depth_move_on(ts, le_depth_caller_top(le_thread_state_get())))
+    if (le_depth_move_on(ts, le_depth_caller_top(le_thread_state_get()), 1))
         return 0;
     return le_depth_test(ts);
 }
