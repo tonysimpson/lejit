@@ -3,7 +3,9 @@
 # loads after the change must see it: a finaliser, a C call, Python code
 # called in the middle of an instruction, __bases__ assignment, a
 # metaclass's __setattr__, class creation, a base's change, a paused
-# generator, and a class changed until it has no version tags left.
+# generator, and a class changed until it has no version tags left. New
+# instance attribute names are no change to the class: where CPython tells
+# of one, a change after it is still seen.
 import abc
 import collections.abc
 import enum
@@ -318,6 +320,35 @@ def tags_exhausted(n):
     return t
 
 
+
+class Grows:
+    late = -1
+
+    def m(self):
+        return 0
+
+
+def _grow(o, i, n):
+    setattr(Grows(), 'n%d' % i, i)
+    if i == n // 4:
+        o.late = i
+    if i == n // 2:
+        Grows.m = _two
+
+
+# new names in the class's shared keys, one shadowing a class attribute,
+# then the class changed
+def new_names_between(n):
+    Grows.m = _one
+    o = Grows()
+    out = []
+    for i in range(n):
+        a = o.m()
+        b = o.late
+        _grow(o, i, n)
+        out.append((a, b, o.m(), o.late))
+    return out
+
 CASES = [
     ('dunder_by_finaliser', [(20,)], {}),
     ('type_setattr_between', [(20,)], {}),
@@ -331,4 +362,5 @@ CASES = [
     ('enum_created', [(20,)], {}),
     ('generator_paused', [(20,)], {}),
     ('tags_exhausted', [(2000,)], {}),
+    ('new_names_between', [(24,)], {}),
 ]
