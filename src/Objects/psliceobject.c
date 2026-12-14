@@ -325,6 +325,90 @@ PsycoSlice_UnpackStep(PsycoObject *po, vinfo_t *slice, vinfo_t **pstart,
     return k;
 }
 
+/* PySlice_AdjustIndices's step-1 bounds of x[i:j] on a length n: the
+   start, and the length (0 if empty) */
+static Py_ssize_t
+cimpl_slice_start(Py_ssize_t n, Py_ssize_t i, Py_ssize_t j)
+{
+    return PySlice_AdjustIndices(n, &i, &j, 1) <= 0 ? n : i;
+}
+
+static Py_ssize_t
+cimpl_slice_len(Py_ssize_t n, Py_ssize_t i, Py_ssize_t j)
+{
+    Py_ssize_t r = PySlice_AdjustIndices(n, &i, &j, 1);
+    return r < 0 ? 0 : r;
+}
+
+#define SLICE_HELPER (CfReturnTypeLong | CfNoPython | CfNoBlock | CfPure)
+
+static bool
+bounds_called(PsycoObject *po, vinfo_t *n, vinfo_t *i, vinfo_t *j,
+              vinfo_t **pstart, vinfo_t **plen)
+{
+    *pstart = psyco_generic_call(po, cimpl_slice_start, SLICE_HELPER, "vvv", n,
+                                 i, j);
+    if (*pstart == NULL)
+        return false;
+    *plen =
+        psyco_generic_call(po, cimpl_slice_len, SLICE_HELPER, "vvv", n, i, j);
+    if (*plen == NULL) {
+        vinfo_decref(*pstart, po);
+        return false;
+    }
+    assert_nonneg(*pstart);
+    assert_nonneg(*plen);
+    return true;
+}
+
+/* j greater than n, as unsigned: below 0 or past n */
+static int
+out_of(PsycoObject *po, vinfo_t *j, vinfo_t *n)
+{
+    condition_code_t cc = integer_cmp(po, j, n, Py_GT | COMPARE_UNSIGNED);
+    if (cc == CC_ERROR)
+        return -1;
+    return runtime_condition_f(po, cc);
+}
+
+DEFINEFN
+bool
+PsycoSlice_Bounds(PsycoObject *po, vinfo_t *n, vinfo_t *i, vinfo_t *j,
+                  vinfo_t **pstart, vinfo_t **plen)
+{
+    int out;
+    bool to_end = is_compiletime(j->source) &&
+                  CompileTime_Get(j->source)->value == PY_SSIZE_T_MAX;
+    bool from_0 =
+        is_compiletime(i->source) && CompileTime_Get(i->source)->value == 0;
+    /* constants never in line, which the code in line mustn't see */
+    if ((is_compiletime(i->source) && CompileTime_Get(i->source)->value < 0) ||
+        (!to_end && is_compiletime(j->source) &&
+         (CompileTime_Get(j->source)->value < 0 ||
+          (is_compiletime(i->source) &&
+           CompileTime_Get(i->source)->value >
+               CompileTime_Get(j->source)->value))))
+        return bounds_called(po, n, i, j, pstart, plen);
+    if (to_end)
+        j = n;
+    /* 0 <= j <= n, then 0 <= i <= j */
+    out = to_end ? 0 : out_of(po, j, n);
+    if (out == 0 && !from_0)
+        out = out_of(po, i, j);
+    if (out < 0)
+        return false;
+    if (out)
+        return bounds_called(po, n, i, j, pstart, plen);
+    *plen = integer_sub(po, j, i, false);
+    if (*plen == NULL)
+        return false;
+    assert_nonneg(*plen);
+    vinfo_incref(i);
+    assert_nonneg(i);
+    *pstart = i;
+    return true;
+}
+
 INITIALIZATIONFN
 void
 psy_sliceobject_init(void)

@@ -250,6 +250,19 @@ def slice_bounds(s, i, j):
     return v[i:j], s[i:j], v[i:j] == s.strip()[i:j], len(v[i:j])
 
 
+def moving_bounds(texts):
+    # bounds known only at run time, inside and outside the length
+    out = []
+    for s in texts:
+        v = s.strip()
+        n = len(v)
+        for i in range(-n - 2, n + 3, 3):
+            for j in (i - 1, i, i + 1, i + 4, n, n + 5, -1):
+                w = v[i:j]
+                out.append((w, len(w), v[i:], v[:j], s[i:j]))
+    return out
+
+
 def slice_subclass(s):
     t = S(s)
     return type(t[1:]).__name__, t[1:], t[:] is t
@@ -534,6 +547,7 @@ CASES = [
     ('slice_identity', [('hello',), ('h',), ('',), ('héllo',), ('😀x',)], {}),
     ('slice_bounds', [('  hello  ', 1, 3), (' héllo ', -3, None),
                       ('abc', None, -9), ('abc', 5, 1), ('€', 0, 1)], {}),
+    ('moving_bounds', [(TEXTS[:3] + ['', ' é€😀 '],)], {}),
     ('slice_subclass', [('abc',)], {}),
     ('partitions', [(TEXTS, SEPS + ['=', 'the', 'times'])], {}),
     ('partition_identity', [('k=v',), ('kv',), ('=',), ('a=b=c',), ('',)],

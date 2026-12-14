@@ -566,21 +566,6 @@ cimpl_view_contains(PyObject *s, Py_ssize_t i, Py_ssize_t n, PyObject *sub)
     return r == -2 ? -1 : r >= 0;
 }
 
-/* unicode_subscript's step-1 bounds of x[i:j] on a length n
-   (PySlice_AdjustIndices): the start, and the length (0 if empty) */
-static Py_ssize_t
-cimpl_slice_start(Py_ssize_t n, Py_ssize_t i, Py_ssize_t j)
-{
-    return PySlice_AdjustIndices(n, &i, &j, 1) <= 0 ? n : i;
-}
-
-static Py_ssize_t
-cimpl_slice_len(Py_ssize_t n, Py_ssize_t i, Py_ssize_t j)
-{
-    Py_ssize_t r = PySlice_AdjustIndices(n, &i, &j, 1);
-    return r < 0 ? 0 : r;
-}
-
 /* a helper's call: never CfPure, as some leave a bound in view_bound */
 #define VIEW_HELPER (CfReturnTypeLong | CfNoPython | CfNoBlock)
 
@@ -1664,17 +1649,8 @@ slice_view(PsycoObject *po, vinfo_t *v, vinfo_t *i, vinfo_t *j)
         case 0:
             return VIEW_NOT_ONE;
     }
-    st = psyco_generic_call(po, cimpl_slice_start, VIEW_HELPER | CfPure, "vvv",
-                            len, i, j);
-    if (st == NULL)
+    if (!PsycoSlice_Bounds(po, len, i, j, &st, &n))
         goto done;
-    n = psyco_generic_call(po, cimpl_slice_len, VIEW_HELPER | CfPure, "vvv",
-                           len, i, j);
-    if (n == NULL) {
-        vinfo_decref(st, po);
-        goto done;
-    }
-    assert_nonneg(st);
     abs = integer_add(po, start, st, false);
     if (abs == NULL) {
         vinfo_decref(n, po);

@@ -16,4 +16,12 @@ EXTERNFN int
 PsycoBytes_ConstContains(PsycoObject *po, vinfo_t *b, vinfo_t *x,
                          vinfo_t **result);
 
+#define BYTES_NOT_ONE ((vinfo_t *)1)
+
+/* ord() of an exact bytes, real or a view, of length 1: its byte as a
+   word, read from the root; BYTES_NOT_ONE for anything else (another
+   length, another type), with nothing done; NULL on an error */
+EXTERNFN vinfo_t *
+PsycoBytes_Ord(PsycoObject *po, vinfo_t *v);
+
 #endif /* _PSY_BYTESOBJECT_H */
