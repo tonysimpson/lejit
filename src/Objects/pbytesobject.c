@@ -399,9 +399,9 @@ bviews_eq(PsycoObject *po, vinfo_t *v, vinfo_t *w)
     return cc;
 }
 
-/* v == w for two bytes: a view's roots read (bviews_eq); against a short constant, the length and one or
-   two words at once (PsycoWords_Eq); two run-time exact bytes, the same
-   object, then the lengths, then memcmp */
+/* v == w for two bytes: a view's roots read (bviews_eq); against a short
+   constant, the length and one or two words at once (PsycoWords_Eq); two
+   run-time exact bytes, the same object, then the lengths, then memcmp */
 static condition_code_t
 bytes_eq(PsycoObject *po, vinfo_t *v, vinfo_t *w)
 {
