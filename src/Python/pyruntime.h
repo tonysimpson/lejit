@@ -112,6 +112,10 @@ extern bool
 le_eval_breaker_due_at_entry(PyThreadState *ts, PyCodeObject *co, int pos);
 extern int
 le_eval_breaker_at_entry(PyThreadState *ts, PyCodeObject *co, int pos);
+/* whether ceval tests no eval_breaker where a frame of 'co' starts or
+   resumes at 'pos' */
+extern bool
+le_breaker_skipped_at(PyCodeObject *co, int pos);
 #if !LE_HAS_TSTATE_EVAL_BREAKER
 extern void *
 le_eval_breaker_address(void);

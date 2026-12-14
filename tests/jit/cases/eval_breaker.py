@@ -488,13 +488,6 @@ def handler_frame():
         signal.signal(signal.SIGALRM, old)
 
 
-# a standin for a C builtin (zip, map) run compiled tests the eval breaker
-# after its own C calls, as Python code does, where CPython's builtin
-# doesn't: the handler runs in the standin, before the next frame is entered
-STANDIN_BREAKER = ('a standin run compiled tests the eval breaker where '
-                   "CPython's C builtin doesn't")
-
-
 def _until_flag(box):
     n = 0
     while not box.flag:
@@ -529,7 +522,127 @@ def thread_sets_flag_in_generator():
     return out
 
 
+# Builtins LeJIT runs as standins (zip, map, heapq, the consumers) test
+# no eval_breaker inside, as CPython's C doesn't: a pending call queued
+# or a signal landing during one is handled once the call returns.
+_progress = []
+_watched = [iter(())]
+
+
+@_PENDING_CALL
+def _note_progress(arg):
+    _progress.append(operator.length_hint(_watched[0]))
+    return 0
+
+
+_NOTE_PROGRESS = ctypes.cast(_note_progress, ctypes.c_void_p).value
+
+
+# zip's first iterator queues a pending call each item, from C
+def pending_call_in_list_zip():
+    del _progress[:]
+    _watched[0] = it = iter([5, 6, 7])
+    r = list(zip(itertools.starmap(_add_pending_call,
+                                   [(_NOTE_PROGRESS, None)] * 3), it))
+    _progress.append('after')
+    return r, _progress[:]
+
+
+# map's C function queues the pending call
+def pending_call_in_map():
+    del _progress[:]
+    _watched[0] = it = iter([None] * 3)
+    r = list(map(_add_pending_call, itertools.repeat(_NOTE_PROGRESS), it))
+    _progress.append('after')
+    return r, _progress[:]
+
+
+# a timer's signal lands during a long C call: its handler sees the call
+# either not started or done, never half-way. Tried a few times a call,
+# as the first is mostly compiling.
+def _seen_mid_call(call, size, tries=3):
+    mid = set()
+    seen = []
+    old = signal.signal(signal.SIGALRM, lambda signum, frame: seen.append(
+        size()))
+    try:
+        for _ in range(tries):
+            del seen[:]
+            signal.setitimer(signal.ITIMER_REAL, 0.0001)
+            full = call()
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            mid.update(0 < n < full for n in seen)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+    return sorted(mid - {False})
+
+
+def signal_in_list_zip():
+    n = 4000
+    box = Box()
+    box.it = iter(())
+
+    def call():
+        box.it = iter(range(n))
+        list(zip(range(n), box.it))
+        return n
+    return _seen_mid_call(call, lambda: n - operator.length_hint(box.it))
+
+
+def signal_in_heappush_ints():
+    import heapq
+    n = 3000
+    heap = []
+
+    def call():
+        del heap[:]
+        list(map(heapq.heappush, itertools.repeat(heap, n), range(n, 0, -1)))
+        return n
+    return _seen_mid_call(call, lambda: len(heap), tries=8)
+
+
+def signal_in_map_c_function():
+    n = 6000
+    box = Box()
+    box.it = iter(())
+
+    def call():
+        box.it = iter(range(n))
+        sum(map(operator.neg, box.it))
+        return n
+    return _seen_mid_call(call, lambda: n - operator.length_hint(box.it))
+
+
+def _ident(x):
+    return x
+
+
+def _ones():
+    while True:
+        yield 1
+
+
+def _ones_from():
+    yield from _ones()
+
+
+# Python code a standin runs still tests as it starts or resumes, so a
+# standin over endless Python code can be interrupted
+def interrupt_standin_over_python():
+    return [_interrupted(lambda: sum(map(_ident, itertools.repeat(0)))),
+            _interrupted(lambda: sum(_ones())),
+            _interrupted(lambda: sum(_ones_from())),
+            _interrupted(lambda: list(zip(_ones(), _ones())))]
+
+
 CASES = [
+    ('pending_call_in_list_zip', [()], {}),
+    ('pending_call_in_map', [()], {}),
+    ('signal_in_list_zip', [()], TIMED),
+    ('signal_in_heappush_ints', [()], TIMED),
+    ('signal_in_map_c_function', [()], TIMED),
+    ('interrupt_standin_over_python', [()], TIMED),
     ('thread_sets_flag_in_generator', [()], TIMED),
     ('thread_sets_attribute', [()], TIMED),
     ('thread_sets_global', [()], TIMED),
@@ -553,8 +666,7 @@ CASES = [
     ('async_exc_on_self', [()], {}),
     ('switch_interval', [()], TIMED),
     ('handler_frame', [()], TIMED),
-    ('pending_call_reads_lines_at_entry', [()],
-     {'xfail': STANDIN_BREAKER}),
+    ('pending_call_reads_lines_at_entry', [()], {}),
     ('signal_in_direct_recursion', [()], TIMED),
     ('signal_in_recursion_from_handler', [()],
      dict(TIMED, warmup=(5000, 'a call\'s entry check compiles its branch the '

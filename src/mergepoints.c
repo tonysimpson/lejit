@@ -909,6 +909,9 @@ _find_merge_points(PyCodeObject *co, const le_instr_t *decoded, int ndecoded,
     }
     report->breaker_checks =
         (unsigned char *)&report->mergepoints[mergepoint_count + 1];
+    /* a standin stands for C, which tests none */
+    if (le_standin_code(co))
+        memset(breaker_check, 0, entry_count_len);
     memcpy(report->breaker_checks, breaker_check, entry_count_len);
     if (loop_blocks || any_loop_head)
         flags |= MP_FLAGS_LOOPS;

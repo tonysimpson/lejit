@@ -270,6 +270,10 @@ typedef struct {
        point or back edge since: a back edge there has no eval_breaker
        test, as the consumer tests once an item */
     char from_yield;
+    /* a generator compiled into a standin's loop, which tests nothing, has
+       just started or resumed: its first instruction tests eval_breaker,
+       as ceval's resume does */
+    char resume_breaker;
     /* the value being let go of is the last thing the instruction being
        compiled does, its stack and locals already as after it: a free it
        makes can hand the frame to ceval (LE_TAKEOVER_FREED) */
