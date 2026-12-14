@@ -92,6 +92,30 @@ def made(k):
     return f, g, w
 
 
+def passed_on(n):
+    # a **kwargs dict passed on whole, merged, changed, or not all str
+    out = []
+
+    def g(*args, **kwargs):
+        kwargs['seen'] = len(kwargs)
+        return args, sorted(kwargs.items())
+
+    def w(*args, **kwargs):
+        return g(*args, **kwargs), kwargs, dict(*args, **kwargs)
+
+    for i in range(n):
+        k = {'a': i}
+        out.append((w(x=i, y=2), w(), w([(1, 2)], z=i), g(**k), k,
+                    g(*[i], **{'b': 1}, **k)))
+        for bad in (lambda: g(**{1: 2}), lambda: g(**k, **{'a': 0}),
+                    lambda: w(1, 2, x=i)):
+            try:
+                bad()
+            except TypeError as e:
+                out.append(str(e))
+    return out
+
+
 def closures(n):
     # functions made at run time, called with keywords: the binder takes
     # what it can, the real call the defaults and the errors
@@ -186,6 +210,7 @@ CASES = [
     ('positional_only', [(3,)], {}),
     ('nested', [(3,)], {}),
     ('closures', [(3,)], {}),
+    ('passed_on', [(3,)], {}),
     ('others', [(3,)], {}),
     ('seen_by_frames', [(3,)], {}),
     ('changing', [(3,)], {}),
