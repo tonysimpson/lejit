@@ -756,12 +756,13 @@ le_code_extra_detach(PyCodeObject *co);
    See vcompiler.h for comments */
 typedef bool (*compute_fn_t)(PsycoObject *po, vinfo_t *vi);
 typedef PyObject *(*direct_compute_fn_t)(vinfo_t *vi, char *data);
-typedef struct {
+typedef struct source_virtual_s {
     compute_fn_t compute_fn;
     direct_compute_fn_t direct_compute_fn;
     long pyobject_mask;
     signed char nested_weight[2];
     bool direct_hands_off;
+    struct source_virtual_s *shared, *plain;
 } source_virtual_t;
 
 #define psyco_inc_stackdepth(po)                \

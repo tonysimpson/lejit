@@ -32,7 +32,7 @@ DEFINEVAR source_virtual_t psyco_computed_tuple;
 DEFINEVAR source_virtual_t psyco_unpacked_so_far;
 DEFINEVAR source_virtual_t psyco_unpacked_all;
 /* a virtual tuple passed to a compiled callee: its items, then the address
-   of the identity word of the frame that made it (PsycoTuple_Share) */
+   of the identity word of the frame that made it (pobject.h:psyco_vshare) */
 static source_virtual_t psyco_shared_tuple;
 /* the flags of a C call that makes a tuple, and its result */
 #define CF_TUPLE (CfCommonNewRefPyObject | CfNoPython | CfNoBlock)
@@ -86,9 +86,9 @@ direct_compute_tuple(vinfo_t *v, char *data)
 static PyObject *
 direct_compute_shared_tuple(vinfo_t *v, char *data)
 {
-    int n = v->array->count - iTUPLE_OB_ITEM - 1;
-    PyObject **word = (PyObject **)direct_read_vinfo(
-        v->array->items[iTUPLE_OB_ITEM + n], data);
+    int n = psyco_virtual_items(v) - iTUPLE_OB_ITEM;
+    PyObject **word =
+        (PyObject **)direct_read_vinfo(psyco_vshared_word(v), data);
     if (*word == NULL) {
         PyObject *o = direct_compute_items(v, data, n);
         if (o == NULL)
@@ -160,26 +160,13 @@ compute_tuple(PsycoObject *po, vinfo_t *v)
     return true;
 }
 
-/* the object of identity word 'word', which becomes 'built' if it is still
-   empty; a new reference */
-static PyObject *
-cimpl_tuple_share(PyObject **word, PyObject *built)
-{
-    if (*word == NULL) {
-        Py_INCREF(built);
-        *word = built;
-    }
-    Py_INCREF(*word);
-    return *word;
-}
-
 /* forced: built as a plain virtual tuple would be, then the identity
    word's object, which the first force of any frame sharing it chose */
 static bool
 compute_shared_tuple(PsycoObject *po, vinfo_t *v)
 {
-    int n = v->array->count - iTUPLE_OB_ITEM - 1;
-    vinfo_t *vaddr = v->array->items[iTUPLE_OB_ITEM + n];
+    int n = psyco_virtual_items(v) - iTUPLE_OB_ITEM;
+    vinfo_t *vaddr = psyco_vshared_word(v);
     vinfo_t *built, *result;
     vinfo_incref(vaddr);
     vinfo_array_shrink(po, v, iTUPLE_OB_ITEM + n);
@@ -189,7 +176,7 @@ compute_shared_tuple(PsycoObject *po, vinfo_t *v)
         vinfo_decref(vaddr, po);
         return false;
     }
-    result = psyco_generic_call(po, cimpl_tuple_share, CF_SHARE, "vv", vaddr,
+    result = psyco_generic_call(po, psyco_vshare_object, CF_SHARE, "vv", vaddr,
                                 built);
     vinfo_decref(built, po);
     vinfo_decref(vaddr, po);
@@ -200,38 +187,10 @@ compute_shared_tuple(PsycoObject *po, vinfo_t *v)
 }
 
 DEFINEFN
-void
-PsycoTuple_Share(vinfo_t *v, vinfo_t *vaddr)
-{
-    int n = v->array->count;
-    v->array = array_grow1(v->array, n + 1);
-    v->array->items[n] = vaddr;
-    v->source = VirtualTime_New(&psyco_shared_tuple);
-}
-
-DEFINEFN
-bool
-PsycoTuple_IsShared(vinfo_t *v)
-{
-    return v->source == VirtualTime_New(&psyco_shared_tuple);
-}
-
-DEFINEFN
 bool
 PsycoTuple_IsPlain(vinfo_t *v)
 {
     return v->source == VirtualTime_New(&psyco_computed_tuple);
-}
-
-DEFINEFN
-void
-PsycoTuple_Unshare(PsycoObject *po, vinfo_t *v, vinfo_t *vword)
-{
-    vinfo_array_shrink(po, v, v->array->count - 1);
-    if (vword == NULL)
-        v->source = VirtualTime_New(&psyco_computed_tuple);
-    else
-        vinfo_move(po, v, vword);
 }
 
 /* a virtual tuple of count items, taking new references to source[0..count)
@@ -325,7 +284,7 @@ tuple_load(vinfo_t *tuple, int limit)
     if (tuple->source == VirtualTime_New(&psyco_computed_tuple))
         size = tuple->array->count - iTUPLE_OB_ITEM;
     else if (tuple->source == VirtualTime_New(&psyco_shared_tuple))
-        size = tuple->array->count - iTUPLE_OB_ITEM - 1;
+        size = psyco_virtual_items(tuple) - iTUPLE_OB_ITEM;
     else if (is_compiletime(tuple->source)) {
         /* a constant tuple means constant tuple items */
         int i;
@@ -1019,4 +978,5 @@ psy_tupleobject_init(void)
     INIT_SVIRTUAL(psyco_shared_tuple, compute_shared_tuple,
                   direct_compute_shared_tuple, (-1 << iTUPLE_OB_ITEM),
                   NW_TUPLES_NORMAL, NW_TUPLES_FUNCALL);
+    psyco_vshare_kind(&psyco_shared_tuple, &psyco_computed_tuple, NULL, -1);
 }

@@ -751,7 +751,7 @@ cimpl_strbuf_finish(PyObject *a, Py_ssize_t len, long steal)
 
 static source_virtual_t psyco_computed_strparts;
 static source_virtual_t psyco_computed_bytesparts;
-static source_virtual_t psyco_computed_decimal;
+static source_virtual_t psyco_computed_decimal, psyco_shared_decimal;
 static source_virtual_t psyco_computed_strbuf;
 
 static bool
@@ -2072,6 +2072,8 @@ psy_strbuild_init(void)
                   direct_compute_parts, ~0UL << iPARTS_FIRST, 4, NW_FORCE);
     INIT_SVIRTUAL(psyco_computed_decimal, compute_decimal,
                   direct_compute_decimal, 1 << iDEC_INT, 4, NW_FORCE);
+    psyco_vshare_kind(&psyco_shared_decimal, &psyco_computed_decimal, NULL,
+                      iDEC_INT);
     INIT_SVIRTUAL(psyco_computed_strbuf, compute_strbuf, direct_compute_strbuf,
                   1 << iBUF_OBJ, 4, NW_FORCE);
 }

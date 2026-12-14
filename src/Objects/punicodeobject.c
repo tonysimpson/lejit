@@ -131,7 +131,12 @@ unicode_length(PsycoObject *po, vinfo_t *self)
        and the parent records it ('alias'): forced later, the parent is
        that child if their bounds are equal, as Substring(parent, ...)
        would have given the parent itself, else its own Substring;
-     - otherwise the parent is forced first.
+     - otherwise the parent is forced first, as it is where a callee
+       shares the parent or the child, since the other frame may force
+       either.
+   A view goes into a call as itself: an inlined body shares it, a
+   separately compiled callee shares an identity word with it
+   (pobject.h:psyco_vshare), and so does a case map or an int's decimal.
    Every other read of a field (state, hash, the characters through any
    other meta) forces the view. */
 #define iVIEW_ROOT FIELDS_TOTAL(UNICODE_state)
@@ -143,12 +148,14 @@ unicode_length(PsycoObject *po, vinfo_t *self)
 #define iVIEW_ALIAS_LEN (iVIEW_ROOT + 6)
 #define VIEW_TOTAL (iVIEW_ROOT + 7)
 
-static source_virtual_t psyco_computed_view;
+/* and the forms a callee shares (pobject.h:psyco_vshare) */
+static source_virtual_t psyco_computed_view, psyco_shared_view;
 
 static bool
 is_view(vinfo_t *v)
 {
-    return v->source == VirtualTime_New(&psyco_computed_view);
+    return v->source == VirtualTime_New(&psyco_computed_view) ||
+           v->source == VirtualTime_New(&psyco_shared_view);
 }
 
 /* lower() or upper() not yet run, on a compact ASCII root (below) */
@@ -157,12 +164,13 @@ is_view(vinfo_t *v)
 #define iCASE_UPPER (iCASE_ROOT + 2)
 #define CASE_TOTAL (iCASE_ROOT + 3)
 
-static source_virtual_t psyco_computed_casemap;
+static source_virtual_t psyco_computed_casemap, psyco_shared_casemap;
 
 static bool
 is_casemap(vinfo_t *v)
 {
-    return v->source == VirtualTime_New(&psyco_computed_casemap);
+    return v->source == VirtualTime_New(&psyco_computed_casemap) ||
+           v->source == VirtualTime_New(&psyco_shared_casemap);
 }
 
 /* takes the references to start, len and rel */
@@ -201,8 +209,10 @@ cimpl_view_or_alias(PyObject *root, Py_ssize_t start, Py_ssize_t len,
     return PyUnicode_Substring(root, start, start + len);
 }
 
+/* 'shared': v is made for a shared view, whose object may be another
+   frame's, so no parent records it as an alias */
 static bool
-compute_view(PsycoObject *po, vinfo_t *v)
+make_view(PsycoObject *po, vinfo_t *v, bool shared)
 {
     vinfo_t **items = v->array->items;
     vinfo_t *parent = items[iVIEW_PARENT], *alias_of = NULL;
@@ -215,11 +225,11 @@ compute_view(PsycoObject *po, vinfo_t *v)
                                items[iVIEW_ALIAS_LEN]);
         goto done;
     }
-    if (parent == NULL ||
-        (is_virtualtime(parent->source) && parent->refcount == 1))
+    if (parent == NULL || (is_virtualtime(parent->source) &&
+                           !psyco_vshared(parent) && parent->refcount == 1))
         ; /* the root */
-    else if (is_virtualtime(parent->source) &&
-             parent->array->items[iVIEW_PARENT] == NULL &&
+    else if (is_virtualtime(parent->source) && !psyco_vshared(parent) &&
+             !shared && parent->array->items[iVIEW_PARENT] == NULL &&
              vinfo_getitem(parent, iVIEW_ALIAS) == NULL)
         alias_of = parent;
     else {
@@ -253,6 +263,18 @@ done:
         vinfo_setitem(po, alias_of, iVIEW_ALIAS, v);
     }
     return true;
+}
+
+static bool
+compute_view(PsycoObject *po, vinfo_t *v)
+{
+    return make_view(po, v, false);
+}
+
+static bool
+make_shared_view(PsycoObject *po, vinfo_t *v)
+{
+    return make_view(po, v, true);
 }
 
 static PyObject *
@@ -2021,6 +2043,8 @@ DEFINEFN
 bool
 PsycoUnicode_ForceKey(PsycoObject *po, vinfo_t *v)
 {
+    if (psyco_vshared(v))
+        return compute_vinfo(v, po);
     return !is_casemap(v) || force_casemap(po, v, 1);
 }
 
@@ -2673,6 +2697,10 @@ psy_unicodeobject_init(void)
                   4, NW_FORCE);
     INIT_SVIRTUAL(psyco_computed_casemap, compute_casemap,
                   direct_compute_casemap, 1 << iCASE_ROOT, 4, NW_FORCE);
+    psyco_vshare_kind(&psyco_shared_view, &psyco_computed_view,
+                      make_shared_view, iVIEW_ROOT);
+    psyco_vshare_kind(&psyco_shared_casemap, &psyco_computed_casemap, NULL,
+                      iCASE_ROOT);
     INIT_SVIRTUAL(psyco_computed_splitlist, compute_splitlist,
                   direct_compute_splitlist,
                   (1 << iSPLIT_SRC) | (1 << iSPLIT_ROOT), 1, NW_FORCE);
