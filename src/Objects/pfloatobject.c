@@ -15,6 +15,7 @@
  * register, or a stack slot) and at compile time (source_known_t.value).
  */
 #include "pfloatobject.h"
+#include "pfloatdigits.h"
 #include "pboolobject.h"
 #include "plongobject.h"
 #include "../pycodegen.h"
@@ -1074,6 +1075,20 @@ float_hash(PsycoObject *po, vinfo_t *v)
 #endif
     vinfo_decref(x, po);
     return hash;
+}
+
+DEFINEFN vinfo_t *
+PsycoFloat_Repr(PsycoObject *po, vinfo_t *v)
+{
+    vinfo_t *d;
+    if (!le_float_repr_short)
+        return VINFO_OK;
+    d = PsycoFloat_AS_DOUBLE(po, v);
+    if (d == NULL)
+        return NULL;
+    return psyco_generic_call(po, le_double_repr_str,
+                              CfCommonNewRefPyObject | CfNoPython | CfNoBlock,
+                              "d", d);
 }
 
 INITIALIZATIONFN
