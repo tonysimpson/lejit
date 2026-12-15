@@ -882,7 +882,10 @@ struct le_dict_keys_s {
     int32_t *index; /* mask + 1 slots: an entry, or -1 */
     size_t mask;
     le_layout_t *layout; /* its current layout */
+    /* its branches, open-addressed by entry and key hash: bmask + 1
+       slots, an empty one's 'to' NULL */
     struct le_dict_branch_s *branches;
+    size_t bmask;
     int nbranches, widened;
     bool bailed; /* past LE_WIDENINGS_MAX: values are objects */
     /* a root's: keys its chains may still take, and whether its site
@@ -904,8 +907,8 @@ typedef struct {
     uintptr_t words[];
 } le_dict_shared_t;
 #define LE_DICT_SHARED(c) ((le_dict_shared_t *)(c)->slots[0])
-#define SHARED_ROOT_BUDGET 256
-#define SHARED_BRANCHES_MAX 8
+#define SHARED_ROOT_BUDGET 1024
+#define SHARED_BRANCHES_MAX 64
 /* dicts a root makes before what became of them decides whether its site
    makes real dicts instead */
 #define SHARED_REAL_AFTER 32
@@ -937,6 +940,12 @@ EXTERNFN long
 le_shared_keys_find(le_dict_keys_t *k, PyObject *key);
 EXTERNFN int
 le_shared_to_table(le_compact_t *c);
+/* the str of the n bytes of UTF-8 at s, a new reference: for a short
+   ASCII key the key cache's, interned and hashed, the same object each
+   time while the cache keeps it (as the keys objects' keys are); else a
+   new str. NULL with an exception. For C code giving keys as bytes. */
+EXTERNFN PyObject *
+le_key_utf8(const char *s, Py_ssize_t n);
 /* A dict compiled code holds as compact, at a site that sees too many
    layouts to promote them, in any form, or made real by C code.
    le_dict_any_store: d[key] = value word w of format 'kind' (borrowed),
