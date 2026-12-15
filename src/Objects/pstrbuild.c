@@ -2521,7 +2521,9 @@ format_build(PsycoObject *po, format_t *f, vinfo_t **args, vinfo_t *map,
             Psyco_KnownType(v) != NULL && Psyco_KnownType(v) != &PyLong_Type)
             return q->conv == 's' ? PsycoObject_Str(po, v)
                                   : PsycoObject_Repr(po, v);
-        return VINFO_OK;
+        /* the others are laid out as below */
+        if (braces || q->conv == 's' || q->conv == 'r' || q->conv == 'a')
+            return VINFO_OK;
     }
     for (i = 0; i < f->npieces; i++) {
         piece_t *q = &f->p[i];
