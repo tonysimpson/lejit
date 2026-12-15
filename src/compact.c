@@ -672,6 +672,10 @@ dict_table_tracked(le_compact_t *c)
 static bool
 dict_shared_tracked(le_compact_t *c);
 
+/* whether a block of layout l has a finaliser to run as it dies: only
+   classes with no tp_del have blocks (pobject.c:PsycoInstance_TemplateOk) */
+#define BLOCK_FINALISES(l) ((l)->tp->tp_finalize != NULL)
+
 /* how many objects CPython's collector would count for dead block c had
    it been made real: those of its real objects it tracks, as made now (an
    instance's dict is made at its first attribute) */
@@ -788,7 +792,7 @@ dead_free(le_compact_t **dead, size_t n, le_compact_t **finals, size_t *nfinal)
         d[i].up = i;
         d[i].meta = dead[i]->meta;
         d[i].real = block_death_seen(dead[i]);
-        d[i].final = PSYCO_TYPE_FINALISES(LAYOUT_OF(dead[i])->tp);
+        d[i].final = BLOCK_FINALISES(LAYOUT_OF(dead[i]));
         dead[i]->meta = i;
         dead[i]->head |= LOOKED;
     }
@@ -3119,8 +3123,7 @@ free_block(le_compact_t *c, bool finalised)
         le_layout_t *l = LAYOUT_OF(b);
         const le_storage_t *st = l->storage;
         uint32_t left = l->refs;
-        if (l->ops != NULL ||
-            (PSYCO_TYPE_FINALISES(l->tp) && !(finalised && b == c))) {
+        if (l->ops != NULL || (BLOCK_FINALISES(l) && !(finalised && b == c))) {
             /* closed as its last reference goes, then freed; one whose
                class has a finaliser has it run first (final_free) */
             close_later(b);
@@ -3364,7 +3367,7 @@ final_groups(le_compact_t **finals, size_t n)
             }
             continue;
         }
-        if (PSYCO_TYPE_FINALISES(LAYOUT_OF(c)->tp)) {
+        if (BLOCK_FINALISES(LAYOUT_OF(c))) {
             ran[i] = del_run(c);
             alive |= !ran[i];
         }
@@ -3382,7 +3385,7 @@ final_groups(le_compact_t **finals, size_t n)
         for (i = 0; i < n; i++)
             if (!(finals[i]->head & LE_COMPACT_TAG) &&
                 ((ran != NULL && ran[i]) ||
-                 PSYCO_TYPE_FINALISES(LAYOUT_OF(finals[i])->tp))) {
+                 BLOCK_FINALISES(LAYOUT_OF(finals[i])))) {
                 PyObject *r = le_compact_real(finals[i]);
                 if (r == NULL)
                     PyErr_Clear(); /* left compact: found again later */
@@ -3426,12 +3429,21 @@ weak_free(le_compact_t *c)
     free_holding(c, false);
 }
 
+static void
+early_drop_all(size_t base);
+
+/* the references kept to drop from 'base' on let go, and the blocks
+   kept closed and freed; a nested free takes its own, above */
+static inline void
+early_drop(size_t base)
+{
+    if (early_nrefs != base)
+        early_drop_all(base);
+}
+
 /* le_block_dealloc of block c, which holds something, has weakrefs or a
    finaliser: what it alone held freed with it, then the references kept
    let go. Where 'finalised', c's finaliser has run (final_free). */
-static void
-early_drop(size_t base);
-
 static void __attribute__((noinline))
 free_holding(le_compact_t *c, bool finalised)
 {
@@ -3440,10 +3452,8 @@ free_holding(le_compact_t *c, bool finalised)
     early_drop(base);
 }
 
-/* the references kept to drop from 'base' on let go, and the blocks
-   kept closed and freed; a nested free takes its own, above */
-static void
-early_drop(size_t base)
+static void __attribute__((noinline))
+early_drop_all(size_t base)
 {
     size_t i;
     for (i = base; i < early_nrefs; i++) {
@@ -3454,7 +3464,7 @@ early_drop(size_t base)
                 real_gone(b);
             else if (LAYOUT_OF(b)->ops != NULL)
                 close_own(b, LAYOUT_OF(b));
-            else if (PSYCO_TYPE_FINALISES(LAYOUT_OF(b)->tp))
+            else if (BLOCK_FINALISES(LAYOUT_OF(b)))
                 final_free(b);
             else
                 weak_free(b);
@@ -3483,7 +3493,7 @@ le_block_dealloc(le_compact_t *c)
         return;
     }
     l = LAYOUT_OF(c);
-    if (l->ops == NULL && PSYCO_TYPE_FINALISES(l->tp)) {
+    if (BLOCK_FINALISES(l) && l->ops == NULL) {
         /* its finaliser first, held meanwhile, as close_later holds it */
         size_t base = early_nrefs;
         c->meta = 1;
