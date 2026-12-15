@@ -3157,8 +3157,8 @@ free_block(le_compact_t *c, bool finalised)
         le_layout_t *l = LAYOUT_OF(b);
         const le_storage_t *st = l->storage;
         uint32_t left = l->refs;
-        if (l->closes && (l->ops != NULL || (!(finalised && b == c) &&
-                                             l->tp->tp_finalize != NULL))) {
+        if (l->closes && (l->ops != NULL || (l->tp->tp_finalize != NULL &&
+                                             !(finalised && b == c)))) {
             /* closed as its last reference goes, then freed; one whose
                class has a finaliser has it run first (final_free) */
             close_later(b);
