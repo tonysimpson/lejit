@@ -671,8 +671,16 @@ walk_value(LeObject *o, int64_t *total)
     if (tp == &PyUnicode_Type) {
         if ((s = LeObject_AsUTF8AndSize(o, &n)) == NULL)
             return -1;
-        /* its length in code points: bytes that start one */
-        for (i = 0; i < n; i++) *total += ((unsigned char)s[i] & 0xC0) != 0x80;
+        /* its length in code points: its bytes less those that continue
+           one (10xxxxxx), eight at a time */
+        *total += n;
+        for (i = 0; i + 8 <= n; i += 8) {
+            uint64_t w;
+            memcpy(&w, s + i, 8);
+            *total -=
+                __builtin_popcountll(w & ~(w << 1) & 0x8080808080808080ULL);
+        }
+        for (; i < n; i++) *total -= ((unsigned char)s[i] & 0xC0) == 0x80;
         return 0;
     }
     if (tp == &PyBool_Type)
