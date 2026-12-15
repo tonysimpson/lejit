@@ -10,11 +10,11 @@
 #define LE_DOUBLE_REPR_MAX 48
 
 /* Writes repr(x) into buf (LE_DOUBLE_REPR_MAX bytes, not NUL-terminated,
-   anything after the result written over) as CPython's short float repr writes it,
-   PyOS_double_to_string(x, 'r', 0, Py_DTSF_ADD_DOT_0, NULL): the
-   shortest digits that read back as x, the exponent form below 1e-4 and
-   from 1e16, "inf", "-inf", "nan" and "-0.0". Returns its length.
-   Only for a CPython whose repr is short (le_float_repr_short). */
+   anything after the result written over) as CPython's short float repr writes
+   it, PyOS_double_to_string(x, 'r', 0, Py_DTSF_ADD_DOT_0, NULL): the shortest
+   digits that read back as x, the exponent form below 1e-4 and from 1e16,
+   "inf", "-inf", "nan" and "-0.0". Returns its length. Only for a CPython
+   whose repr is short (le_float_repr_short). */
 EXTERNFN int
 le_double_repr(double x, char *buf);
 
