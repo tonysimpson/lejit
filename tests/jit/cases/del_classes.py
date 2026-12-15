@@ -643,5 +643,7 @@ CASES = [
     ('container_stores', "[(5,)]", {}),
     ('thread_container_stores', "[(5,)]", {}),
     ('at_exit', "[(1,)]", {'leaks': 'it runs a child process',
-                           'objects': 'it runs a child process'}),
+                           'objects': 'it runs a child process',
+                           'timeout': (90, 'it runs a child process for '
+                                           'each call, in every round')}),
 ]
