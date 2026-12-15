@@ -45,6 +45,12 @@ le_gen_body_compile(PyCodeObject *co, le_code_extra_t *x, PyObject *globals,
 EXTERNFN int
 le_del_call(PyFunctionObject *func, le_compact_t *block, le_layout_t *layout,
             PyObject **result);
+/* As le_del_call, the __del__ of the class of 'layout' found as CPython's
+   finaliser finds it, or as last found while the class is unchanged:
+   where 1, *del that function, a new reference, for the error's message */
+EXTERNFN int
+le_del_layout_call(le_layout_t *layout, le_compact_t *block, PyObject **del,
+                   PyObject **result);
 EXTERNFN void
 le_del_entries_clear(le_code_extra_t *x);
 

@@ -707,6 +707,48 @@ def runs_on_block(n):
     return len(LOG), on_block >= n
 
 
+class Replaced:
+    def __init__(self, k):
+        self.k = k
+
+    def __del__(self):
+        LOG.append(('first', self.k))
+
+
+def _second(self):
+    LOG.append(('second', self.k))
+
+
+def _third(self):
+    LOG.append(('third', self.k))
+
+
+def replaced_del(n):
+    # the class's __del__ replaced, then that function's code, between
+    # deaths of blocks of one layout
+    del LOG[:]
+    was = Replaced.__dict__['__del__']
+    try:
+        for i in range(n):
+            o = Replaced(i)
+            o = None
+        Replaced.__del__ = _second
+        for i in range(n):
+            o = Replaced(i)
+            o = None
+        code = _second.__code__
+        _second.__code__ = _third.__code__
+        try:
+            for i in range(n):
+                o = Replaced(i)
+                o = None
+        finally:
+            _second.__code__ = code
+    finally:
+        Replaced.__del__ = was
+    return LOG[:]
+
+
 def _feature(name):
     try:
         import lejit._core
@@ -748,6 +790,7 @@ CASES = [
     ('kept_in_list', "[(10,)]", {}),
     ('container_stores', "[(5,)]", {}),
     ('thread_container_stores', "[(5,)]", {}),
+    ('replaced_del', "[(5,)]", {}),
     ('stored_by_finaliser', "[(5,)]", {}),
     ('escapes_in_finaliser', "[(5,)]", {}),
     ('closure_finaliser', "[(5,)]", {}),
