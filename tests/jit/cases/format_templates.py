@@ -254,7 +254,32 @@ def identity(n):
     return out
 
 
+class StrSub(str):
+    pass
+
+
+def _whole(v, w):
+    return ('{:{}}'.format(v, w), '{}'.format(v), '%s' % (v,), f'{v:{w}}',
+            '{0:{1}}{0:.0}'.format(v, w), format(v, str(w)))
+
+
+def subclass_results(n):
+    # a format whose only field gives a str subclass's own instance
+    out = []
+    for i in range(n):
+        out.append([(type(r).__name__, r) for r in _whole(StrSub('s'), i % 2)])
+    return out
+
+
+def bytes_returned(v):
+    # a bytes format's string made as the function returns it
+    return b'[%d]' % (v,), b'[%5d|%x]' % (v, v), '[%d]' % (v,)
+
+
 CASES = [
+    ('subclass_results', [(20,)], {}),
+    ('bytes_returned', [(5,), (2 ** 40,), (2 ** 63 - 1,), (2 ** 64,), (-7,)],
+     {}),
     ('percents', [(40,)], {}),
     ('percent_errors', [(10,)], {}),
     ('braces', [(40,)], {}),

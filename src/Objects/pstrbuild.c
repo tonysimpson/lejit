@@ -1218,6 +1218,9 @@ direct_compute_parts(vinfo_t *v, char *data)
     whole = CompileTime_Get(vinfo_getitem(v, iPARTS_WHOLE)->source)->value;
     for (i = 0; i < n; i++) {
         objs[i] = direct_xobj_vinfo(vinfo_getitem(v, iPARTS_FIRST + i), data);
+        /* a decimal in bytes is its digits */
+        if (objs[i] != NULL && !is_strparts(v) && PyUnicode_Check(objs[i]))
+            Py_SETREF(objs[i], PyUnicode_AsASCIIString(objs[i]));
         if (objs[i] == NULL)
             goto done;
         w[2 * i] = PART_STR | (((whole >> i) & 1) ? PART_WHOLE : 0) |
@@ -1287,7 +1290,11 @@ direct_compute_field(vinfo_t *v, char *data)
            ((long)form << 48);
     w[2] = CompileTime_Get(vinfo_getitem(v, iFIELD_SPEC + 1)->source)->value;
     w[3] = (long)x;
-    r = form == LE_FV_BYTES ? cimpl_bytes_build(1, w) : cimpl_str_build(1, w);
+    {
+        le_fspec_t spec;
+        le_fspec_unpack(w[1], w[2], &spec);
+        r = spec.bytes ? cimpl_bytes_build(1, w) : cimpl_str_build(1, w);
+    }
     Py_DECREF(x);
     return r;
 }
@@ -2495,7 +2502,9 @@ format_build(PsycoObject *po, format_t *f, vinfo_t **args, vinfo_t *map,
 {
     parts_t P = {.n = 0, .whole = 0};
     int i;
+    bool text = false, unsure = false;
     piece_t *q = &f->p[0];
+    vinfo_t *res;
     if (top && f->npieces == 1 && tp == &PyUnicode_Type &&
         (braces ? q->path == NULL && q->spec == NULL && q->nested == NULL
                 : q->plain && q->key == NULL)) {
@@ -2522,6 +2531,7 @@ format_build(PsycoObject *po, format_t *f, vinfo_t **args, vinfo_t *map,
             Py_INCREF(q->text);
             x = vinfo_new(
                 CompileTime_NewSk(sk_new((long)q->text, SkFlagPyObj)));
+            text = true;
         }
         else if (braces)
             x = braces_field(po, q, args);
@@ -2551,8 +2561,10 @@ format_build(PsycoObject *po, format_t *f, vinfo_t **args, vinfo_t *map,
             r = parts_push(po, &P, x, false);
         else if (shares[braces] && (i == f->npieces - 1 || keeps[braces]) &&
                  q->text == NULL && tp == &PyUnicode_Type &&
-                 !is_virtualtime(x->source) && !is_compiletime(x->source))
+                 !is_virtualtime(x->source) && !is_compiletime(x->source)) {
+            unsure |= Psyco_KnownType(x) != &PyUnicode_Type;
             r = parts_push(po, &P, x, true);
+        }
         else
             r = parts_add(po, &P, x, MODE_FORMAT, tp);
         vinfo_decref(x, po);
@@ -2561,7 +2573,16 @@ format_build(PsycoObject *po, format_t *f, vinfo_t **args, vinfo_t *map,
             return NULL;
         }
     }
-    return parts_new(po, &P, MODE_FORMAT, tp);
+    res = parts_new(po, &P, MODE_FORMAT, tp);
+    if (unsure && !text && res != NULL && is_strparts(res)) {
+        /* the result may be a field's str subclass itself: made now, its
+           type not known */
+        vinfo_t *x =
+            parts_call(po, cimpl_str_build, CfCommonNewRefPyObject, res, NULL);
+        vinfo_decref(res, po);
+        res = x;
+    }
+    return res;
 }
 
 /* the values a %-format takes: a tuple's items, or the one value */

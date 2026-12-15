@@ -658,8 +658,11 @@ float_layout(le_field_t *f, double x)
     Py_ssize_t n, other;
     if (s->alt)
         flags |= Py_DTSF_ALT;
+#ifdef Py_DTSF_NO_NEG_0
+    /* without it, z isn't parsed (has_z) */
     if (s->z)
         flags |= Py_DTSF_NO_NEG_0;
+#endif
     if (type == 0) {
         flags |= Py_DTSF_ADD_DOT_0;
         type = 'r';
