@@ -6485,6 +6485,7 @@ le_shared_new(le_layout_t *layout)
         return NULL;
     }
     c->slots[0] = (uintptr_t)d;
+    layout->shared->root->made++;
     LE_STAT(le_stat_shared_dicts[0]++);
     return c;
 }
@@ -6898,7 +6899,7 @@ le_dict_build(le_dict_keys_t *root, PyObject *src)
     le_compact_t *c;
     PyObject *real, *key, *value;
     Py_ssize_t pos = 0;
-    bool str_keys = !root->spent;
+    bool str_keys = !root->spent && !root->real_site;
     /* a dict of exact str keys only: else CPython's merge */
     while (str_keys && PyDict_Next(src, &pos, &key, &value))
         str_keys = PyUnicode_CheckExact(key);
@@ -6930,8 +6931,11 @@ le_dict_build(le_dict_keys_t *root, PyObject *src)
 static PyObject *
 dict_shared_face(le_compact_t *c, le_layout_t *l)
 {
+    le_dict_keys_t *root = l->shared->root;
     (void)c;
-    (void)l;
+    /* most of its site's dicts made real: the site makes real ones */
+    if (++root->reals * 2 > root->made && root->made >= SHARED_REAL_AFTER)
+        root->real_site = 1;
     return PyDict_New();
 }
 
