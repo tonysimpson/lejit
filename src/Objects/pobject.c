@@ -4284,12 +4284,18 @@ layout_name(PyTypeObject *tp, int s);
    makes it, takes those attributes, in that order, then 'name', through
    CPython's own store, and is dropped, its class's finaliser put aside
    meanwhile, as it never lived. Not for a class with a C tp_del, nor one
-   object.__new__ refuses (an abstract class). */
+   object.__new__ refuses (an abstract class). Where making the scratch
+   instance took one from the room the keys have left (CPython shrinks
+   dk_usable by one per instance made with values), it is given back: one
+   per name learnt would leave the class's instances too little room for
+   their attributes, which would then go into a dict of their own. */
 static void
 class_keys_grow(PyTypeObject *tp, const int *slots, int n, PyObject *name)
 {
     PyObject *type, *value, *tb, *args, *scratch;
     destructor finalize = tp->tp_finalize;
+    le_dictkeys_t *keys = class_keys(tp);
+    Py_ssize_t usable = keys != NULL ? keys->dk_usable : 0;
     int i;
     if (tp->tp_del != NULL)
         return;
@@ -4297,6 +4303,9 @@ class_keys_grow(PyTypeObject *tp, const int *slots, int n, PyObject *name)
     args = PyTuple_New(0);
     scratch = args ? PyBaseObject_Type.tp_new(tp, args, NULL) : NULL;
     Py_XDECREF(args);
+    if (keys != NULL && class_keys(tp) == keys &&
+        keys->dk_usable == usable - 1)
+        keys->dk_usable = usable;
     if (scratch != NULL) {
         for (i = 0; i < n; i++)
             if (PyObject_GenericSetAttr(scratch, layout_name(tp, slots[i]),
