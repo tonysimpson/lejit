@@ -6492,7 +6492,8 @@ coros_exc_lend(PyObject *args, int on)
 typedef struct {
     le_frame_t *frame;
     int n;
-    PyObject **held; /* NOT_LENT where the word stays the frame's */
+    PyObject **held;     /* NOT_LENT where the word stays the frame's */
+    PyFrameObject *made; /* the frame object made for the call, or NULL */
 } lent_t;
 static char not_lent;
 #define NOT_LENT ((PyObject *)&not_lent)
@@ -6500,20 +6501,20 @@ static char not_lent;
 #if !LE_HAS_RUNNING_STACK_HIDDEN
 static void
 lend_locals(lent_t **lent, int *nlent, int *cap, le_frame_t *frame, char *base,
-            int own)
+            int own, PyFrameObject *made)
 {
     PyCodeObject *co = le_frame_code(frame);
     int i, n = le_code_nlocals(co);
     PyObject **values;
-    if (n == 0)
+    if (n == 0 || le_grow(lent, cap, *nlent + 1, 8, sizeof **lent) < 0 ||
+        (values = PyMem_Malloc(n_locals_plus(co) * sizeof(PyObject *) + 1)) ==
+            NULL) {
+        Py_XDECREF(made);
         return;
-    if (le_grow(lent, cap, *nlent + 1, 8, sizeof **lent) < 0)
-        return;
-    values = PyMem_Malloc(n_locals_plus(co) * sizeof(PyObject *) + 1);
-    if (values == NULL)
-        return;
+    }
     if (!base_locals(base, own, co, values, NULL)) {
         PyMem_Free(values);
+        Py_XDECREF(made);
         return;
     }
     for (i = n; i < n_locals_plus(co); i++) Py_XDECREF(values[i]);
@@ -6530,6 +6531,7 @@ lend_locals(lent_t **lent, int *nlent, int *cap, le_frame_t *frame, char *base,
     (*lent)[*nlent].frame = frame;
     (*lent)[*nlent].n = n;
     (*lent)[*nlent].held = values;
+    (*lent)[*nlent].made = made;
     (*nlent)++;
 }
 #endif
@@ -6552,15 +6554,43 @@ running_locals_lend(int *nlent)
         char *own;
         if (!e.fr->resumed && frame != NULL && le_frame_is_gen(frame) &&
             (own = entry_own_base(&e)) != NULL)
-            lend_locals(&lent, nlent, &cap, frame, own, 0);
+            lend_locals(&lent, nlent, &cap, frame, own, 0, NULL);
     }
     for (r = le_frame_records; r != NULL; r = r->next)
         for (k = 0; k <= LE_INLINE_DEPTH; k++) {
             frame_level_t *lv = &r->level[k];
             if (lv->frame != NULL && lv->coro != NULL)
                 lend_locals(&lent, nlent, &cap, le_frame_of(lv->frame),
-                            r->base, k);
+                            r->base, k, NULL);
         }
+    /* the running bodies of real generators, found on their threads: the
+       frame object CPython's generator always has is made for the call
+       where there is none yet */
+    for (t = le_thread_state_next(NULL); t != NULL;
+         t = le_thread_state_next(t)) {
+        le_walk_t wk;
+        bool more;
+        for (more = le_walk_first(&wk, t->tstate, t); more;
+             more = le_walk_next(&wk)) {
+            frame_level_t *lv;
+            le_gen_words_t *w;
+            PyFrameObject *made;
+            if (wk.rec == NULL || wk.level != wk.rec->count - 1 ||
+                wk.rec->co == NULL || !is_body_code(wk.rec->co))
+                continue;
+            if ((lv = level_find(wk.base, 0)) != NULL) {
+                if (lv->coro == NULL)
+                    lend_locals(&lent, nlent, &cap, le_frame_of(lv->frame),
+                                wk.base, 0, NULL);
+            }
+            else if ((w = body_words(wk.base)) != NULL &&
+                     (made = le_gen_body_frame(w, NULL)) != NULL)
+                lend_locals(&lent, nlent, &cap, le_frame_of(made), wk.base, 0,
+                            made);
+            else
+                PyErr_Clear();
+        }
+    }
 #endif
     return lent;
 }
@@ -6580,6 +6610,7 @@ running_locals_return(lent_t *lent, int nlent)
             Py_XDECREF(v);
         }
         PyMem_Free(lent[k].held);
+        Py_XDECREF(lent[k].made);
     }
     PyMem_Free(lent);
 }
