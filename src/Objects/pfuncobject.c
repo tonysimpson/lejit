@@ -825,9 +825,20 @@ pfunction_simple_call(PsycoObject *po, vinfo_t *func, PyObject *f,
                 return NULL;
         }
 
+    /* the caller's own globals are its constant, fixed in an entry's code
+       (vcompiler.c:psyco_entry_globals_fix): its callees' code is for those
+       globals alone */
     glob = PyFunction_GET_GLOBALS(f);
-    Py_INCREF(glob);
-    fglobals = vinfo_new(CompileTime_NewSk(sk_new((long)glob, SkFlagPyObj)));
+    if (is_compiletime(LOC_GLOBALS->source) &&
+        CompileTime_Get(LOC_GLOBALS->source)->value == (long)glob) {
+        fglobals = LOC_GLOBALS;
+        vinfo_incref(fglobals);
+    }
+    else {
+        Py_INCREF(glob);
+        fglobals =
+            vinfo_new(CompileTime_NewSk(sk_new((long)glob, SkFlagPyObj)));
+    }
     if (defl == NULL)
         fdefaults = psyco_vi_Zero();
     else {

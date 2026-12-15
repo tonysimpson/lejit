@@ -417,6 +417,55 @@ def inlined_functions_keep_module_names():
 inlined_functions_keep_module_names.compiled_code = INLINED_LOOP
 
 
+
+# One module's code run again in a new module dict, as runpy or a reload
+# runs it: each dict gets code compiled for it, its names constants there
+# (eval_hook.c:le_code_to_run), so each run's loop keeps its instances
+# virtual, not only the first's.
+FRESH = compile('''
+class Rect:
+    def __init__(self, w, h):
+        self.w = w
+        self.h = h
+def area(s):
+    return s.w * s.h
+def loop(n):
+    total = 0
+    for i in range(n):
+        total = (total + area(Rect(i, 2))) & 127
+    return total
+for j in range(20):
+    allocs_begin()
+    total = loop(50)
+    made = allocs_end()
+result = total, made < 25
+''', '<fresh_dicts>', 'exec')
+
+
+def fresh_dicts():
+    results = []
+    for k in range(3):
+        m = types.ModuleType('le_fresh_dicts')
+        sys.modules['le_fresh_dicts'] = m
+        d = m.__dict__
+        d['__builtins__'] = builtins
+        d['allocs_begin'], d['allocs_end'] = _allocs_counter()
+        run(FRESH, d)
+        results.append(d['result'])
+    del sys.modules['le_fresh_dicts']
+    return results
+
+
+fresh_dicts.compiled_code = FRESH
+
+
+def _feature(name):
+    try:
+        import lejit._core
+    except ImportError:
+        return False
+    return bool(dict(lejit._core._build['features']).get(name))
+
 # the same names bound by module code, read by functions of another module
 # (this one's) inlined into it
 class Rect:
@@ -514,4 +563,10 @@ CASES = [
     ('inlined_functions_keep_module_names', [()] * 3, {}),
     ('another_module_keeps_its_names', [()] * 3, {}),
     ('stores_after_handoff', [()] * 3, {}),
+    ('fresh_dicts', [()] * 2,
+     dict({'compiles_each_call': 'each run of the module code is in a new '
+                                 'dict'},
+          **({} if _feature('LE_HAS_DICT_WATCHERS') else
+             {'xfail': 'a dict\'s freeing isn\'t seen, so code is '
+                       'compiled for one module\'s dict only'}))),
 ]

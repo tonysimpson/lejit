@@ -290,10 +290,11 @@ le_code_instrument(le_frame_t *f)
    locals in memory, and le_code_to_run runs for every frame */
 static __attribute__((noinline)) CodeBufferObject *
 compile_entry(PyCodeObject *co, le_code_extra_t *x, PyObject *globals,
-              PyObject *builtins, co_report_t *mergepoints)
+              PyObject *builtins, co_report_t *mergepoints, void **held)
 {
     PsycoObject *po;
     CodeBufferObject *volatile codebuf = NULL;
+    void *volatile globals_held = NULL;
     le_compile_guard_t g;
     LE_COMPILE_BEGIN(LE_ENTER_CALL);
     psyco_guard_push(&g);
@@ -302,12 +303,17 @@ compile_entry(PyCodeObject *co, le_code_extra_t *x, PyObject *globals,
         le_compiler()->piece->entry = 1;
         po = PsycoObject_FromCode(co, globals, builtins, mergepoints,
                                   DEFAULT_RECURSION);
+        globals_held = psyco_entry_globals_fix(po);
         codebuf = psyco_published_same(
             psyco_compile_code(po, PsycoObject_Ready(po)));
         LE_PIECE_LEAVE();
     }
     psyco_guard_pop(&g);
     LE_COMPILE_END(LE_ENTER_CALL);
+    if (codebuf == NULL)
+        psyco_entry_globals_release(globals_held, false);
+    else
+        *held = globals_held;
     return codebuf;
 }
 
@@ -435,6 +441,73 @@ frameless_suits(PyCodeObject *co)
 #define frameless_suits(co) 0
 #endif
 
+#if LE_HAS_DICT_WATCHERS
+/* whether 'globals' is the dict of the module sys.modules has under its
+   __name__: one that lives as long as that module, not one made for a
+   while (exec's namespaces, a function given a dict of its own), which
+   would compile its code for each */
+static bool
+module_globals(PyObject *globals)
+{
+    static PyObject *name_str;
+    PyObject *modules = le_modules_dict(), *name, *module;
+    if (name_str == NULL &&
+        (name_str = PyUnicode_InternFromString("__name__")) == NULL) {
+        PyErr_Clear();
+        return false;
+    }
+    if (modules == NULL || !PyDict_CheckExact(modules))
+        return false;
+    name = PyDict_GetItem(globals, name_str);
+    if (name == NULL || !PyUnicode_CheckExact(name))
+        return false;
+    module = PyDict_GetItem(modules, name);
+    return module != NULL && PyModule_Check(module) &&
+           PyModule_GetDict(module) == globals;
+}
+
+/* the entry of 'co' compiled for 'globals', which aren't its first
+   entry's (a module's code run again in a new module, and the functions
+   it makes), compiled now on their first run; Py_None if it can't be, if
+   it was compiled for other builtins, or if they aren't a module's
+   (module_globals); NULL if out of memory. Only where
+   a dict's freeing is seen, which drops its entries
+   (lejit.c:le_code_globals_freed): elsewhere each new dict would add
+   one for good. */
+static PyObject *
+more_entry(PyCodeObject *co, le_code_extra_t *x, PyObject *globals,
+           PyObject *builtins, co_report_t *mergepoints)
+{
+    le_more_entry_t *e;
+    CodeBufferObject *codebuf;
+    for (e = x->more_entries; e != NULL; e = e->next)
+        if (e->globals == globals)
+            return e->builtins == builtins ? e->codebuf : Py_None;
+    if (!module_globals(globals))
+        return Py_None;
+    if ((e = PyMem_Malloc(sizeof *e)) == NULL)
+        return NULL;
+    codebuf =
+        compile_entry(co, x, globals, builtins, mergepoints, &e->globals_held);
+    if (codebuf == NULL) {
+        PyMem_Free(e);
+        return NULL;
+    }
+    e->codebuf = (PyObject *)codebuf;
+    Py_INCREF(e->codebuf);
+    /* no root: its code is freed at a mark that finds it neither running
+       nor reached, and compiled again if called again */
+    if (e->codebuf != Py_None)
+        codebuf->piece->entry = 0;
+    e->globals = globals;
+    e->builtins = builtins;
+    e->next = x->more_entries;
+    x->more_entries = e;
+    le_dict_watch((PyDictObject *)globals);
+    return e->codebuf;
+}
+#endif
+
 /* The compiled code to run for 'co' with these globals and builtins,
    compiled now on its first call, or NULL to run it interpreted. 'locals'
    is the frame's locals mapping (NULL for a function). */
@@ -469,7 +542,8 @@ le_code_to_run(PyThreadState *tstate, PyCodeObject *co, PyObject *globals,
             if (entry_point == NULL) {
                 /* Not compiled yet */
                 CodeBufferObject *codebuf =
-                    compile_entry(co, x, globals, builtins, mergepoints);
+                    compile_entry(co, x, globals, builtins, mergepoints,
+                                  &x->entry_globals_held);
                 if (codebuf == NULL)
                     return NULL; /* out of memory: this call runs interpreted
                                   */
@@ -485,8 +559,18 @@ le_code_to_run(PyThreadState *tstate, PyCodeObject *co, PyObject *globals,
                 x->frameless =
                     entry_point != Py_None ? frameless_suits(co) : 0;
             }
-            if (entry_point != Py_None && x->entry_globals == globals &&
-                x->entry_builtins == builtins) {
+            if (entry_point == Py_None)
+                return NULL;
+            if (x->entry_globals != globals)
+#if LE_HAS_DICT_WATCHERS
+                entry_point =
+                    more_entry(co, x, globals, builtins, mergepoints);
+#else
+                return NULL;
+#endif
+            else if (x->entry_builtins != builtins)
+                return NULL;
+            if (entry_point != NULL && entry_point != Py_None) {
                 LE_CODE_ENTERED(x);
                 return entry_point;
             }
