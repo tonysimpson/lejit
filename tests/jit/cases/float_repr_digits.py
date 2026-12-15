@@ -80,12 +80,14 @@ def check(n):
     lejit = sys.modules.get('lejit')
     if lejit is None or not lejit._started:
         return n
-    for kind, start, count in [(1, n, 20000), (4, n, 5000), (2, 0, 5000),
-                               (3, n, 5000),
-                               (0, 0x4340000000000000 - 2000, 4000),
-                               (0, 0x3f1a36e2eb1c432d - 2000, 4000),
-                               (0, 0x0010000000000000 - 2000, 4000),
-                               (0, 1, 4000)]:
+    # small, as the leak check calls it 100 times more: the long check is
+    # tools/float_digits/check.py
+    for kind, start, count in [(1, n, 3000), (4, n, 1000), (2, 0, 1000),
+                               (3, n, 1000),
+                               (0, 0x4340000000000000 - 250, 500),
+                               (0, 0x3f1a36e2eb1c432d - 250, 500),
+                               (0, 0x0010000000000000 - 250, 500),
+                               (0, 1, 500)]:
         lejit._core._float_repr_check(kind, start, count)
     return n
 
