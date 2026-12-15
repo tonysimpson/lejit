@@ -2988,9 +2988,10 @@ runtime_constant(PsycoObject *po, long value)
 static vinfo_t *
 dictiter_new(PsycoObject *po, vinfo_t *d, int form, le_layout_t *l, int kind)
 {
-    vinfo_t *it, *used, *head;
+    vinfo_t *it, *used, *head = NULL;
+    int any = 0;
     if (form == 3) {
-        switch (any_form(po, d, &head)) {
+        switch (any = any_form(po, d, &head)) {
             case -1:
                 return NULL;
             case ANY_REAL:
@@ -3003,10 +3004,8 @@ dictiter_new(PsycoObject *po, vinfo_t *d, int form, le_layout_t *l, int kind)
                     used = any_keys_len(po, keys);
                     vinfo_decref(keys, po);
                 }
-                vinfo_decref(head, po);
                 goto made;
             default:
-                vinfo_decref(head, po);
                 used = table_len(po, d);
                 goto made;
         }
@@ -3018,8 +3017,10 @@ dictiter_new(PsycoObject *po, vinfo_t *d, int form, le_layout_t *l, int kind)
     else
         used = vinfo_new(CompileTime_New(PyTuple_GET_SIZE(l->keys)));
 made:
-    if (used == NULL)
+    if (used == NULL) {
+        vinfo_xdecref(head, po);
         return NULL;
+    }
     it = vinfo_new(VirtualTime_New(&psyco_computed_dictiter));
     it->array = array_new(DICTITER_TOTAL);
     it->array->items[iOB_TYPE] =
@@ -3054,6 +3055,12 @@ made:
     it->array->items[iDICTITER_CURSOR] = vinfo_new(CompileTime_New(0));
     it->array->items[iDICTITER_STRIDE] = vinfo_new(CompileTime_New(0));
     it->array->items[iDICTITER_SHAPE] = vinfo_new(CompileTime_New(0));
+    if (head != NULL) {
+        /* the form read, for the steps (iter_any_form) */
+        vinfo_setitem(po, it, iDICTITER_CURSOR, head);
+        vinfo_setitem(po, it, iDICTITER_SHAPE,
+                      vinfo_new(CompileTime_New(any)));
+    }
     it->array->items[iDICTITER_KEYS] = form == 3 || is_table_layout(l)
                                            ? runtime_constant(po, -1)
                                            : vinfo_new(CompileTime_New(0));
@@ -3485,13 +3492,51 @@ out:
 static vinfo_t *
 real_step(PsycoObject *po, vinfo_t *it, vinfo_t *d, bool *real);
 
+/* The form of compact dict d that iterator 'it' (iter_form's 3) steps
+   through, as any_form gives it: where d's head is the one the
+   iterator's last read of the form saw, that form, its only test; else
+   read again and kept in the iterator, [iDICTITER_SHAPE] the form, known,
+   and [iDICTITER_CURSOR] the head */
+static int
+iter_any_form(PsycoObject *po, vinfo_t *it, vinfo_t *d, vinfo_t **phead)
+{
+    vinfo_t *known = it->array->items[iDICTITER_SHAPE], *head;
+    condition_code_t cc;
+    int f;
+    if (is_compiletime(known->source) &&
+        CompileTime_Get(known->source)->value > ANY_REAL) {
+        head = psyco_get_field_offset(po, d->array->items[iCOMPACT_BLOCK],
+                                      FMUT(DEF_ARRAY(unsigned int, 0)),
+                                      offsetof(le_compact_t, head));
+        if (head == NULL)
+            return -1;
+        cc = integer_cmp(po, head, it->array->items[iDICTITER_CURSOR], Py_NE);
+        if (cc == CC_ERROR) {
+            vinfo_decref(head, po);
+            return -1;
+        }
+        if (!runtime_condition_f(po, cc)) {
+            *phead = head;
+            return (int)CompileTime_Get(known->source)->value;
+        }
+        vinfo_decref(head, po);
+    }
+    f = any_form(po, d, phead);
+    if (f > ANY_REAL) {
+        vinfo_incref(*phead);
+        vinfo_setitem(po, it, iDICTITER_CURSOR, *phead);
+        vinfo_setitem(po, it, iDICTITER_SHAPE, vinfo_new(CompileTime_New(f)));
+    }
+    return f;
+}
+
 /* a step through compact dict d whose layout is run-time (iter_form's
    3), in the form its head has now */
 static vinfo_t *
 any_step(PsycoObject *po, vinfo_t *it, vinfo_t *d, bool *real)
 {
     vinfo_t *head, *r;
-    switch (any_form(po, d, &head)) {
+    switch (iter_any_form(po, it, d, &head)) {
         case -1:
             return NULL;
         case ANY_REAL:
@@ -3953,7 +3998,7 @@ stepped_get_in(PsycoObject *po, vinfo_t *d, vinfo_t *it, vinfo_t *key)
         /* the form its head has now; a step of another form left no
            record this one takes */
         vinfo_t *head;
-        switch (any_form(po, d, &head)) {
+        switch (iter_any_form(po, it, d, &head)) {
             case -1:
                 return NULL;
             case ANY_REAL:
