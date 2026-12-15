@@ -9159,8 +9159,19 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
             value = NTOP(2);
 #endif
             map = NTOP(oparg + 2);
-            if (!PsycoDict_SetItem(po, map, key, value))
-                break;
+            {
+                /* an exact str key keeps a compact dict so; any other
+                   makes it real, as a table of them costs more later */
+                PyTypeObject *tk = Psyco_NeedType(po, key);
+                if (tk == NULL)
+                    break;
+                if (tk == &PyUnicode_Type
+                        ? !PsycoDict_SetItem(po, map, key, value)
+                        : psyco_generic_call(po, PyDict_SetItem,
+                                             CfCommonIntZeroOk, "vvv", map,
+                                             key, value) == NULL)
+                    break;
+            }
 #if LE_HAS_MAP_ADD_VALUE_ON_TOP
             POP(value);
 #endif
