@@ -940,6 +940,19 @@ EXTERNFN long
 le_shared_keys_find(le_dict_keys_t *k, PyObject *key);
 EXTERNFN int
 le_shared_to_table(le_compact_t *c);
+/* For C code (Modules/pcapi.c). le_dict_store_bytes: d[key] = value word w
+   of format 'kind' (borrowed) in compact dict c, not made real, key the
+   'len' bytes of UTF-8 at 'key': where c is a shared dict whose keys
+   expect that key next, compared as bytes, with no str made; else as
+   le_dict_any_store; 0, or -1 with an exception. le_list_append_word:
+   value word w of format LE_SLOT_INT, _FLOAT or _OBJECT (borrowed)
+   appended to compact list c, not made real, its items widened where
+   they are of another kind (a NaN boxed); 0, or -1 with a MemoryError. */
+EXTERNFN int
+le_dict_store_bytes(le_compact_t *c, const char *key, Py_ssize_t len,
+                    uintptr_t w, long kind);
+EXTERNFN int
+le_list_append_word(le_compact_list_t *c, uintptr_t w, long kind);
 /* the str of the n bytes of UTF-8 at s, a new reference: for a short
    ASCII key the key cache's, interned and hashed, the same object each
    time while the cache keeps it (as the keys objects' keys are); else a
