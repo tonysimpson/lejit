@@ -19,6 +19,7 @@
 #include "../mechanisms/tstate.h"
 #include "../Python/frames.h"
 #include "../Python/settings.h"
+#include "../Modules/pcapi.h"
 #include "../Modules/pcffi.h"
 #include "../Modules/pctypes.h"
 #include "../initialize.h"
@@ -269,6 +270,12 @@ PsycoCFunction_Call(PsycoObject *po, vinfo_t *func, vinfo_t *args,
             goto use_proxy;
         }
 
+        if (flags == METH_FASTCALL ||
+            flags == (METH_FASTCALL | METH_KEYWORDS)) {
+            vinfo_t *r = PsycoCapi_Call(po, ml, vself, args);
+            if (r != NULL || PycException_Occurred(po))
+                return r;
+        }
         {
             vinfo_t *r = PsycoCtypes_Byref(po, ml, args);
             if (r != NULL || PycException_Occurred(po))
