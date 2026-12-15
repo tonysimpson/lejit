@@ -6483,6 +6483,79 @@ shared_str_same(PyObject *a, PyObject *b)
     return a == b || le_unicode_eq(a, b);
 }
 
+/* The key cache: one str for each short ASCII key seen recently, shared
+   by every keys object and dict that takes its keys from it, interned
+   and with its hash taken, so a key given again is neither made nor
+   hashed again and is found by identity where code names it as a
+   constant. Direct-mapped by a hash of the key's bytes, as orjson's is:
+   a key taking a slot lets go of the one there. */
+#define KEY_CACHE_SIZE 1024
+#define KEY_CACHE_LEN_MAX 64
+static PyObject *key_cache[KEY_CACHE_SIZE];
+
+static inline size_t
+key_cache_slot(const char *s, Py_ssize_t n)
+{
+    uint64_t h = (uint64_t)n * 0x9E3779B97F4A7C15ull, x;
+    for (; n >= 8; n -= 8, s += 8) {
+        memcpy(&x, s, 8);
+        h = (h ^ x) * 0x9E3779B97F4A7C15ull;
+        h ^= h >> 29;
+    }
+    for (x = 0; n > 0; n--) x = (x << 8) | (unsigned char)s[n - 1];
+    h = (h ^ x) * 0x9E3779B97F4A7C15ull;
+    return (size_t)(h >> 54) & (KEY_CACHE_SIZE - 1);
+}
+
+/* the str of the n ASCII bytes at s: the cache's where it holds it; else
+   made, interned and hashed, and kept in the cache. Borrowed; NULL with
+   an exception. */
+static PyObject *
+key_cache_take(const char *s, Py_ssize_t n)
+{
+    size_t i = key_cache_slot(s, n);
+    PyObject *k = key_cache[i];
+    if (k != NULL && PyUnicode_GET_LENGTH(k) == n &&
+        memcmp(PyUnicode_DATA(k), s, n) == 0)
+        return k;
+    if ((k = PyUnicode_New(n, 127)) == NULL)
+        return NULL;
+    memcpy(PyUnicode_DATA(k), s, n);
+    PyUnicode_InternInPlace(&k);
+    if (PyObject_Hash(k) == -1) {
+        Py_DECREF(k);
+        return NULL;
+    }
+    Py_XSETREF(key_cache[i], k);
+    return k;
+}
+
+static inline bool
+bytes_ascii(const char *s, Py_ssize_t n)
+{
+    uint64_t x, any = 0;
+    for (; n >= 8; n -= 8, s += 8) {
+        memcpy(&x, s, 8);
+        any |= x;
+    }
+    while (n-- > 0) any |= (unsigned char)*s++;
+    return !(any & 0x8080808080808080ull);
+}
+
+DEFINEFN PyObject *
+le_key_utf8(const char *s, Py_ssize_t n)
+{
+    PyObject *k;
+    if (n <= KEY_CACHE_LEN_MAX && bytes_ascii(s, n)) {
+        SHARED_LOCK();
+        k = key_cache_take(s, n);
+        Py_XINCREF(k);
+        SHARED_UNLOCK();
+        return k;
+    }
+    return PyUnicode_DecodeUTF8(s, n, NULL);
+}
+
 /* the index slot a new entry of 'hash' takes in k's index */
 static size_t
 keys_slot(le_dict_keys_t *k, Py_hash_t hash)
@@ -6659,6 +6732,13 @@ keys_add(le_dict_keys_t *k, PyObject *key, Py_hash_t hash, PyObject *copy)
     else if (PyUnicode_CHECK_INTERNED(key)) {
         Py_INCREF(key);
         copy = key;
+    }
+    else if (PyUnicode_IS_COMPACT_ASCII(key) &&
+             PyUnicode_GET_LENGTH(key) <= KEY_CACHE_LEN_MAX) {
+        if ((copy = key_cache_take(PyUnicode_DATA(key),
+                                   PyUnicode_GET_LENGTH(key))) == NULL)
+            return -1;
+        Py_INCREF(copy);
     }
     else if ((copy = PyUnicode_FromKindAndData(
                   PyUnicode_KIND(key), PyUnicode_DATA(key),

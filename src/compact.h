@@ -937,6 +937,12 @@ EXTERNFN long
 le_shared_keys_find(le_dict_keys_t *k, PyObject *key);
 EXTERNFN int
 le_shared_to_table(le_compact_t *c);
+/* the str of the n bytes of UTF-8 at s, a new reference: for a short
+   ASCII key the key cache's, interned and hashed, the same object each
+   time while the cache keeps it (as the keys objects' keys are); else a
+   new str. NULL with an exception. For C code giving keys as bytes. */
+EXTERNFN PyObject *
+le_key_utf8(const char *s, Py_ssize_t n);
 /* A dict compiled code holds as compact, at a site that sees too many
    layouts to promote them, in any form, or made real by C code.
    le_dict_any_store: d[key] = value word w of format 'kind' (borrowed),
