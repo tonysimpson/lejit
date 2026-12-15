@@ -721,18 +721,18 @@ dead_drop(uintptr_t w)
 /* Dead block c, held, let go of what it holds, as CPython's collector
    clears an object (tp_clear): each part zeroed, then let go of, in the
    order its dealloc goes. CPython's tuples have no clear: one goes as what
-   holds it lets go. */
+   holds it lets go, unless 'tuples'. */
 static void
 weakref_unlink(le_compact_t *w);
 
 static void
-dead_clear(le_compact_t *c)
+dead_clear_all(le_compact_t *c, bool tuples)
 {
     le_layout_t *l = LAYOUT_OF(c);
     uint32_t left = l->refs;
     le_run_t run;
     Py_ssize_t i;
-    if (l->storage == &tuple_storage)
+    if (l->storage == &tuple_storage && !tuples)
         return;
     if (l->storage == &weakref_storage)
         weakref_unlink(c);
@@ -758,6 +758,12 @@ dead_clear(le_compact_t *c)
         if (w != 0)
             dead_drop(w);
     }
+}
+
+static void
+dead_clear(le_compact_t *c)
+{
+    dead_clear_all(c, false);
 }
 
 /* The n dead blocks 'dead' found: those whose death nothing can see freed
@@ -3093,35 +3099,6 @@ let_go(uintptr_t w)
     return child;
 }
 
-/* the blocks whose finalisers final_groups has run, sorted, while it
-   frees them; n of them */
-static le_compact_t **finals_ran;
-static size_t finals_nran;
-
-static int
-block_order(const void *a, const void *b)
-{
-    uintptr_t x = *(const uintptr_t *)a, y = *(const uintptr_t *)b;
-    return (x > y) - (x < y);
-}
-
-/* whether block c's finaliser has run (finals_ran): its death is taken
-   then, so that a block made at its address after it is freed is
-   another */
-static inline bool
-final_ran(le_compact_t *c)
-{
-    le_compact_t **at;
-    if (finals_nran == 0)
-        return false;
-    at =
-        bsearch(&c, finals_ran, finals_nran, sizeof(*finals_ran), block_order);
-    if (at == NULL)
-        return false;
-    *at = (le_compact_t *)((uintptr_t)c | 1);
-    return true;
-}
-
 /* Block c of this thread, at count zero, freed, with each block it alone
    held, in no promised order. Each block is looked at once, whole: its
    references that run no Python as they go are let go of at once
@@ -3142,8 +3119,8 @@ free_block(le_compact_t *c, bool finalised)
         le_layout_t *l = LAYOUT_OF(b);
         const le_storage_t *st = l->storage;
         uint32_t left = l->refs;
-        if (l->ops != NULL || (PSYCO_TYPE_FINALISES(l->tp) &&
-                               !(finalised && b == c) && !final_ran(b))) {
+        if (l->ops != NULL ||
+            (PSYCO_TYPE_FINALISES(l->tp) && !(finalised && b == c))) {
             /* closed as its last reference goes, then freed; one whose
                class has a finaliser has it run first (final_free) */
             close_later(b);
@@ -3276,7 +3253,9 @@ del_run(le_compact_t *c)
     if (del == NULL || !PyFunction_Check(del))
         return false;
     Py_INCREF(del);
-    PyErr_Fetch(&t, &v, &tb);
+    t = PyErr_Occurred();
+    if (t != NULL)
+        PyErr_Fetch(&t, &v, &tb);
     ran = le_del_call((PyFunctionObject *)del, c, l, &res);
     if (ran) {
         LE_STAT(le_stat_dels_on_block++);
@@ -3285,7 +3264,8 @@ del_run(le_compact_t *c)
         else
             Py_DECREF(res);
     }
-    PyErr_Restore(t, v, tb);
+    if (t != NULL)
+        PyErr_Restore(t, v, tb);
     Py_DECREF(del);
     return ran;
 }
@@ -3320,6 +3300,8 @@ final_free(le_compact_t *c)
             free_holding(c, true);
             return;
         }
+        /* made real, which may let go of links to it (a container it is
+           in, made real with it) */
         r = le_compact_real(c);
         if (r == NULL)
             PyErr_WriteUnraisable(NULL);
@@ -3327,7 +3309,8 @@ final_free(le_compact_t *c)
             finalised(r);
             Py_DECREF(r);
         }
-        c->meta--;
+        if (--c->meta == 0)
+            le_block_dealloc(c);
         return;
     }
     LE_STAT(le_stat_dels_made_real++);
@@ -3358,14 +3341,12 @@ final_free(le_compact_t *c)
 static void
 final_groups(le_compact_t **finals, size_t n)
 {
-    bool *ran, alive = false;
-    le_compact_t **sorted;
-    size_t i, nran = 0;
+    bool *ran, alive;
+    size_t i;
     if (n == 0)
         return;
     ran = malloc(n * sizeof(*ran));
-    sorted = malloc(n * sizeof(*sorted));
-    alive = ran == NULL || sorted == NULL;
+    alive = ran == NULL;
     for (i = 0; i < n; i++) finals[i]->meta++;
     for (i = 0; i < n && ran != NULL; i++) {
         le_compact_t *c = finals[i];
@@ -3413,20 +3394,22 @@ final_groups(le_compact_t **finals, size_t n)
         for (i = 0; i < n; i++) le_compact_drop(finals[i]);
     }
     else {
+        /* each let go of what it holds, tuples too, so that none is freed
+           as another lets go of it, which would run its finaliser
+           again: then each holds nothing, and only the hold is left */
         for (i = 0; i < n; i++) {
             freed_counted += dead_counted(finals[i]);
-            if (ran[i])
-                sorted[nran++] = finals[i];
+            dead_clear_all(finals[i], true);
         }
-        qsort(sorted, nran, sizeof(*sorted), block_order);
-        finals_ran = sorted;
-        finals_nran = nran;
-        for (i = 0; i < n; i++) dead_clear(finals[i]);
-        for (i = 0; i < n; i++) le_compact_drop(finals[i]);
-        finals_nran = 0;
-        finals_ran = NULL;
+        for (i = 0; i < n; i++) {
+            le_compact_t *c = finals[i];
+            LE_VERIFY(c->meta == 1
+                          ? (void)0
+                          : Py_FatalError("lejit: a dead block held again"));
+            c->meta = 0;
+            free_holding(c, true);
+        }
     }
-    free(sorted);
     free(ran);
 }
 
@@ -3446,12 +3429,23 @@ weak_free(le_compact_t *c)
 /* le_block_dealloc of block c, which holds something, has weakrefs or a
    finaliser: what it alone held freed with it, then the references kept
    let go. Where 'finalised', c's finaliser has run (final_free). */
+static void
+early_drop(size_t base);
+
 static void __attribute__((noinline))
 free_holding(le_compact_t *c, bool finalised)
 {
-    size_t i, base = early_nrefs;
+    size_t base = early_nrefs;
     free_block(c, finalised);
-    /* a nested free takes its own, above */
+    early_drop(base);
+}
+
+/* the references kept to drop from 'base' on let go, and the blocks
+   kept closed and freed; a nested free takes its own, above */
+static void
+early_drop(size_t base)
+{
+    size_t i;
     for (i = base; i < early_nrefs; i++) {
         uintptr_t o = (uintptr_t)early_refs[i];
         if (o & LE_COMPACT_TAG) {
@@ -3489,7 +3483,15 @@ le_block_dealloc(le_compact_t *c)
         return;
     }
     l = LAYOUT_OF(c);
-    if (l->raw == 0 || weak_listed(c) || PSYCO_TYPE_FINALISES(l->tp)) {
+    if (l->ops == NULL && PSYCO_TYPE_FINALISES(l->tp)) {
+        /* its finaliser first, held meanwhile, as close_later holds it */
+        size_t base = early_nrefs;
+        c->meta = 1;
+        final_free(c);
+        early_drop(base);
+        return;
+    }
+    if (l->raw == 0 || weak_listed(c)) {
         free_holding(c, false);
         return;
     }

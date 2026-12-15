@@ -1,6 +1,6 @@
 # Instances of classes with __del__ may be virtual or compact. As one
-# dies it is made real and let go of, so CPython's own dealloc runs its
-# __del__: once (PEP 442), with every attribute, an error in it reported as
+# dies its __del__ runs on it, compiled, made real only where self escapes:
+# once (PEP 442), with every attribute, an error in it reported as
 # unraisable, and a resurrected object kept, real, with its state. A
 # finaliser may run from the object's last use on, and no later than the
 # next call, return or loop back edge after it was dropped; finalisers of
@@ -601,6 +601,109 @@ def at_exit(n):
     return r.returncode, sorted(r.stdout.split('\n')), r.stderr
 
 
+class Home:
+    def __init__(self):
+        self.items = []
+
+
+class StoresSelf:
+    def __init__(self, k, home):
+        self.k = k
+        self.home = home
+
+    def __del__(self):
+        LOG.append(('del', self.k))
+        self.home.items.append(self)
+
+
+def stored_by_finaliser(n):
+    # __del__ stores self into a container that lives on: the object
+    # lives on, and dropped again it isn't finalised again
+    del LOG[:]
+    home = Home()
+    for i in range(n):
+        o = StoresSelf(i, home)
+        o.x = i
+        del o
+    kept = [o.k for o in home.items]
+    first = sorted_log()
+    home.items = []
+    return kept, first, sorted_log()
+
+
+class Escapes:
+    def __init__(self, k):
+        self.k = k
+
+    def __del__(self):
+        LOG.append(('del', self.k, len(repr(self)) > 0, self.k in [self.k]))
+        SEEN.append(type(self).__name__)
+
+
+SEEN = []
+
+
+def escapes_in_finaliser(n):
+    # self given to C code in __del__ (repr) but kept by nothing: freed,
+    # and finalised once
+    del LOG[:], SEEN[:]
+    for i in range(n):
+        o = Escapes(i)
+        o.v = [i]
+        del o
+    pair = [Escapes('a'), Escapes('b')]
+    pair[0].other, pair[1].other = pair[1], pair[0]
+    del pair
+    gc.collect()
+    return sorted(SEEN), sorted_log()
+
+
+def _closure_class(tag):
+    class Closed:
+        def __init__(self, k):
+            self.k = k
+
+        def __del__(self):
+            LOG.append((tag, self.k))
+    return Closed
+
+
+Closed = _closure_class('closed')
+
+
+def closure_finaliser(n):
+    # a __del__ that reads a free variable runs on the real object
+    del LOG[:]
+    for i in range(n):
+        o = Closed(i)
+        o.x = i
+        del o
+    a, b = Closed('a'), Closed('b')
+    a.other, b.other = b, a
+    del a, b
+    gc.collect()
+    return sorted_log()
+
+
+def runs_on_block(n):
+    # a dying block's __del__ runs on the block, compiled, not on a real
+    # object made of it: alone, and in a dead cycle
+    import lejit._core
+    del LOG[:]
+    before = lejit._core._stats()['dels']
+    for i in range(n):
+        o = D(i)
+        o.x = i
+        o = None
+        a, b = D(('a', i)), D(('b', i))
+        a.other, b.other = b, a
+        a = b = None
+    gc.collect()
+    after = lejit._core._stats()['dels']
+    return (len(LOG), after['on_block'] - before['on_block'] >= n,
+            after['made_real'] - before['made_real'])
+
+
 def _feature(name):
     try:
         import lejit._core
@@ -642,6 +745,12 @@ CASES = [
     ('kept_in_list', "[(10,)]", {}),
     ('container_stores', "[(5,)]", {}),
     ('thread_container_stores', "[(5,)]", {}),
+    ('stored_by_finaliser', "[(5,)]", {}),
+    ('escapes_in_finaliser', "[(5,)]", {}),
+    ('closure_finaliser', "[(5,)]", {}),
+    ('runs_on_block', "[(20,)]",
+     {'checked': 'it reads the counts of a checked build',
+      'expected': [(60, True, 0)]}),
     ('at_exit', "[(1,)]", {'leaks': 'it runs a child process',
                            'objects': 'it runs a child process',
                            'timeout': (90, 'it runs a child process for '

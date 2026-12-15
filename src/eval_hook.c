@@ -1305,9 +1305,15 @@ le_eval_hook(void)
 
 /*** __del__ entered with a dying compact block as self ***/
 
+/* the code le_del_call last ran and its record */
+static PyCodeObject *del_last_code;
+static le_code_extra_t *del_last_x;
+
 DEFINEFN void
 le_del_entries_clear(le_code_extra_t *x)
 {
+    if (x == del_last_x)
+        del_last_code = NULL, del_last_x = NULL;
     Py_CLEAR(x->del_entries);
     x->del_globals = x->del_builtins = NULL;
     x->del_last_layout = NULL;
@@ -1414,8 +1420,9 @@ le_del_call(PyFunctionObject *func, le_compact_t *block, le_layout_t *layout,
 #else
     builtins = psy_get_builtins(globals);
 #endif
-    x = le_code_extra(co);
-    if (x == NULL) {
+    if (co == del_last_code)
+        x = del_last_x;
+    else if ((x = le_code_extra(co)) == NULL) {
         PyErr_Clear(); /* out of memory: the real object's way */
         return 0;
     }
@@ -1431,6 +1438,8 @@ le_del_call(PyFunctionObject *func, le_compact_t *block, le_layout_t *layout,
     }
     if (entry == Py_None)
         return 0;
+    del_last_code = co;
+    del_last_x = x;
     LE_CODE_ENTERED(x);
     *result = frameless_run(tstate, (CodeBufferObject *)entry, x, func,
                             (PyObject *const *)&word, 1, false, false, false);
