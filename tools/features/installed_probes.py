@@ -1512,6 +1512,49 @@ def GEN_CLOSE_UNRUN():
 
 
 @probe
+def GEN_CLOSE_UNRUN_SEES_TOOLS():
+    """that close runs a generator paused at a yield in no try block all
+    the same while a tool would see the unwinding (run, in a new
+    interpreter, as a profiler set and taken away before changes what
+    sys.settrace sees: sys.settrace sees the close)"""
+    code = """
+import dis, sys
+def g():
+    yield 1
+def in_try():
+    try:
+        yield 1
+    finally:
+        pass
+def resume_arg(f):
+    ins = list(dis.get_instructions(f))
+    after = [b for a, b in zip(ins, ins[1:]) if a.opname == 'YIELD_VALUE']
+    return after[0].arg if after and after[0].opname == 'RESUME' else None
+seen = []
+def tracer(frame, event, arg):
+    if frame.f_code is g.__code__:
+        seen.append(event)
+    return tracer
+if resume_arg(g) is not None and resume_arg(g) != resume_arg(in_try):
+    gen = g()
+    next(gen)
+    sys.settrace(tracer)
+    gen.close()
+    sys.settrace(None)
+    print(' '.join(seen) or 'nothing')
+else:
+    print('unrun')
+"""
+    import subprocess
+    out = subprocess.run([sys.executable, '-I', '-S', '-c', code],
+                         stdout=subprocess.PIPE, universal_newlines=True,
+                         check=True).stdout.strip()
+    if out == 'unrun':
+        return False, 'dis: close runs the body with no tool too'
+    return out != 'nothing', 'run: the tracer saw %s' % out
+
+
+@probe
 def GEN_CLOSE_ERROR_MESSAGE():
     """the finaliser writes an error from close() with a message of its
     own, which names the generator (run: sys.unraisablehook's err_msg)"""

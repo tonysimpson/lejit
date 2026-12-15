@@ -172,15 +172,17 @@ unstarted_kind(le_gen_words_t *w)
 #if LE_HAS_GEN_CLOSE_UNRUN
 /* CPython closes a generator paused at a yield in no try block of its
    body's own (the one around the body is PEP 479's) without running it,
-   unless a tool would see the unwinding (gen_close) */
+   where it does even so, unless a tool would see the unwinding
+   (gen_close) */
 static bool
 closes_unrun(le_gen_words_t *w)
 {
     PyCodeObject *co;
     int lasti = le_gen_paused_lasti(w, &co);
     le_instr_t in;
-    if (lasti < 0 || le_monitoring_on(PyThreadState_GET()) ||
-        le_code_monitored(co))
+    if (lasti < 0 ||
+        (LE_HAS_GEN_CLOSE_UNRUN_SEES_TOOLS &&
+         (le_monitoring_on(PyThreadState_GET()) || le_code_monitored(co))))
         return false;
     in = le_instr(le_code(co), lasti + LE_UNIT);
     return in.op == RESUME && (in.arg & RESUME_OPARG_DEPTH1_MASK) != 0;
