@@ -17,9 +17,13 @@
    - Without LeJIT, nothing calls LeInit_<name>; Le_api stays NULL, and
      every function below is the CPython call it mirrors (LeDict_New is
      PyDict_New, LeObject is PyObject).
-   - Under LeJIT, LeJIT finds the module's file the first time compiled
-     code calls one of its functions, calls LeInit_<name> with its own
-     table and learns the LeMethodDef table. Compiled code then calls the
+   - Under LeJIT, LeJIT calls LeInit_<name> with its own table when the
+     module is imported (after PyInit_<name>, before a multi-phase
+     module's exec slots), or when LeJIT starts for a module imported
+     before, and learns the LeMethodDef table; from then on the functions
+     here may build compact blocks, so call them only from LeValue
+     functions. <name> is found as CPython finds PyInit_<name>: the last
+     part of the module's name. Compiled code then calls the
      LeValue function directly: raw ints and floats are passed and returned
      unboxed, and the dicts and lists it builds are LeJIT's compact blocks,
      which become real objects only when CPython's interpreter or C code

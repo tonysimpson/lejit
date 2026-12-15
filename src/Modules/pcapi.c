@@ -3,12 +3,13 @@
  * extension's LeInit_<name>, and calls of its LeValue functions from
  * compiled code.
  *
- * A module is found the first time compiled code calls one of its
- * METH_FASTCALL functions: its file is the one holding the PyMethodDef
- * (dladdr), opened again (it is loaded already) for LeInit_<name>, <name>
- * the file's name up to its first dot, as CPython finds PyInit_<name>.
- * LeInit_<name> keeps the table and gives its LeMethodDefs, which pair
- * PyMethodDef entries with LeValue functions.
+ * A module is found when it is imported (LeJIT wraps _imp.create_dynamic)
+ * or, for one imported before LeJIT started, by a scan of sys.modules: its
+ * file is opened again (it is loaded already) for LeInit_<name>, found as
+ * CPython finds PyInit_<name>. LeInit_<name> keeps the table and gives its
+ * LeMethodDefs, which pair PyMethodDef entries with LeValue functions;
+ * compiled code looks a builtin up by its PyMethodDef's address. A
+ * function found neither way is called as CPython calls it.
  *
  * Compiled code calls such a function with an array of LeValues in its
  * frame: a virtual int (not a bool) is passed as a raw int64, a virtual
@@ -177,7 +178,7 @@ static const LeCapi capi_table = {
 
 /*** Finding a module's LeValue functions ***/
 
-/* each PyMethodDef asked about, with its function or NULL, in an
+/* each PyMethodDef a module's LeInit_<name> paired with a function, in an
    open-addressed table */
 typedef struct {
     PyMethodDef *ml;
@@ -185,9 +186,6 @@ typedef struct {
 } known_t;
 static known_t *known;
 static size_t known_mask, nknown;
-/* the files already opened for LeInit_<name> */
-static void **opened;
-static size_t nopened;
 
 static known_t *
 known_slot(PyMethodDef *ml)
@@ -224,64 +222,160 @@ known_add(PyMethodDef *ml, LeCFunction fn)
     return true;
 }
 
-/* the file 'path', loaded at 'base', opened again for its LeInit_<name>,
-   whose functions are learnt */
+/* The extension module that 'spec' describes, loaded already: its
+   LeInit_<name>, found as CPython finds PyInit_<name> (<name> the last part
+   of spec.name, the file spec.origin), is called and its functions learnt.
+   A module without one, or with a name that isn't ASCII, is left alone.
+   Errors are cleared: the module's functions then run as CPython calls. */
 static void
-file_open(const char *path, void *base)
+learn(PyObject *spec)
 {
-    const char *name = strrchr(path, '/');
-    char symbol[256];
+    PyObject *name = PyObject_GetAttrString(spec, "name");
+    PyObject *origin = name == NULL || !PyUnicode_Check(name)
+                           ? NULL
+                           : PyObject_GetAttrString(spec, "origin");
+    PyObject *path = origin == NULL || !PyUnicode_Check(origin)
+                         ? NULL
+                         : PyUnicode_EncodeFSDefault(origin);
+    const char *last, *file, *c;
+    char symbol[256], local[4096];
     size_t n;
-    void *handle, **more;
+    void *handle;
     const LeMethodDef *(*init)(const LeCapi *);
     const LeMethodDef *defs;
-    more = PyMem_Realloc(opened, (nopened + 1) * sizeof(*opened));
-    if (more == NULL)
-        return;
-    opened = more;
-    opened[nopened++] = base;
-    name = name != NULL ? name + 1 : path;
-    n = strcspn(name, ".");
-    if (n == 0 || n > sizeof(symbol) - sizeof("LeInit_"))
-        return;
+    if (path == NULL || (last = PyUnicode_AsUTF8(name)) == NULL)
+        goto done;
+    last = strrchr(last, '.') != NULL ? strrchr(last, '.') + 1 : last;
+    n = strlen(last);
+    for (c = last; *c != 0 && (unsigned char)*c < 0x80; c++);
+    if (*c != 0 || n == 0 || n > sizeof(symbol) - sizeof("LeInit_"))
+        goto done;
     memcpy(symbol, "LeInit_", 7);
-    memcpy(symbol + 7, name, n);
-    symbol[7 + n] = 0;
-    handle = dlopen(path, RTLD_LAZY | RTLD_NOLOAD);
-    if (handle == NULL)
-        return;
+    memcpy(symbol + 7, last, n + 1);
+    /* a path with no slash names a file in the current directory, as
+       CPython opens it */
+    file = PyBytes_AS_STRING(path);
+    if (strchr(file, '/') == NULL) {
+        if ((size_t)PyBytes_GET_SIZE(path) + 3 > sizeof(local))
+            goto done;
+        memcpy(local, "./", 2);
+        memcpy(local + 2, file, (size_t)PyBytes_GET_SIZE(path) + 1);
+        file = local;
+    }
+    if ((handle = dlopen(file, RTLD_LAZY | RTLD_NOLOAD)) == NULL) {
+        dlerror();
+        goto done;
+    }
     *(void **)&init = dlsym(handle, symbol);
     /* CPython keeps the file loaded */
     dlclose(handle);
-    if (init == NULL || (defs = init(&capi_table)) == NULL)
+    if (init == NULL)
+        dlerror();
+    else if ((defs = init(&capi_table)) != NULL)
+        for (; defs->ml != NULL; defs++)
+            if (defs->fn != NULL && !known_add(defs->ml, defs->fn))
+                break;
+done:
+    PyErr_Clear();
+    Py_XDECREF(path);
+    Py_XDECREF(origin);
+    Py_XDECREF(name);
+}
+
+/* _imp.create_dynamic as CPython had it, which every import of an extension
+   module calls (importlib's ExtensionFileLoader.create_module, looking it
+   up on _imp at each call) */
+static PyObject *create_dynamic;
+
+/* what _imp.create_dynamic is under LeJIT: CPython's, the same arguments
+   and errors, the module it made learnt */
+static PyObject *
+capi_create_dynamic(PyObject *self, PyObject *args, PyObject *kwargs)
+{
+    PyObject *m = PyObject_Call(create_dynamic, args, kwargs);
+    if (m != NULL && PyTuple_GET_SIZE(args) > 0)
+        learn(PyTuple_GET_ITEM(args, 0));
+    return m;
+}
+
+static PyMethodDef create_dynamic_def = {
+    "create_dynamic", (PyCFunction)(void (*)(void))capi_create_dynamic,
+    METH_VARARGS | METH_KEYWORDS, NULL};
+
+/* the extension modules in sys.modules learnt; a module's dict read
+   directly, so that a lazy module isn't loaded */
+static void
+scan_modules(void)
+{
+    PyObject *modules = PySys_GetObject("modules");
+    PyObject *external = PyImport_ImportModule("_frozen_importlib_external");
+    PyObject *loader_type =
+        external == NULL
+            ? NULL
+            : PyObject_GetAttrString(external, "ExtensionFileLoader");
+    PyObject *all = loader_type == NULL || modules == NULL
+                        ? NULL
+                        : PyMapping_Values(modules);
+    Py_ssize_t i;
+    for (i = 0; all != NULL && i < PyList_GET_SIZE(all); i++) {
+        PyObject *m = PyList_GET_ITEM(all, i), *spec, *loader;
+        if (!PyModule_Check(m) ||
+            (spec = PyDict_GetItemString(PyModule_GetDict(m), "__spec__")) ==
+                NULL)
+            continue;
+        Py_INCREF(spec);
+        loader = PyObject_GetAttrString(spec, "loader");
+        if (loader != NULL && PyObject_IsInstance(loader, loader_type) > 0)
+            learn(spec);
+        PyErr_Clear();
+        Py_XDECREF(loader);
+        Py_DECREF(spec);
+    }
+    PyErr_Clear();
+    Py_XDECREF(all);
+    Py_XDECREF(loader_type);
+    Py_XDECREF(external);
+}
+
+DEFINEFN void
+PsycoCapi_Start(void)
+{
+    PyObject *imp, *module, *wrapper;
+    /* the shared-keys and list forms the table builds in */
+    if (le_dict_table_layouts[1] == NULL ||
+        le_list_layouts[LE_LIST_EMPTY] == NULL || create_dynamic != NULL)
         return;
-    for (; defs->ml != NULL; defs++)
-        if (defs->fn != NULL && !known_add(defs->ml, defs->fn))
-            return;
+    if ((imp = PyImport_ImportModule("_imp")) == NULL) {
+        PyErr_Clear();
+        return;
+    }
+    create_dynamic = PyObject_GetAttrString(imp, "create_dynamic");
+    if (create_dynamic != NULL) {
+        if (PyCFunction_Check(create_dynamic))
+            create_dynamic_def.ml_doc =
+                ((PyCFunctionObject *)create_dynamic)->m_ml->ml_doc;
+        module = PyObject_GetAttrString(create_dynamic, "__module__");
+        PyErr_Clear();
+        wrapper = PyCFunction_NewEx(&create_dynamic_def, imp, module);
+        Py_XDECREF(module);
+        if (wrapper == NULL ||
+            PyObject_SetAttrString(imp, "create_dynamic", wrapper) < 0)
+            Py_CLEAR(create_dynamic);
+        Py_XDECREF(wrapper);
+    }
+    PyErr_Clear();
+    Py_DECREF(imp);
+    if (create_dynamic != NULL)
+        scan_modules();
 }
 
 /* ml's LeValue function, or NULL */
 static LeCFunction
 capi_function(PyMethodDef *ml)
 {
-    Dl_info info;
     known_t *k;
-    size_t i;
     if (known != NULL && (k = known_slot(ml))->ml == ml)
         return k->fn;
-    /* the shared-keys and list forms it builds in */
-    if (le_dict_table_layouts[1] == NULL ||
-        le_list_layouts[LE_LIST_EMPTY] == NULL)
-        return NULL;
-    if (dladdr(ml, &info) != 0 && info.dli_fname != NULL &&
-        info.dli_fbase != NULL) {
-        for (i = 0; i < nopened && opened[i] != info.dli_fbase; i++);
-        if (i == nopened)
-            file_open(info.dli_fname, info.dli_fbase);
-    }
-    if (known != NULL && (k = known_slot(ml))->ml == ml)
-        return k->fn;
-    known_add(ml, NULL);
     return NULL;
 }
 

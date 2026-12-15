@@ -11,6 +11,7 @@
 #include "codemanager.h"
 #include "dispatcher.h"
 #include "mergepoints.h"
+#include "Modules/pcapi.h"
 #include "psyco.h"
 #include "psyfunc.h"
 #include "testing.h"
@@ -469,6 +470,7 @@ le_start(PyObject *self, PyObject *unused)
     if (!le_set_up) {
         initialize_all_files();
         le_set_up = 1;
+        PsycoCapi_Start();
     }
     if (!le_running) {
         if (le_entry_install() < 0)
