@@ -687,7 +687,8 @@ def closure_finaliser(n):
 
 def runs_on_block(n):
     # a dying block's __del__ runs on the block, compiled, not on a real
-    # object made of it: alone, and in a dead cycle
+    # object made of it: alone, and in a dead cycle; one whose death finds
+    # the eval breaker due is made real, for CPython's dealloc to run it
     import lejit._core
     del LOG[:]
     before = lejit._core._stats()['dels']
@@ -700,8 +701,9 @@ def runs_on_block(n):
         a = b = None
     gc.collect()
     after = lejit._core._stats()['dels']
-    return (len(LOG), after['on_block'] - before['on_block'] >= n,
-            after['made_real'] - before['made_real'])
+    on_block = after['on_block'] - before['on_block']
+    made_real = after['made_real'] - before['made_real']
+    return len(LOG), on_block + made_real, made_real < n
 
 
 def _feature(name):
@@ -750,7 +752,7 @@ CASES = [
     ('closure_finaliser', "[(5,)]", {}),
     ('runs_on_block', "[(20,)]",
      {'checked': 'it reads the counts of a checked build',
-      'expected': [(60, True, 0)]}),
+      'expected': [(60, 60, True)]}),
     ('at_exit', "[(1,)]", {'leaks': 'it runs a child process',
                            'objects': 'it runs a child process',
                            'timeout': (90, 'it runs a child process for '

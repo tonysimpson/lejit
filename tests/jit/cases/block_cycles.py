@@ -32,6 +32,10 @@ def pair(i):
 
 
 def counted(n):
+    # dead cycles with finalisers, freed by gc.collect() or before it: how
+    # many it counts may differ (a finder run among the pairs frees them
+    # uncounted), so only that none is left, and their finalisers, are
+    # compared
     gc.collect()
     del LOG[:]
     was = gc.isenabled()
@@ -39,11 +43,12 @@ def counted(n):
     try:
         for i in range(n):
             pair(i)
-        got = gc.collect()
+        gc.collect()
+        left = sum(1 for o in gc.get_objects() if type(o) in (N, Res))
     finally:
         if was:
             gc.enable()
-    return got, sorted(LOG)
+    return left, sorted(LOG)
 
 
 def ring(n):
