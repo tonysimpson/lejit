@@ -1545,21 +1545,39 @@ shk_any_find(PsycoObject *po, vinfo_t *v, vinfo_t *key, bool take,
 
 /* virtual v, an empty dict, made a shared-keys dict of the root of the
    site storing into it: 1; 0 where that site makes table dicts now, or v
-   was made real; -1 on an error */
+   was made real; 2 where it makes real dicts now; -1 on an error */
 static int
 shk_new(PsycoObject *po, vinfo_t *v)
 {
     le_dict_keys_t *root =
         le_dict_root((PyObject *)po->pr.co, po->pr.next_instr);
     le_layout_t *layout;
-    vinfo_t *block;
+    vinfo_t *block, *rv, *flag;
+    condition_code_t cc;
     bool spent;
+    long real_site;
     if (root == NULL)
         OUT_OF_MEMORY();
     spent = root->spent;
     LE_LOG_READ(po, spent, 0);
     if (spent)
         return 0;
+    /* a site whose dicts were mostly made real makes real ones: known now,
+       or found as it runs, as code compiled early keeps running */
+    real_site = root->real_site;
+    LE_LOG_READ(po, real_site, 0);
+    if (real_site)
+        return 2;
+    rv = vinfo_new(CompileTime_New((long)root));
+    flag = psyco_get_field_offset(po, rv, CDICT_word,
+                                  offsetof(le_dict_keys_t, real_site));
+    vinfo_decref(rv, po);
+    cc = flag == NULL ? CC_ERROR : integer_non_null(po, flag);
+    vinfo_xdecref(flag, po);
+    if (cc == CC_ERROR)
+        return -1;
+    if (runtime_condition_f(po, cc))
+        return 2;
     layout = root->layout;
     LE_LOG_READ(po, layout, 0);
     block = psyco_generic_call(
@@ -1930,6 +1948,11 @@ shk_store(PsycoObject *po, vinfo_t *v, vinfo_t *key, vinfo_t *value)
         return r == NULL ? NULL : VINFO_OK;
     }
     k = is_shaped(v) ? shk_new(po, v) : 1;
+    if (k == 2) {
+        /* the real dict CPython makes, for the real path */
+        vinfo_decref(w, po);
+        return compute_vinfo(v, po) ? PSYCO_ITEM_REAL : NULL;
+    }
     if (k > 0)
         k = shk_check(po, v, &l);
     r = k < 0    ? NULL

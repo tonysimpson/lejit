@@ -883,6 +883,11 @@ struct le_dict_keys_s {
        makes table dicts now */
     Py_ssize_t budget;
     bool spent;
+    /* a root's: its dicts made, those of them made real (for C), and
+       whether its site makes real dicts now, as most of them were made
+       real (SHARED_REAL_AFTER) */
+    Py_ssize_t made, reals;
+    long real_site;
 };
 typedef struct {
     Py_ssize_t used;
@@ -895,6 +900,9 @@ typedef struct {
 #define LE_DICT_SHARED(c) ((le_dict_shared_t *)(c)->slots[0])
 #define SHARED_ROOT_BUDGET 256
 #define SHARED_BRANCHES_MAX 8
+/* dicts a root makes before what became of them decides whether its site
+   makes real dicts instead */
+#define SHARED_REAL_AFTER 32
 /* le_dict_root: the root keys object of the site at byte 'at' of code
    'code' (compared by address only), made where new; NULL with a
    MemoryError. le_shared_new: an empty dict of shared layout 'layout';
