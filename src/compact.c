@@ -7216,6 +7216,8 @@ le_shared_value(le_compact_t *c, long e)
     return (uintptr_t)slot_value(kind, w, NULL);
 }
 
+DEFINEVAR uintptr_t le_mega_keys[4 * LE_MEGA_KEYS];
+
 /* The operations of a site that sees too many dicts' layouts to promote
    them (compact.h:le_dict_any_store) */
 DEFINEFN long
@@ -7293,7 +7295,17 @@ le_dict_any_find(le_compact_t *c, PyObject *key, Py_hash_t hash, long take)
         return v == NULL ? -1 : (long)v;
     }
     if (!(c->head & LE_COMPACT_TAG) && LAYOUT_OF(c)->shared != NULL) {
-        ix = le_shared_find(c, key, hash);
+        le_dict_keys_t *k = LAYOUT_OF(c)->shared;
+        ix = le_shared_keys_find(k, key);
+        if (ix >= 0 && k->keys[ix] == key) {
+            /* the entry, for compiled code's next read of this key */
+            uintptr_t *at = le_mega_keys + le_mega_index(k, key);
+            at[0] = (uintptr_t)k;
+            at[1] = (uintptr_t)key;
+            at[2] = (uintptr_t)ix;
+        }
+        if (ix >= LE_DICT_SHARED(c)->used)
+            ix = -1;
         if (ix < 0 || !take)
             return ix >= 0;
         w = le_shared_value(c, ix);

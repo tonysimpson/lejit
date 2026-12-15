@@ -160,10 +160,40 @@ def floats(n):
     return out
 
 
+@not_inlined
+def _constant_keys(d):
+    out = [d.get('user'), d.get('item', 'none'), 'price' in d, 'nope' in d]
+    try:
+        out.append(d['qty'])
+    except KeyError as e:
+        out.append(('KeyError', e.args))
+    out.append(d.get('sku'))
+    return out
+
+
+def constant_keys(n):
+    # one chain grown a key at a time: dicts holding fewer entries than
+    # the one a key is at, then one with a key deleted (table form)
+    out = []
+    for i in range(n):
+        for j in range(len(WORDS)):
+            d = {}
+            for k in WORDS[:j]:
+                d[fresh(k)] = i * j
+            out.append(_constant_keys(d))
+            out.append(_constant_keys(_mixed(i * 15 + j)))
+        d = _shared(i)
+        for k in list(d)[:1]:
+            del d[k]
+        out.append(_constant_keys(d))
+    return out
+
+
 CASES = [
     ('iterated', [(30,)], {}),
     ('walked', [(6,)], {}),
     ('changed_while_iterated', [(20,)], {}),
     ('missing', [(20,)], {}),
     ('floats', [(20,)], {}),
+    ('constant_keys', [(6,)], {}),
 ]

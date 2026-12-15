@@ -958,6 +958,30 @@ EXTERNFN long
 le_dict_any_store(le_compact_t *c, PyObject *key, uintptr_t w, long kind);
 EXTERNFN long
 le_dict_any_find(le_compact_t *c, PyObject *key, Py_hash_t hash, long take);
+/* Where a site that sees too many dicts' layouts reads a key known when
+   compiling, the entry a keys object holds it at, as V8's stub cache
+   holds a map and name's handler: one table for every site, LE_MEGA_KEYS
+   entries of four words, (keys object, key, entry, unused), at
+   le_mega_index of the pair. An entry is put there only where that keys
+   object's own key is that object, and keys objects only grow and live
+   for good, so an entry that matches stays true; another pair's replaces
+   it. le_dict_any_find fills it; compiled code reads it, with the
+   index's salt for its key worked out when compiling (le_mega_salt). */
+#define LE_MEGA_KEYS 4096
+EXTERNVAR uintptr_t le_mega_keys[4 * LE_MEGA_KEYS];
+static inline uintptr_t
+le_mega_salt(PyObject *key)
+{
+    return ((uintptr_t)key * (uintptr_t)0x9E3779B97F4A7C15ULL) &
+           ((uintptr_t)(LE_MEGA_KEYS - 1) << 4);
+}
+/* the word index of a pair's entry */
+static inline size_t
+le_mega_index(le_dict_keys_t *k, PyObject *key)
+{
+    return (((uintptr_t)k ^ le_mega_salt(key)) >> 2) &
+           ((uintptr_t)(LE_MEGA_KEYS - 1) << 2);
+}
 EXTERNFN long
 le_dict_any_len(le_compact_t *c);
 /* dict(src) of an exact dict src, made at a site whose keys are 'root':
