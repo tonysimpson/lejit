@@ -1011,6 +1011,12 @@ PsycoCompact_RawValue(vinfo_t *w, int kind);
    new reference in *pw where it has one, else NULL; -1 on an error.
    PsycoCompact_LayoutChanged: compact v's head, which C code may have
    changed, read again where it is next checked; false on an error. */
+/* PsycoCompact_HeadNow: compact v's head read now, for a site whose
+   layout is run-time and not promoted (too many seen there): 1, *phead
+   the layout (run-time, a new reference); 0 where C code made the block
+   real, v now real; -1 on an error */
+EXTERNFN int
+PsycoCompact_HeadNow(PsycoObject *po, vinfo_t *v, vinfo_t **phead);
 EXTERNFN int
 PsycoCompact_DictFormat(PsycoObject *po, vinfo_t *v, vinfo_t **pw);
 EXTERNFN bool

@@ -7112,6 +7112,10 @@ le_dict_any_store(le_compact_t *c, PyObject *key, uintptr_t w, long kind)
     Py_hash_t hash;
     long ix;
     int r;
+    /* a shaped dict: the table form of its room first */
+    if (!(c->head & LE_COMPACT_TAG) && LAYOUT_OF(c)->keys != NULL &&
+        le_dict_to_table(c, le_dict_table_layouts[LAYOUT_OF(c)->nslots]) < 0)
+        return -1;
     if (!(c->head & LE_COMPACT_TAG) && LAYOUT_OF(c)->shared != NULL) {
         long old = le_shared_store(c, key, w, kind);
         if (old != 0 && old != -1)
@@ -7161,6 +7165,20 @@ le_dict_any_find(le_compact_t *c, PyObject *key, Py_hash_t hash, long take)
     PyObject *real, *v;
     uintptr_t w;
     long ix;
+    if (!(c->head & LE_COMPACT_TAG) && LAYOUT_OF(c)->keys != NULL) {
+        /* shaped: its keys in its layout, entry i's value in slot i; a
+           str not ready (3.7 to 3.11) is CPython's to look up */
+        ix = le_shape_find(LAYOUT_OF(c)->keys, key);
+        if (ix == -2) {
+            if ((real = le_compact_real(c)) == NULL)
+                return -1;
+            goto real;
+        }
+        if (ix < 0 || !take)
+            return ix >= 0;
+        v = le_compact_item(c, ix);
+        return v == NULL ? -1 : (long)v;
+    }
     if (!(c->head & LE_COMPACT_TAG) && LAYOUT_OF(c)->shared != NULL) {
         ix = le_shared_find(c, key, hash);
         if (ix < 0 || !take)
@@ -7187,6 +7205,7 @@ le_dict_any_find(le_compact_t *c, PyObject *key, Py_hash_t hash, long take)
         real = (PyObject *)LE_COMPACT_POINTER(c->head);
         Py_INCREF(real);
     }
+real:
     v = PyDict_GetItemWithError(real, key);
     Py_XINCREF(v);
     Py_DECREF(real);
@@ -7203,6 +7222,8 @@ le_dict_any_len(le_compact_t *c)
 {
     if (c->head & LE_COMPACT_TAG)
         return (long)PyDict_GET_SIZE((PyObject *)LE_COMPACT_POINTER(c->head));
+    if (LAYOUT_OF(c)->keys != NULL)
+        return (long)PyTuple_GET_SIZE(LAYOUT_OF(c)->keys);
     /* a shared dict's length is read as a table's */
     return (long)LE_DICT_TABLE(c)->used;
 }

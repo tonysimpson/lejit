@@ -7921,6 +7921,26 @@ PsycoCompact_LayoutChanged(PsycoObject *po, vinfo_t *v)
 }
 
 DEFINEFN
+int
+PsycoCompact_HeadNow(PsycoObject *po, vinfo_t *v, vinfo_t **phead)
+{
+    vinfo_t *head = psyco_get_field_offset(po, v->array->items[iCOMPACT_BLOCK],
+                                           COMPACT_dword, COMPACT_HEAD);
+    condition_code_t cc = head == NULL ? CC_ERROR : compact_tagged(po, head);
+    if (cc == CC_ERROR) {
+        vinfo_xdecref(head, po);
+        return -1;
+    }
+    if (runtime_condition_f(po, cc)) {
+        /* C code made it real */
+        vinfo_decref(head, po);
+        return compute_vinfo(v, po) ? 0 : -1;
+    }
+    *phead = head;
+    return 1;
+}
+
+DEFINEFN
 vinfo_t *
 PsycoCompact_RawValue(vinfo_t *w, int kind)
 {

@@ -1516,6 +1516,153 @@ shk_megamorphic(vinfo_t *v)
     return vl != NULL && is_megamorphic(vl->source);
 }
 
+/* A compact dict at such a site is read in the form its head gives
+   where the code runs, as V8 reads an object at a megamorphic site by
+   its map read then: the form is split on at run time, compiled for each
+   form seen (any_form), and a value's format is read from its layout and
+   split on in the same way (kind_value), so the dict stays compact. */
+#define LAYOUT_word FMUT(DEF_ARRAY(long, 0))
+#define LAYOUT_KINDS \
+    FMUT(DEF_ARRAY(unsigned char, offsetof(le_layout_t, kinds)))
+/* a shared dict's entry e's value format, at 2 * e + 1 of 'rkinds' */
+#define RKINDS_VALUE FMUT(DEF_ARRAY(unsigned char, 1))
+#define TUPLE_ITEMS DEF_ARRAY(PyObject *, offsetof(PyTupleObject, ob_item))
+enum { ANY_REAL, ANY_SHAPED, ANY_SHARED, ANY_TABLE };
+
+/* compact dict v, where shk_megamorphic: its form read now, ANY_SHAPED,
+   ANY_SHARED or ANY_TABLE, *phead its layout (run-time, a new reference);
+   ANY_REAL where C code made it real, v real now; -1 on an error */
+static int
+any_form(PsycoObject *po, vinfo_t *v, vinfo_t **phead)
+{
+    vinfo_t *head, *f;
+    condition_code_t cc;
+    int r = PsycoCompact_HeadNow(po, v, &head);
+    if (r <= 0)
+        return r < 0 ? -1 : ANY_REAL;
+    f = psyco_get_field_offset(po, head, LAYOUT_word,
+                               offsetof(le_layout_t, shared));
+    cc = f == NULL ? CC_ERROR : integer_non_null(po, f);
+    vinfo_xdecref(f, po);
+    if (cc == CC_ERROR)
+        goto error;
+    if (runtime_condition_t(po, cc))
+        r = ANY_SHARED;
+    else {
+        f = psyco_get_field_offset(po, head, LAYOUT_word,
+                                   offsetof(le_layout_t, keys));
+        cc = f == NULL ? CC_ERROR : integer_non_null(po, f);
+        vinfo_xdecref(f, po);
+        if (cc == CC_ERROR)
+            goto error;
+        r = runtime_condition_f(po, cc) ? ANY_SHAPED : ANY_TABLE;
+    }
+    *phead = head;
+    return r;
+error:
+    vinfo_decref(head, po);
+    return -1;
+}
+
+/* the keys tuple of a shaped dict of layout 'head' (run-time), and its
+   length */
+static vinfo_t *
+any_keys(PsycoObject *po, vinfo_t *head)
+{
+    return psyco_get_field_offset(po, head, LAYOUT_word,
+                                  offsetof(le_layout_t, keys));
+}
+
+static vinfo_t *
+any_keys_len(PsycoObject *po, vinfo_t *keys)
+{
+    vinfo_t *n = psyco_get_field_offset(po, keys, LAYOUT_word,
+                                        offsetof(PyVarObject, ob_size));
+    if (n != NULL)
+        assert_nonneg(n);
+    return n;
+}
+
+/* the value of word w (consumed) of compact dict v, of format 'kind', a
+   byte read at run time (consumed): split on, compiled for each format
+   seen; PSYCO_ITEM_REAL for a format not read here */
+static vinfo_t *
+kind_value(PsycoObject *po, vinfo_t *v, vinfo_t *kind, vinfo_t *w)
+{
+    static const unsigned char kinds[] = {
+        LE_SLOT_OBJECT, LE_SLOT_INT,  LE_SLOT_FLOAT,
+        LE_SLOT_BOOL,   LE_SLOT_TRUE, LE_SLOT_FALSE,
+        LE_SLOT_NONE,   LE_SLOT_LINK, LE_SLOT_LINK_OR_NONE};
+    size_t i;
+    for (i = 0; i < sizeof(kinds); i++) {
+        condition_code_t cc = integer_cmp_i(po, kind, kinds[i], Py_EQ);
+        if (cc == CC_ERROR) {
+            vinfo_decref(kind, po);
+            vinfo_decref(w, po);
+            return NULL;
+        }
+        if (runtime_condition_f(po, cc)) {
+            vinfo_decref(kind, po);
+            return PsycoCompact_KindValue(po, v, kinds[i], w);
+        }
+    }
+    vinfo_decref(kind, po);
+    vinfo_decref(w, po);
+    return PSYCO_ITEM_REAL;
+}
+
+static vinfo_t *
+shk_value_rt(PsycoObject *po, vinfo_t *v, vinfo_t *e);
+
+/* the value of entry e (run-time) of shared-keys dict v, checked, of
+   layout 'lay' (its address, known or run-time): read in its format,
+   which the layout's formats give at run time */
+static vinfo_t *
+shk_value_at(PsycoObject *po, vinfo_t *v, vinfo_t *lay, vinfo_t *e)
+{
+    vinfo_t *rk = psyco_get_field_offset(po, lay, LAYOUT_word,
+                                         offsetof(le_layout_t, rkinds));
+    vinfo_t *at, *kind, *w, *r;
+    if (rk == NULL)
+        return NULL;
+    at = integer_add(po, e, e, false);
+    kind = at == NULL ? NULL : psyco_get_field_array(po, rk, RKINDS_VALUE, at);
+    vinfo_xdecref(at, po);
+    vinfo_decref(rk, po);
+    if (kind == NULL)
+        return NULL;
+    w = table_word(po, v, e, 1);
+    if (w == NULL) {
+        vinfo_decref(kind, po);
+        return NULL;
+    }
+    r = kind_value(po, v, kind, w);
+    return r == PSYCO_ITEM_REAL ? shk_value_rt(po, v, e) : r;
+}
+
+/* the value of entry i (run-time) of shaped compact dict v of layout
+   'head' (run-time): slot i, in the format the layout gives it */
+static vinfo_t *
+shaped_value_at(PsycoObject *po, vinfo_t *v, vinfo_t *head, vinfo_t *i)
+{
+    vinfo_t *block = v->array->items[iCOMPACT_BLOCK], *w, *r;
+    vinfo_t *kind = psyco_get_field_array(po, head, LAYOUT_KINDS, i);
+    if (kind == NULL)
+        return NULL;
+    w = psyco_get_field_array(
+        po, block, FMUT(DEF_ARRAY(long, offsetof(le_compact_t, slots))), i);
+    if (w == NULL) {
+        vinfo_decref(kind, po);
+        return NULL;
+    }
+    r = kind_value(po, v, kind, w);
+    if (r != PSYCO_ITEM_REAL)
+        return r;
+    return psyco_generic_call(po, le_compact_item,
+                              CfCommonNewRefPyObject | CfNoPython | CfWalks,
+                              "vv", block, i);
+}
+
 /* key in d, or d[key] (take), of a compact dict at such a site, key an
    exact str: the found condition, or the value or NULL (*pmissing set)
    where missing; NULL on an error */
@@ -2027,7 +2174,7 @@ shk_read(PsycoObject *po, vinfo_t *v, vinfo_t *key, int op, vinfo_t *dflt)
 {
     le_layout_t *l;
     PyTypeObject *tk;
-    vinfo_t *hash, *word, *e, *r;
+    vinfo_t *hash, *word, *e, *r, *lay;
     condition_code_t cc;
     int k;
     if (!table_form_on() || !PsycoInstance_IsCompact(v) ||
@@ -2094,7 +2241,9 @@ shk_read(PsycoObject *po, vinfo_t *v, vinfo_t *key, int op, vinfo_t *dflt)
         return shk_missing(po, key, op, dflt);
     }
     assert_nonneg(e);
-    r = shk_value_rt(po, v, e);
+    lay = vinfo_new(CompileTime_New((long)l));
+    r = shk_value_at(po, v, lay, e);
+    vinfo_decref(lay, po);
     vinfo_decref(e, po);
     return r;
 }
@@ -2727,14 +2876,18 @@ real_exact(vinfo_t *v)
 
 /* Dict v as an iterator steps through it: 1 where it is a compact dict,
    checked, *pl its layout; 2 where it is a real exact dict (C code may
-   have made a compact one real); 0 where it is neither; -1 on an error. A
-   virtual shaped dict is made compact first. */
+   have made a compact one real); 3 where it is a compact dict whose
+   layout is run-time, at a site that sees too many (shk_megamorphic),
+   its form read at each step (any_form); 0 where it is neither; -1 on an
+   error. A virtual shaped dict is made compact first. */
 static int
 iter_form(PsycoObject *po, vinfo_t *v, le_layout_t **pl)
 {
     int r;
     if (is_shaped(v) && !PsycoCompact_Ready(po, v))
         return -1;
+    if (shk_megamorphic(v))
+        return 3;
     if (PsycoInstance_IsCompact(v) && Psyco_KnownType(v) == &PyDict_Type) {
         r = PsycoCompact_Check(po, v, pl);
         if (r != 0)
@@ -2835,13 +2988,36 @@ runtime_constant(PsycoObject *po, long value)
 static vinfo_t *
 dictiter_new(PsycoObject *po, vinfo_t *d, int form, le_layout_t *l, int kind)
 {
-    vinfo_t *it, *used;
+    vinfo_t *it, *used, *head;
+    if (form == 3) {
+        switch (any_form(po, d, &head)) {
+            case -1:
+                return NULL;
+            case ANY_REAL:
+                form = 2;
+                break;
+            case ANY_SHAPED:
+                used = any_keys(po, head);
+                if (used != NULL) {
+                    vinfo_t *keys = used;
+                    used = any_keys_len(po, keys);
+                    vinfo_decref(keys, po);
+                }
+                vinfo_decref(head, po);
+                goto made;
+            default:
+                vinfo_decref(head, po);
+                used = table_len(po, d);
+                goto made;
+        }
+    }
     if (form == 2)
         used = psyco_get_field(po, d, DICT_ma_used);
     else if (is_table_layout(l) || l->shared != NULL)
         used = table_len(po, d);
     else
         used = vinfo_new(CompileTime_New(PyTuple_GET_SIZE(l->keys)));
+made:
     if (used == NULL)
         return NULL;
     it = vinfo_new(VirtualTime_New(&psyco_computed_dictiter));
@@ -2878,7 +3054,7 @@ dictiter_new(PsycoObject *po, vinfo_t *d, int form, le_layout_t *l, int kind)
     it->array->items[iDICTITER_CURSOR] = vinfo_new(CompileTime_New(0));
     it->array->items[iDICTITER_STRIDE] = vinfo_new(CompileTime_New(0));
     it->array->items[iDICTITER_SHAPE] = vinfo_new(CompileTime_New(0));
-    it->array->items[iDICTITER_KEYS] = is_table_layout(l)
+    it->array->items[iDICTITER_KEYS] = form == 3 || is_table_layout(l)
                                            ? runtime_constant(po, -1)
                                            : vinfo_new(CompileTime_New(0));
     return it;
@@ -3149,11 +3325,12 @@ out:
     return r;
 }
 
-/* a step through shared-keys dict d: its entries have no holes, as a
-   delete moves it to the table form, and its keys are objects; a value
-   is read by a call, as its format is the entry's */
+/* a step through shared-keys dict d of layout 'lay' (its address, known
+   or run-time): its entries have no holes, as a delete moves it to the
+   table form, and its keys are objects; a value is read in the format
+   the layout gives its entry at run time */
 static vinfo_t *
-shared_step(PsycoObject *po, vinfo_t *it, vinfo_t *d, bool *real)
+shared_step(PsycoObject *po, vinfo_t *it, vinfo_t *d, vinfo_t *lay, bool *real)
 {
     vinfo_t *i = it->array->items[iDICTITER_POS], *n, *k = NULL, *w = NULL;
     vinfo_t *r = NULL;
@@ -3186,7 +3363,7 @@ shared_step(PsycoObject *po, vinfo_t *it, vinfo_t *d, bool *real)
         k = owned(po, key);
         vinfo_decref(key, po);
     }
-    if (kind != 0 && (w = shk_value_rt(po, d, i)) == NULL)
+    if (kind != 0 && (w = shk_value_at(po, d, lay, i)) == NULL)
         goto out;
     r = step_found(po, it, i, k, w, real);
     if (r != NULL) {
@@ -3247,6 +3424,88 @@ out:
     vinfo_xdecref(k, po);
     vinfo_xdecref(w, po);
     vinfo_decref(i, po);
+    return r;
+}
+
+/* a step through shaped compact dict d of layout 'head' (run-time), its
+   entries its keys in order with no holes */
+static vinfo_t *
+shaped_any_step(PsycoObject *po, vinfo_t *it, vinfo_t *d, vinfo_t *head,
+                bool *real)
+{
+    vinfo_t *i = it->array->items[iDICTITER_POS], *k = NULL, *w = NULL;
+    vinfo_t *r = NULL, *keys = any_keys(po, head), *n;
+    condition_code_t cc;
+    int kind = virtual_kind(it);
+    n = keys == NULL ? NULL : any_keys_len(po, keys);
+    if (n == NULL) {
+        vinfo_xdecref(keys, po);
+        return NULL;
+    }
+    vinfo_incref(n);
+    switch (size_changed(po, it, n)) {
+        case 1:
+            *real = true;
+            /* fall through */
+        case -1:
+            vinfo_decref(n, po);
+            vinfo_decref(keys, po);
+            return NULL;
+    }
+    cc = integer_cmp(po, i, n, Py_GE);
+    vinfo_decref(n, po);
+    if (cc == CC_ERROR || runtime_condition_f(po, cc)) {
+        vinfo_decref(keys, po);
+        return cc == CC_ERROR ? NULL : step_ended(po, it);
+    }
+    assert_nonneg(i);
+    vinfo_incref(i);
+    if (kind != 1) {
+        vinfo_t *key = psyco_get_field_array(po, keys, TUPLE_ITEMS, i);
+        if (key == NULL)
+            goto out;
+        k = owned(po, key);
+        vinfo_decref(key, po);
+    }
+    if (kind != 0 && (w = shaped_value_at(po, d, head, i)) == NULL)
+        goto out;
+    r = step_found(po, it, i, k, w, real);
+    if (r != NULL) {
+        vinfo_incref(i);
+        vinfo_setitem(po, it, iDICTITER_REC, i);
+    }
+out:
+    vinfo_decref(keys, po);
+    vinfo_xdecref(k, po);
+    vinfo_xdecref(w, po);
+    vinfo_decref(i, po);
+    return r;
+}
+
+static vinfo_t *
+real_step(PsycoObject *po, vinfo_t *it, vinfo_t *d, bool *real);
+
+/* a step through compact dict d whose layout is run-time (iter_form's
+   3), in the form its head has now */
+static vinfo_t *
+any_step(PsycoObject *po, vinfo_t *it, vinfo_t *d, bool *real)
+{
+    vinfo_t *head, *r;
+    switch (any_form(po, d, &head)) {
+        case -1:
+            return NULL;
+        case ANY_REAL:
+            return real_step(po, it, d, real);
+        case ANY_TABLE:
+            vinfo_decref(head, po);
+            return table_step(po, it, d, real);
+        case ANY_SHARED:
+            r = shared_step(po, it, d, head, real);
+            break;
+        default:
+            r = shaped_any_step(po, it, d, head, real);
+    }
+    vinfo_decref(head, po);
     return r;
 }
 
@@ -3433,9 +3692,18 @@ dictiter_next(PsycoObject *po, vinfo_t *it, iternextfunc fn)
         case 0:
             goto real;
         case 1:
-            r = is_table_layout(l)  ? table_step(po, it, d, &real)
-                : l->shared != NULL ? shared_step(po, it, d, &real)
-                                    : shaped_step(po, it, d, l, &real);
+            if (is_table_layout(l))
+                r = table_step(po, it, d, &real);
+            else if (l->shared != NULL) {
+                vinfo_t *lay = vinfo_new(CompileTime_New((long)l));
+                r = shared_step(po, it, d, lay, &real);
+                vinfo_decref(lay, po);
+            }
+            else
+                r = shaped_step(po, it, d, l, &real);
+            break;
+        case 3:
+            r = any_step(po, it, d, &real);
             break;
         default:
             r = real_step(po, it, d, &real);
@@ -3504,6 +3772,90 @@ same_word(PsycoObject *po, vinfo_t *a, vinfo_t *b, bool *error)
     return holds(po, cc, error);
 }
 
+/* stepped_get_in's d[key] for table dict d: the table's version the
+   step saw, and the record's entry holding key, every key an exact str */
+static vinfo_t *
+stepped_table(PsycoObject *po, vinfo_t *d, vinfo_t *it, vinfo_t *key)
+{
+    vinfo_t *rec = it->array->items[iDICTITER_REC];
+    vinfo_t *t = table_of(po, d), *uni;
+    bool error = false;
+    if (t == NULL)
+        return NULL;
+    if (!same_word(po,
+                   psyco_get_field_offset(po, t, CDICT_word, DTABLE_VERSION),
+                   item_of(it, iDICTITER_KEYS), &error)) {
+        vinfo_decref(t, po);
+        return error ? NULL : VINFO_OK;
+    }
+    /* every key an exact str */
+    uni = psyco_get_field_offset(po, t, CDICT_word,
+                                 offsetof(le_dict_table_t, unicode));
+    vinfo_decref(t, po);
+    if (uni == NULL)
+        return NULL;
+    if (holds(po, integer_cmp_i(po, uni, 0, Py_EQ), &error) ||
+        !same_word(po, table_word(po, d, rec, 0), key_word(po, key), &error)) {
+        vinfo_decref(uni, po);
+        return error ? NULL : VINFO_OK;
+    }
+    vinfo_decref(uni, po);
+    return table_value(po, d, rec);
+}
+
+/* the same for shared-keys dict d of layout 'lay' (its address, known or
+   run-time): the record's entry, where the dict has it still (entries
+   stay in place, and are only added), holds the key; keys are all exact
+   str */
+static vinfo_t *
+stepped_shared(PsycoObject *po, vinfo_t *d, vinfo_t *it, vinfo_t *key,
+               vinfo_t *lay)
+{
+    vinfo_t *rec = it->array->items[iDICTITER_REC];
+    vinfo_t *n = table_len(po, d);
+    bool error = false;
+    if (n == NULL)
+        return NULL;
+    if (!holds(po, integer_cmp(po, rec, n, Py_LT | COMPARE_UNSIGNED),
+               &error)) {
+        vinfo_decref(n, po);
+        return error ? NULL : VINFO_OK;
+    }
+    vinfo_decref(n, po);
+    if (!same_word(po, table_word(po, d, rec, 0), key_word(po, key), &error))
+        return error ? NULL : VINFO_OK;
+    return shk_value_at(po, d, lay, rec);
+}
+
+/* the same for shaped compact dict d of layout 'head' (run-time): the
+   record's entry, where the layout has it, holds the key */
+static vinfo_t *
+stepped_shaped(PsycoObject *po, vinfo_t *d, vinfo_t *it, vinfo_t *key,
+               vinfo_t *head)
+{
+    vinfo_t *rec = it->array->items[iDICTITER_REC];
+    vinfo_t *keys = any_keys(po, head), *n, *w;
+    bool error = false;
+    n = keys == NULL ? NULL : any_keys_len(po, keys);
+    if (n == NULL) {
+        vinfo_xdecref(keys, po);
+        return NULL;
+    }
+    if (!holds(po, integer_cmp(po, rec, n, Py_LT | COMPARE_UNSIGNED),
+               &error)) {
+        vinfo_decref(n, po);
+        vinfo_decref(keys, po);
+        return error ? NULL : VINFO_OK;
+    }
+    vinfo_decref(n, po);
+    w = psyco_get_field_array(po, keys, TUPLE_ITEMS, rec);
+    vinfo_decref(keys, po);
+    vinfo_incref(key);
+    if (!same_word(po, w, key, &error))
+        return error ? NULL : VINFO_OK;
+    return shaped_value_at(po, d, head, rec);
+}
+
 /* d[key] where iterator 'it' over d may have just given key: the value of
    the entry its last step read, where that entry holds key still, checked
    at run time; VINFO_OK where it doesn't, for the lookup; NULL on an
@@ -3516,12 +3868,14 @@ stepped_get_in(PsycoObject *po, vinfo_t *d, vinfo_t *it, vinfo_t *key)
     le_layout_t *l = NULL;
     vinfo_t *rec = it->array->items[iDICTITER_REC], *w;
     bool error = false;
-    switch (iter_form(po, d, &l)) {
+    int form = iter_form(po, d, &l);
+    switch (form) {
         case -1:
             return NULL;
         case 0:
             return VINFO_OK;
         case 1:
+        case 3:
             break;
         default: {
             vinfo_t *n, *at;
@@ -3595,49 +3949,34 @@ stepped_get_in(PsycoObject *po, vinfo_t *d, vinfo_t *it, vinfo_t *key)
             return w;
         }
     }
-    if (is_table_layout(l)) {
-        vinfo_t *t = table_of(po, d), *uni;
-        if (t == NULL)
-            return NULL;
-        vinfo_incref(t);
-        if (!same_word(
-                po, psyco_get_field_offset(po, t, CDICT_word, DTABLE_VERSION),
-                item_of(it, iDICTITER_KEYS), &error)) {
-            vinfo_decref(t, po);
-            return error ? NULL : VINFO_OK;
+    if (form == 3) {
+        /* the form its head has now; a step of another form left no
+           record this one takes */
+        vinfo_t *head;
+        switch (any_form(po, d, &head)) {
+            case -1:
+                return NULL;
+            case ANY_REAL:
+                return VINFO_OK;
+            case ANY_TABLE:
+                vinfo_decref(head, po);
+                return stepped_table(po, d, it, key);
+            case ANY_SHARED:
+                w = stepped_shared(po, d, it, key, head);
+                break;
+            default:
+                w = stepped_shaped(po, d, it, key, head);
         }
-        /* every key an exact str */
-        uni = psyco_get_field_offset(po, t, CDICT_word,
-                                     offsetof(le_dict_table_t, unicode));
-        vinfo_decref(t, po);
-        if (uni == NULL)
-            return NULL;
-        if (holds(po, integer_cmp_i(po, uni, 0, Py_EQ), &error) ||
-            !same_word(po, table_word(po, d, rec, 0), key_word(po, key),
-                       &error)) {
-            vinfo_decref(uni, po);
-            return error ? NULL : VINFO_OK;
-        }
-        vinfo_decref(uni, po);
-        return table_value(po, d, rec);
+        vinfo_decref(head, po);
+        return w;
     }
+    if (is_table_layout(l))
+        return stepped_table(po, d, it, key);
     if (l->shared != NULL) {
-        /* the record's entry, where the dict has it still (entries stay
-           in place, and are only added), holds the key; keys are all
-           exact str */
-        vinfo_t *n = table_len(po, d);
-        if (n == NULL)
-            return NULL;
-        if (!holds(po, integer_cmp(po, rec, n, Py_LT | COMPARE_UNSIGNED),
-                   &error)) {
-            vinfo_decref(n, po);
-            return error ? NULL : VINFO_OK;
-        }
-        vinfo_decref(n, po);
-        if (!same_word(po, table_word(po, d, rec, 0), key_word(po, key),
-                       &error))
-            return error ? NULL : VINFO_OK;
-        return shk_value_rt(po, d, rec);
+        vinfo_t *lay = vinfo_new(CompileTime_New((long)l));
+        w = stepped_shared(po, d, it, key, lay);
+        vinfo_decref(lay, po);
+        return w;
     }
     {
         /* shaped: the record's entry, where the layout has it, holds the
@@ -3916,11 +4255,25 @@ dict_get(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)
 static vinfo_t *
 dict_length(PsycoObject *po, vinfo_t *mp)
 {
-    if (shk_megamorphic(mp))
-        return psyco_generic_call(
-            po, le_dict_any_len,
-            CfReturnTypeLong | CfNotNegative | CfNoPython | CfNoBlock, "v",
-            mp->array->items[iCOMPACT_BLOCK]);
+    if (shk_megamorphic(mp)) {
+        vinfo_t *head, *keys, *n;
+        switch (any_form(po, mp, &head)) {
+            case -1:
+                return NULL;
+            case ANY_REAL:
+                return psyco_get_field(po, mp, DICT_ma_used);
+            case ANY_SHAPED:
+                keys = any_keys(po, head);
+                vinfo_decref(head, po);
+                if (keys == NULL)
+                    return NULL;
+                n = any_keys_len(po, keys);
+                vinfo_decref(keys, po);
+                return n;
+        }
+        vinfo_decref(head, po);
+        return table_len(po, mp);
+    }
     if (PsycoInstance_IsCompact(mp)) {
         le_layout_t *l;
         int r = PsycoCompact_Check(po, mp, &l);
