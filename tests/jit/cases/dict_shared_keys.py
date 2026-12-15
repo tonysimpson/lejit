@@ -553,6 +553,27 @@ def built_ids_and_gc(n):
     return out
 
 
+def escaping_site(n):
+    # a site whose dicts C code reads makes real dicts after a while; one
+    # beside it whose dicts stay compact goes on; both CPython's to see
+    out = []
+    for i in range(n):
+        d = {k: i for k in NAMES}
+        out.append(json.dumps(d))
+        a = id(d)
+        d[fresh('later')] = [i]
+        out.append((id(d) == a, list(d)[-2:], len(d)))
+        e = {}
+        for k in NAMES[:3]:
+            e[fresh(k)] = i
+        out.append((e['id'], list(e.items())))
+        f = {}
+        f[fresh('x')] = i
+        out.append(pickle.loads(pickle.dumps(f)))
+        out.append(dict(**f))
+    return out
+
+
 CASES = [
     ('json_like', [(5,)], {}),
     ('parsed', [(3,)], {}),
@@ -576,6 +597,7 @@ CASES = [
     ('built_other_keys', [(2,)], {}),
     ('built_errors', [(2,)], {}),
     ('built_ids_and_gc', [(2,)], {}),
+    ('escaping_site', [(80,)], {}),
     ('caps', [(2,)], {}),
     ('many_branches', [(2,)], {}),
     ('threads', [(30,)],
