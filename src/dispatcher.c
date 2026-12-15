@@ -51,7 +51,6 @@
 #include "Objects/pfloatobject.h"
 #include "Objects/plistobject.h"
 #include "Objects/plongobject.h"
-#include "Objects/pstrbuild.h"
 #include "Objects/pfuncobject.h"
 #include "Objects/ptupleobject.h"
 #include "Python/pycompiler.h" /* for pyc_data_xxx() */
@@ -3473,10 +3472,7 @@ psyco_forget_dead_vars(PsycoObject *po, mergepoint_t *mp, bool unfix)
    nor an id int, which would make its object real; nor a compact
    instance, or a link or None, which is no virtual object: it is one
    block, the same in every state, made real only where C code reaches
-   it. Nor a grown str, two run-time words in every state: the value
-   stack or another local often holds it too (the local is dead from a
-   load to the store of 's += x'), and made real, the next append copies
-   the whole string. Nor a value that is or holds a generator pending or
+   it. Nor a value that is or holds a generator pending or
    compiled into a loop, which a loop may still step there
    (psyfunc.c:gen_loop_holds). */
 static bool
@@ -3509,8 +3505,45 @@ made_real_when_dead(vinfo_t *vi)
         vinfo_t *value = vinfo_getitem(vi, iLONG_VALUE);
         return value != NULL && is_compiletime(value->source);
     }
-    return sv != &psyco_computed_float && sv != &psyco_computed_id &&
-           !PsycoUnicode_IsGrown(vi);
+    return sv != &psyco_computed_float && sv != &psyco_computed_id;
+}
+
+/* marks (tmp set to itself) every value 'a' reaches */
+static void
+mark_reached(vinfo_array_t *a)
+{
+    int i;
+    for (i = 0; i < a->count; i++) {
+        vinfo_t *vi = a->items[i];
+        if (vi == NULL || vi->tmp != NULL)
+            continue;
+        vi->tmp = vi;
+        mark_reached(vi->array);
+    }
+}
+
+/* marks every value live state reaches: all of po->vlocals but the dead
+   locals' own slots (the value stack, live locals, the frame's words and
+   inlined callers' levels), and what those values hold */
+static void
+mark_live(PsycoObject *po, const int *dead, int limit)
+{
+    int i, j;
+    clear_tmp_marks(&po->vlocals);
+    for (i = 0; i < po->vlocals.count; i++) {
+        vinfo_t *vi = po->vlocals.items[i];
+        bool either;
+        if (vi == NULL || vi->tmp != NULL)
+            continue;
+        for (j = 0; j < limit; j++)
+            if (i ==
+                INDEX_LOC_LOCALS_PLUS + psyco_dead_local(dead[j], &either))
+                break;
+        if (j < limit)
+            continue;
+        vi->tmp = vi;
+        mark_reached(vi->array);
+    }
 }
 
 /* Past a merge point's cap, a dead local holding a virtual object is made
@@ -3522,7 +3555,14 @@ made_real_when_dead(vinfo_t *vi)
    heads keep one block per combination of what its dead locals held
    (re's parser: a character set's list and its bound append method,
    kept after use). Not before the cap: making real costs an allocation
-   on every pass, which a small hot loop would pay.
+   on every pass, which a small hot loop would pay. Nor a value live
+   state still holds (the value stack, from the load to the store of
+   's += x', a live local, or something a live value holds): it stays in
+   every state through that holder, so making it real joins nothing, and
+   it would change the live value too (made real, a grown str's next
+   append copies the whole string). The dead local keeps it as it is,
+   and a frame reader builds it from the call's record, as it does for
+   every virtual a dead local keeps before the cap.
    Making real can emit a call with an error check, a respawn point, so a
    replay must decide the same: only blocks made after the merge point
    reached its cap do it (mp->real_from, read by the block's serial,
@@ -3532,33 +3572,52 @@ DEFINEFN
 bool
 psyco_make_dead_virtuals_real(PsycoObject *po, mergepoint_t *mp)
 {
-    int i, limit;
+    int i, n = 0, limit;
+    bool ok = true;
+    vinfo_array_t *made;
     const int *dead = mp_dead(mp, &limit);
     if (mp->real_from == 0 || psyco_block_serial(po) + 1 < mp->real_from)
         return true;
     for (i = 0; i < limit; i++) {
         bool either;
+        if (made_real_when_dead(
+                LOC_LOCALS_PLUS[psyco_dead_local(dead[i], &either)]))
+            break;
+    }
+    if (i == limit)
+        return true;
+    /* chosen from the marks before anything is made real, which may
+       walk with marks of its own */
+    mark_live(po, dead, limit);
+    made = array_new(limit);
+    for (i = 0; i < limit; i++) {
+        bool either;
         vinfo_t *vi = LOC_LOCALS_PLUS[psyco_dead_local(dead[i], &either)];
+        if (made_real_when_dead(vi) && vi->tmp == NULL) {
+            vinfo_incref(vi);
+            made->items[n++] = vi;
+        }
+    }
+    clear_tmp_marks(&po->vlocals);
+    for (i = 0; i < n && ok; i++) {
+        vinfo_t *vi = made->items[i];
+        /* two dead locals may hold one value */
         if (!made_real_when_dead(vi))
             continue;
         if (PsycoInstance_IsVirtual(vi)) {
             vinfo_array_t *a = array_new(1);
-            int r;
             vinfo_incref(vi);
             a->items[0] = vi;
-            r = PsycoInstance_MakeCompact(po, a);
+            ok = PsycoInstance_MakeCompact(po, a) >= 0;
             array_delete(a, po);
-            if (r < 0)
-                return false;
         }
-        else if (PsycoList_IsVirtual(vi)) {
-            if (!PsycoList_Compact(po, vi))
-                return false;
-        }
-        else if (!compute_vinfo(vi, po))
-            return false;
+        else if (PsycoList_IsVirtual(vi))
+            ok = PsycoList_Compact(po, vi);
+        else
+            ok = compute_vinfo(vi, po);
     }
-    return true;
+    array_delete(made, po);
+    return ok;
 }
 
 /* The return address stays where the call pushed it: a state may only
