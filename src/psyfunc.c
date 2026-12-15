@@ -34,6 +34,7 @@
 #include "Objects/ptupleobject.h"
 #include "Objects/ptypeobject.h"
 #include "Objects/punicodeobject.h"
+#include "Objects/pstrbuild.h"
 #include "Python/frames.h"
 #include "Python/pyruntime.h"
 #include "Python/genreal.h"
@@ -2005,7 +2006,11 @@ args_settle(PsycoObject *po, vinfo_array_t *a, bool (*spared)(vinfo_t *),
                       ? sv->nested_weight[NWI_NORMAL]
                       : sv->nested_weight[NWI_FUNCALL];
             if (nw <= 0) {
-                if (!PsycoCompact_Ready(po, vi))
+                /* a str made for the call goes real: a block made in this
+                   instruction has a layout only read at run time, which
+                   the callee would promote */
+                if (PsycoStr_Keepable(vi) ? !compute_vinfo(vi, po)
+                                          : !PsycoCompact_Ready(po, vi))
                     return false;
                 continue;
             }

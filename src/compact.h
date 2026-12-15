@@ -424,6 +424,8 @@ le_block_current(le_compact_t *c);
 /* blocks moved to a wider layout (le_block_move), blocks made real
    (le_compact_real), and blocks C code made (LeBlock_New), for tests */
 EXTERNVAR long le_stat_block_moves, le_stat_blocks_real, le_stat_blocks_made;
+/* str blocks made, and strs kept found in the str table instead */
+EXTERNVAR long le_stat_str_blocks[2];
 /* finalisers run on a dying block, and on the real object made of one
    (compact.c:final_free) */
 EXTERNVAR long le_stat_dels_on_block, le_stat_dels_made_real;
@@ -941,11 +943,50 @@ le_shared_keys_find(le_dict_keys_t *k, PyObject *key);
 EXTERNFN int
 le_shared_to_table(le_compact_t *c);
 /* the str of the n bytes of UTF-8 at s, a new reference: for a short
-   ASCII key the key cache's, interned and hashed, the same object each
-   time while the cache keeps it (as the keys objects' keys are); else a
+   ASCII key the str table's, made real and hashed, the same object each
+   time while the table keeps it (as the keys objects' keys are); else a
    new str. NULL with an exception. For C code giving keys as bytes. */
 EXTERNFN PyObject *
 le_key_utf8(const char *s, Py_ssize_t n);
+
+/* A str block: a str laid out as CPython lays out a compact str (its
+   header, then its characters and their NUL) in a block's words after
+   its head, count and id, so that C code that keeps nothing (LeJIT's own
+   helpers) reads it in place as a str: its borrowed face, LE_STR_FACE.
+   The face's count is pinned (an immortal's, or a large one where objects
+   aren't immortal), and only the block's free frees it. Its hash is
+   CPython's, cached in the face as CPython caches it. Made real (other C,
+   id()), it is copied once into a real str, which the block then forwards
+   to for good, keeping its characters, so the face stays readable for the
+   block's life. A face is given only to C that keeps nothing and writes
+   nothing into it but its hash (no UTF-8 form). It holds no reference;
+   blocks of each size have a layout of their own (le_layout_words).
+   le_str_block_fits: whether a str of 'len' characters, the widest
+   'maxchar', is made a block (at most LE_STR_BLOCK_BYTES_MAX bytes).
+   le_str_block_new: a block for such a str, its header written but not
+   its characters; NULL with a MemoryError. le_str_kept: block b (taken),
+   its characters written, as the word a holder keeps, a new reference: the
+   str table's equal str where it has one (b freed), else b, entered in the
+   table where its kind and length are the table's.
+   The str table (compact.c) holds one str of each short Latin-1 value seen
+   recently (LE_STR_TABLE_LEN_MIN to LE_STR_TABLE_LEN_MAX characters), a
+   real str or a str block, holding a reference to it; an entry taking a
+   slot lets go of the one there. le_str_table_seed: str constant s
+   entered, so that equal strs compiled code makes are s. */
+#define LE_STR_FACE(c) ((PyObject *)(c)->slots)
+#define LE_STR_BLOCK(face) \
+    ((le_compact_t *)((char *)(face) - offsetof(le_compact_t, slots)))
+#define LE_STR_BLOCK_BYTES_MAX 512
+#define LE_STR_TABLE_LEN_MIN 2
+#define LE_STR_TABLE_LEN_MAX 40
+EXTERNFN bool
+le_str_block_fits(Py_ssize_t len, Py_UCS4 maxchar);
+EXTERNFN le_compact_t *
+le_str_block_new(Py_ssize_t len, Py_UCS4 maxchar);
+EXTERNFN uintptr_t
+le_str_kept(le_compact_t *b);
+EXTERNFN void
+le_str_table_seed(PyObject *s);
 /* A dict compiled code holds as compact, at a site that sees too many
    layouts to promote them, in any form, or made real by C code.
    le_dict_any_store: d[key] = value word w of format 'kind' (borrowed),

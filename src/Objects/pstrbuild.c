@@ -57,10 +57,13 @@ enum {
 #define PART_KIND 15
 #define PART_WHOLE 16  /* the part may be the result itself */
 #define PART_FORMAT 32 /* on the first: a format's result (unicode_result) */
+/* a PART_STR that is a str block's borrowed face (pobject.h:PsycoStr_Face):
+   as the result itself, its block is */
+#define PART_FACE 64
 #define PARTS_MAX 32
 
 typedef struct {
-    int tag, whole, format;
+    int tag, whole, format, face;
     PyObject *obj;
     Py_ssize_t start, len;
     long word;
@@ -86,6 +89,7 @@ parts_parse(long n, const long *w, part_t *p)
         p->tag = (int)(tag & PART_KIND);
         p->whole = (tag & PART_WHOLE) != 0;
         p->format = (tag & PART_FORMAT) != 0;
+        p->face = (tag & PART_FACE) != 0;
         p->made = NULL;
         p->start = 0;
         p->f = NULL;
@@ -461,7 +465,7 @@ str_build_simple(long n, const long *w, PyObject **res)
                 m = 127;
             continue;
         }
-        if (tag != PART_STR)
+        if (tag != PART_STR || (w[2 * i] & PART_FACE))
             return 0;
         o = (PyObject *)w[2 * i + 1];
         dp[i] = NULL;
@@ -521,7 +525,9 @@ sole_result(part_t *sole)
 {
     PyObject *r = NULL;
     if (sole != NULL && sole->whole) {
-        if (sole->tag == PART_STR) {
+        if (sole->tag == PART_STR && sole->face)
+            r = le_compact_real(LE_STR_BLOCK(sole->obj));
+        else if (sole->tag == PART_STR) {
             r = sole->obj;
             Py_INCREF(r);
         }
@@ -555,6 +561,41 @@ cimpl_str_build(long n, const long *w)
 done:
     parts_release(p, n);
     return res;
+}
+
+/* the word of the str the parts make, kept (pstrbuild.h:PsycoStr_Keep):
+   a str block, or the str table's equal str; a real str where it is no
+   block (too long, or one character, or empty) or is one of the parts
+   itself; a new reference, 0 with an exception */
+static uintptr_t
+cimpl_str_keep(long n, const long *w)
+{
+    part_t p[PARTS_MAX], *sole;
+    Py_ssize_t sz;
+    Py_UCS4 maxchar;
+    uintptr_t r = 0;
+    le_compact_t *b;
+    parts_parse(n, w, p);
+    if (str_parts_load(p, n, &sz, &maxchar, &sole) < 0)
+        goto done;
+    if (sole != NULL && sole->whole && sole->tag == PART_STR && sole->face) {
+        r = (uintptr_t)LE_STR_BLOCK(sole->obj) | LE_COMPACT_TAG;
+        Le_INCREF(r);
+        goto done;
+    }
+    if ((r = (uintptr_t)sole_result(sole)) != 0)
+        goto done;
+    if (sz < 2 || !le_str_block_fits(sz, maxchar)) {
+        r = (uintptr_t)cimpl_str_build(n, w);
+        goto done;
+    }
+    if ((b = le_str_block_new(sz, maxchar)) == NULL)
+        goto done;
+    str_parts_write(LE_STR_FACE(b), 0, p, n);
+    r = le_str_kept(b);
+done:
+    parts_release(p, n);
+    return r;
 }
 
 static Py_ssize_t
@@ -1142,7 +1183,8 @@ parts_whole(vinfo_t *v)
 
 /* the words one part 'p' is passed as, appended to a */
 static void
-part_words(vinfo_t *p, bool whole, long format, vinfo_array_t **a, int *nw)
+part_words(PsycoObject *po, vinfo_t *p, bool whole, long format,
+           vinfo_array_t **a, int *nw)
 {
     vinfo_t *w[5], *own = NULL;
     long tag;
@@ -1207,6 +1249,13 @@ part_words(vinfo_t *p, bool whole, long format, vinfo_array_t **a, int *nw)
         w[k++] = p->array->items[iBUF_OBJ];
         w[k++] = p->array->items[iUNICODE_LENGTH];
     }
+    else if (PsycoInstance_IsCompact(p) &&
+             Psyco_KnownType(p) == &PyUnicode_Type &&
+             (own = PsycoStr_Face(po, p)) != NULL) {
+        /* a str block read in place */
+        tag = PART_STR | PART_FACE | (whole ? PART_WHOLE : 0);
+        w[k++] = own;
+    }
     else {
         tag = PART_STR | (whole ? PART_WHOLE : 0);
         w[k++] = p;
@@ -1224,7 +1273,7 @@ part_words(vinfo_t *p, bool whole, long format, vinfo_array_t **a, int *nw)
 /* the words of v (a parts virtual, a single part or a str), a new array of
    exactly them, and the count of parts in *n */
 static vinfo_array_t *
-words_of(vinfo_t *v, long *n)
+words_of(PsycoObject *po, vinfo_t *v, long *n)
 {
     vinfo_array_t *a = array_new(8), *r;
     int nw = 0, i;
@@ -1232,14 +1281,14 @@ words_of(vinfo_t *v, long *n)
         long whole = parts_whole(v);
         *n = parts_count(v);
         for (i = 0; i < *n; i++)
-            part_words(v->array->items[iPARTS_FIRST + i], (whole >> i) & 1,
+            part_words(po, v->array->items[iPARTS_FIRST + i], (whole >> i) & 1,
                        i == 0 && (whole & PARTS_FORMAT) ? PART_FORMAT : 0, &a,
                        &nw);
     }
     else {
         /* a field alone is a format's whole result */
         *n = 1;
-        part_words(v, is_field(v), is_field(v) ? PART_FORMAT : 0, &a, &nw);
+        part_words(po, v, is_field(v), is_field(v) ? PART_FORMAT : 0, &a, &nw);
     }
     r = array_new(nw);
     for (i = 0; i < nw; i++) r->items[i] = a->items[i];
@@ -1252,7 +1301,7 @@ static vinfo_t *
 parts_call(PsycoObject *po, void *fn, int flags, vinfo_t *v, vinfo_t *extra)
 {
     long n;
-    vinfo_array_t *a = words_of(v, &n);
+    vinfo_array_t *a = words_of(po, v, &n);
     vinfo_t *r;
     /* the words go as one array: a collection inside the call can walk
        the frame, so it takes no stack arguments (x64/iencoding.c) */
@@ -1264,6 +1313,25 @@ parts_call(PsycoObject *po, void *fn, int flags, vinfo_t *v, vinfo_t *extra)
                                a);
     array_delete(a, po);
     return r;
+}
+
+DEFINEFN
+bool
+PsycoStr_Keepable(vinfo_t *v)
+{
+    /* one shared with a callee is one object for both, made once */
+    return (is_strparts(v) || is_decimal(v) || is_field(v) ||
+            PsycoUnicode_ViewKeepable(v)) &&
+           !psyco_vshared(v);
+}
+
+DEFINEFN
+bool
+PsycoStr_Keep(PsycoObject *po, vinfo_t *v)
+{
+    vinfo_t *w = parts_call(po, cimpl_str_keep,
+                            CfReturnTypePtr | CfPyErrIfNull, v, NULL);
+    return w != NULL && PsycoCompact_BecomeWord(po, v, w, &PyUnicode_Type);
 }
 
 static bool
@@ -1730,7 +1798,7 @@ strbuf_append(PsycoObject *po, vinfo_t *obj, vinfo_t *alen, parts_t *P,
     a = array_new(8);
     n = P->n - first;
     for (i = first; i < P->n; i++)
-        part_words(P->items[i], (P->whole >> i) & 1, 0, &a, &nw);
+        part_words(po, P->items[i], (P->whole >> i) & 1, 0, &a, &nw);
     w = array_new(nw);
     for (i = 0; i < nw; i++) w->items[i] = a->items[i];
     array_release(a);

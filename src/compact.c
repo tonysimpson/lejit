@@ -396,7 +396,8 @@ block_links(le_compact_t *c, void (*see)(uintptr_t, void *), void *arg)
 /* what each type's blocks are (le_storage_t), below */
 static const le_storage_t instance_storage, tuple_storage, list_storage,
     set_storage, dict_storage, dict_table_storage, dict_shared_storage,
-    function_storage, weakref_storage;
+    function_storage, weakref_storage, str_storage;
+static const le_block_ops_t str_block_ops;
 
 /*** The cycle finder ***/
 
@@ -1391,6 +1392,8 @@ storage_of(PyTypeObject *tp, PyObject *keys)
         return &function_storage;
     if (tp == &_PyWeakref_RefType)
         return &weakref_storage;
+    if (tp == &PyUnicode_Type)
+        return &str_storage;
     return &instance_storage;
 }
 
@@ -1450,7 +1453,7 @@ has_formats(PyTypeObject *tp)
 {
     return tp != &PyTuple_Type && tp != &PyList_Type && tp != &PySet_Type &&
            tp != &PyFrozenSet_Type && tp != &PyFunction_Type &&
-           tp != &_PyWeakref_RefType;
+           tp != &_PyWeakref_RefType && tp != &PyUnicode_Type;
 }
 
 /* the class of layouts of tp and keys, made where 'make'; NULL where
@@ -1829,6 +1832,7 @@ DEFINEVAR long le_stat_block_moves = 0;
 DEFINEVAR long le_stat_dels_on_block = 0, le_stat_dels_made_real = 0;
 DEFINEVAR long le_stat_blocks_real = 0;
 DEFINEVAR long le_stat_blocks_made = 0;
+DEFINEVAR long le_stat_str_blocks[2];
 DEFINEVAR long le_stat_shared_dicts[3];
 #endif
 
@@ -2696,7 +2700,8 @@ real_of(le_compact_t *c, le_fill_t *f)
        real before itself (genreal.c:le_gen_make_real) */
     if (c->head & LE_COMPACT_TAG)
         return r;
-    LE_STAT(le_stat_blocks_real++);
+    /* a str block made real for C is no container made real */
+    LE_STAT(le_stat_blocks_real += layout->ops != &str_block_ops);
     /* the block keeps this reference: compact instances that refer to it
        find the real object through it */
     head_real(c, layout, r);
@@ -6467,6 +6472,154 @@ _Static_assert(offsetof(le_dict_shared_t, used) ==
 static le_dict_shared_t shared_none;
 
 /* Free-threaded builds change a keys object under this lock */
+/* exact strs a and b, ready, equal */
+static inline bool
+shared_str_same(PyObject *a, PyObject *b)
+{
+    return a == b || le_unicode_eq(a, b);
+}
+
+/*** Str blocks (compact.h:le_str_block_new) ***/
+
+/* the layout of str blocks of each size in words, made as first wanted */
+#define STR_BLOCK_WORDS_MAX ((LE_STR_BLOCK_BYTES_MAX - 24) / 8)
+static le_layout_t *str_layouts[STR_BLOCK_WORDS_MAX + 1];
+/* the count word every block's str has: an immortal's, or a large one */
+static Py_ssize_t str_pinned_count;
+
+static PyObject *
+str_block_real(le_compact_t *c);
+
+/* a str block's words are its own (str_block_ops): no part, no face to
+   fill */
+static const le_storage_t str_storage = {.slots = false};
+
+static void
+str_block_refs(le_compact_t *c, void (*give)(PyObject *))
+{
+    (void)c;
+    (void)give;
+}
+
+static void
+str_block_close(le_compact_t *c)
+{
+    (void)c;
+}
+
+static const le_block_ops_t str_block_ops = {str_block_refs, str_block_close,
+                                             str_block_real};
+
+/* the words a str of 'len' characters of 'kind' takes in a block, after
+   its head, count and id: CPython's compact header, the characters and
+   their NUL */
+static inline Py_ssize_t
+str_block_words(Py_ssize_t len, int kind, bool ascii)
+{
+    size_t header =
+        ascii ? sizeof(PyASCIIObject) : sizeof(PyCompactUnicodeObject);
+    return (Py_ssize_t)((header + (size_t)(len + 1) * kind + 7) / 8);
+}
+
+DEFINEFN bool
+le_str_block_fits(Py_ssize_t len, Py_UCS4 maxchar)
+{
+    int kind = maxchar < 256 ? 1 : maxchar < 65536 ? 2 : 4;
+    return len >= 0 && len <= LE_STR_BLOCK_BYTES_MAX &&
+           str_block_words(len, kind, maxchar < 128) <= STR_BLOCK_WORDS_MAX;
+}
+
+static le_layout_t *
+str_layout(Py_ssize_t nwords)
+{
+    le_layout_t *l = str_layouts[nwords];
+    if (l != NULL)
+        return l;
+    if (str_pinned_count == 0) {
+#if LE_HAS_IMMORTAL_OBJECTS
+        str_pinned_count = Py_None->ob_refcnt;
+#else
+        str_pinned_count = PY_SSIZE_T_MAX / 2;
+#endif
+    }
+    l = le_layout_words(&PyUnicode_Type, nwords, &str_block_ops);
+    if (l == NULL)
+        return NULL;
+    /* it holds no reference and nothing runs as it goes */
+    l->closes = false;
+    l->raw = block_size(l);
+    str_layouts[nwords] = l;
+    return l;
+}
+
+DEFINEFN le_compact_t *
+le_str_block_new(Py_ssize_t len, Py_UCS4 maxchar)
+{
+    int kind = maxchar < 256 ? 1 : maxchar < 65536 ? 2 : 4;
+    bool ascii = maxchar < 128;
+    le_layout_t *l;
+    le_compact_t *c;
+    PyASCIIObject *s;
+    void *data;
+    if (!le_str_block_fits(len, maxchar)) {
+        PyErr_NoMemory();
+        return NULL;
+    }
+    if ((l = str_layout(str_block_words(len, kind, ascii))) == NULL)
+        return NULL;
+    if (!heap_ready)
+        heap_init();
+    if ((c = le_block_alloc(l->cls)) == NULL)
+        return NULL;
+    c->id = 0;
+    c->head = (uintptr_t)l;
+    c->meta = 1;
+    s = (PyASCIIObject *)LE_STR_FACE(c);
+    /* as PyUnicode_New writes a compact str's header */
+    memset(s, 0,
+           ascii ? sizeof(PyASCIIObject) : sizeof(PyCompactUnicodeObject));
+    ((PyObject *)s)->ob_refcnt = str_pinned_count;
+    ((PyObject *)s)->ob_type = &PyUnicode_Type;
+    s->length = len;
+    s->hash = -1;
+    s->state.kind = kind;
+    s->state.compact = 1;
+    s->state.ascii = ascii;
+#if LE_HAS_STR_WSTR
+    s->state.ready = 1;
+#endif
+    data = ascii ? (void *)(s + 1) : (void *)((PyCompactUnicodeObject *)s + 1);
+#if LE_HAS_STR_WSTR
+    /* a wchar_t form shares the characters where it is as wide */
+    if (kind == sizeof(wchar_t)) {
+        s->wstr = (wchar_t *)data;
+        ((PyCompactUnicodeObject *)s)->wstr_length = len;
+    }
+#endif
+    PyUnicode_WRITE(kind, data, len, 0);
+    return c;
+}
+
+/* block c's real object: a copy of its str, its hash kept */
+static PyObject *
+str_block_real(le_compact_t *c)
+{
+    PyObject *s = LE_STR_FACE(c), *r;
+    Py_ssize_t len = PyUnicode_GET_LENGTH(s);
+    int kind = PyUnicode_KIND(s);
+    r = PyUnicode_New(len, PyUnicode_IS_ASCII(s) ? 127
+                           : kind == 1           ? 255
+                           : kind == 2           ? 65535
+                                                 : 0x10FFFF);
+    if (r == NULL)
+        return NULL;
+    memcpy(PyUnicode_DATA(r), PyUnicode_DATA(s), (size_t)len * kind);
+    ((PyASCIIObject *)r)->hash = ((PyASCIIObject *)s)->hash;
+    return r;
+}
+
+/*** The str table (compact.h:le_str_kept) ***/
+
 #ifdef Py_GIL_DISABLED
 static PyMutex shared_lock;
 #define SHARED_LOCK() PyMutex_Lock(&shared_lock)
@@ -6476,25 +6629,18 @@ static PyMutex shared_lock;
 #define SHARED_UNLOCK() ((void)0)
 #endif
 
-/* exact strs a and b, ready, equal */
-static inline bool
-shared_str_same(PyObject *a, PyObject *b)
-{
-    return a == b || le_unicode_eq(a, b);
-}
-
-/* The key cache: one str for each short ASCII key seen recently, shared
-   by every keys object and dict that takes its keys from it, interned
-   and with its hash taken, so a key given again is neither made nor
-   hashed again and is found by identity where code names it as a
-   constant. Direct-mapped by a hash of the key's bytes, as orjson's is:
-   a key taking a slot lets go of the one there. */
-#define KEY_CACHE_SIZE 1024
-#define KEY_CACHE_LEN_MAX 64
-static PyObject *key_cache[KEY_CACHE_SIZE];
+/* One str for each short Latin-1 str seen recently: those compiled code
+   kept, the str constants it names, and the keys of keys objects and of
+   C code giving keys as bytes; so equal strs are one object while the
+   table holds it, hashed once and made real once. Each entry is a word,
+   a real str or a str block, tagged, which the table holds a reference
+   to. Direct-mapped by a cheap hash of the characters, as orjson's key
+   cache is: an entry taking a slot lets go of the one there. */
+#define STR_TABLE_SIZE 1024
+static uintptr_t str_table[STR_TABLE_SIZE];
 
 static inline size_t
-key_cache_slot(const char *s, Py_ssize_t n)
+str_table_slot(const Py_UCS1 *s, Py_ssize_t n)
 {
     uint64_t h = (uint64_t)n * 0x9E3779B97F4A7C15ull, x;
     for (; n >= 8; n -= 8, s += 8) {
@@ -6502,31 +6648,138 @@ key_cache_slot(const char *s, Py_ssize_t n)
         h = (h ^ x) * 0x9E3779B97F4A7C15ull;
         h ^= h >> 29;
     }
-    for (x = 0; n > 0; n--) x = (x << 8) | (unsigned char)s[n - 1];
+    for (x = 0; n > 0; n--) x = (x << 8) | s[n - 1];
     h = (h ^ x) * 0x9E3779B97F4A7C15ull;
-    return (size_t)(h >> 54) & (KEY_CACHE_SIZE - 1);
+    return (size_t)(h >> 54) & (STR_TABLE_SIZE - 1);
 }
 
-/* the str of the n ASCII bytes at s: the cache's where it holds it; else
-   made, interned and hashed, and kept in the cache. Borrowed; NULL with
-   an exception. */
-static PyObject *
-key_cache_take(const char *s, Py_ssize_t n)
+/* the str word w stands for, read in place */
+static inline PyObject *
+str_word_face(uintptr_t w)
 {
-    size_t i = key_cache_slot(s, n);
-    PyObject *k = key_cache[i];
-    if (k != NULL && PyUnicode_GET_LENGTH(k) == n &&
-        memcmp(PyUnicode_DATA(k), s, n) == 0)
+    return w & LE_COMPACT_TAG
+               ? LE_STR_FACE((le_compact_t *)(w - LE_COMPACT_TAG))
+               : (PyObject *)w;
+}
+
+/* the entry at slot i where it is the n Latin-1 characters at s, else 0 */
+static inline uintptr_t
+str_table_match(size_t i, const Py_UCS1 *s, Py_ssize_t n)
+{
+    uintptr_t w = str_table[i];
+    PyObject *o;
+    if (w == 0)
+        return 0;
+    o = str_word_face(w);
+    return PyUnicode_GET_LENGTH(o) == n && PyUnicode_KIND(o) == 1 &&
+                   memcmp(PyUnicode_DATA(o), s, n) == 0
+               ? w
+               : 0;
+}
+
+/* slot i's entry replaced by w, whose reference the table takes */
+static inline void
+str_table_put(size_t i, uintptr_t w)
+{
+    uintptr_t old = str_table[i];
+    str_table[i] = w;
+    if (old & LE_COMPACT_TAG)
+        Le_DECREF(old);
+    else if (old != 0)
+        Py_DECREF((PyObject *)old);
+}
+
+/* the word w, a new reference */
+static inline uintptr_t
+str_word_ref(uintptr_t w)
+{
+    if (w & LE_COMPACT_TAG)
+        le_compact_count(w);
+    else
+        Py_INCREF((PyObject *)w);
+    return w;
+}
+
+DEFINEFN uintptr_t
+le_str_kept(le_compact_t *b)
+{
+    PyObject *s = LE_STR_FACE(b);
+    Py_ssize_t n = PyUnicode_GET_LENGTH(s);
+    const Py_UCS1 *data;
+    uintptr_t w;
+    size_t i;
+    if (PyUnicode_KIND(s) != 1 || n < LE_STR_TABLE_LEN_MIN ||
+        n > LE_STR_TABLE_LEN_MAX) {
+        LE_STAT(le_stat_str_blocks[0]++);
+        return (uintptr_t)b | LE_COMPACT_TAG;
+    }
+    data = PyUnicode_1BYTE_DATA(s);
+    SHARED_LOCK();
+    i = str_table_slot(data, n);
+    if ((w = str_table_match(i, data, n)) != 0) {
+        LE_STAT(le_stat_str_blocks[1]++);
+        w = str_word_ref(w);
+        SHARED_UNLOCK();
+        /* nothing but this frame saw b */
+        b->meta = 0;
+        block_release(b, LAYOUT_OF(b));
+        return w;
+    }
+    LE_STAT(le_stat_str_blocks[0]++);
+    b->meta++;
+    str_table_put(i, (uintptr_t)b | LE_COMPACT_TAG);
+    SHARED_UNLOCK();
+    return (uintptr_t)b | LE_COMPACT_TAG;
+}
+
+DEFINEFN void
+le_str_table_seed(PyObject *s)
+{
+    Py_ssize_t n;
+    size_t i;
+    if (!PyUnicode_CheckExact(s) || !PyUnicode_IS_COMPACT(s) ||
+        PyUnicode_KIND(s) != 1 ||
+        (n = PyUnicode_GET_LENGTH(s)) < LE_STR_TABLE_LEN_MIN ||
+        n > LE_STR_TABLE_LEN_MAX)
+        return;
+    SHARED_LOCK();
+    i = str_table_slot(PyUnicode_1BYTE_DATA(s), n);
+    if (str_table[i] != (uintptr_t)s) {
+        Py_INCREF(s);
+        str_table_put(i, (uintptr_t)s);
+    }
+    SHARED_UNLOCK();
+}
+
+/* the real str of the n Latin-1 characters at s, at most KEY_LEN_MAX:
+   the table's, made real where it is a block; else made, hashed, and
+   kept in the table. Borrowed; NULL with an exception. For keys, whose
+   hash is wanted. */
+#define KEY_LEN_MAX 64
+static PyObject *
+str_table_real(const Py_UCS1 *s, Py_ssize_t n, Py_UCS4 maxchar)
+{
+    size_t i = str_table_slot(s, n);
+    uintptr_t w = str_table_match(i, s, n);
+    PyObject *k;
+    if (w != 0 && !(w & LE_COMPACT_TAG))
+        return (PyObject *)w;
+    if (w != 0) {
+        /* the block holds its real object from now on */
+        if ((k = le_compact_real((le_compact_t *)(w - LE_COMPACT_TAG))) ==
+            NULL)
+            return NULL;
+        Py_DECREF(k);
         return k;
-    if ((k = PyUnicode_New(n, 127)) == NULL)
+    }
+    if ((k = PyUnicode_New(n, maxchar)) == NULL)
         return NULL;
     memcpy(PyUnicode_DATA(k), s, n);
-    PyUnicode_InternInPlace(&k);
     if (PyObject_Hash(k) == -1) {
         Py_DECREF(k);
         return NULL;
     }
-    Py_XSETREF(key_cache[i], k);
+    str_table_put(i, (uintptr_t)k);
     return k;
 }
 
@@ -6546,9 +6799,9 @@ DEFINEFN PyObject *
 le_key_utf8(const char *s, Py_ssize_t n)
 {
     PyObject *k;
-    if (n <= KEY_CACHE_LEN_MAX && bytes_ascii(s, n)) {
+    if (n >= 2 && n <= KEY_LEN_MAX && bytes_ascii(s, n)) {
         SHARED_LOCK();
-        k = key_cache_take(s, n);
+        k = str_table_real((const Py_UCS1 *)s, n, 127);
         Py_XINCREF(k);
         SHARED_UNLOCK();
         return k;
@@ -6733,10 +6986,12 @@ keys_add(le_dict_keys_t *k, PyObject *key, Py_hash_t hash, PyObject *copy)
         Py_INCREF(key);
         copy = key;
     }
-    else if (PyUnicode_IS_COMPACT_ASCII(key) &&
-             PyUnicode_GET_LENGTH(key) <= KEY_CACHE_LEN_MAX) {
-        if ((copy = key_cache_take(PyUnicode_DATA(key),
-                                   PyUnicode_GET_LENGTH(key))) == NULL)
+    else if (PyUnicode_IS_COMPACT(key) && PyUnicode_KIND(key) == 1 &&
+             PyUnicode_GET_LENGTH(key) >= 2 &&
+             PyUnicode_GET_LENGTH(key) <= KEY_LEN_MAX) {
+        if ((copy = str_table_real(
+                 PyUnicode_1BYTE_DATA(key), PyUnicode_GET_LENGTH(key),
+                 PyUnicode_IS_ASCII(key) ? 127 : 255)) == NULL)
             return -1;
         Py_INCREF(copy);
     }

@@ -59,6 +59,16 @@ PsycoUnicode_BuiltItem(PsycoObject *po, vinfo_t *v, vinfo_t *i);
 EXTERNFN vinfo_t *
 PsycoBytes_BuiltLength(PsycoObject *po, vinfo_t *v);
 
+/* A str compiled code made and keeps (stored, returned, passed on):
+   PsycoStr_Keepable, whether virtual v is one that PsycoStr_Keep makes as
+   a str block or the str table's (compact.h:le_str_kept); PsycoStr_Keep,
+   v made so (compact, or real where it is too long to be a block, or is
+   the table's real str or one of the parts itself); false on an error */
+EXTERNFN bool
+PsycoStr_Keepable(vinfo_t *v);
+EXTERNFN bool
+PsycoStr_Keep(PsycoObject *po, vinfo_t *v);
+
 /* lejit._core._join(sep, x): sep.join(x) for a str or bytes sep, which
    the join standins call, so that compiled code reaches the joins' own
    compiling (a call of the unbound method would not) */

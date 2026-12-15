@@ -225,11 +225,12 @@ make_view(PsycoObject *po, vinfo_t *v, bool shared)
                                items[iVIEW_ALIAS_LEN]);
         goto done;
     }
-    if (parent == NULL || (is_virtualtime(parent->source) &&
-                           !psyco_vshared(parent) && parent->refcount == 1))
+    /* a parent kept as a str block since is no view any more */
+    if (parent == NULL ||
+        (is_view(parent) && !psyco_vshared(parent) && parent->refcount == 1))
         ; /* the root */
-    else if (is_virtualtime(parent->source) && !psyco_vshared(parent) &&
-             !shared && parent->array->items[iVIEW_PARENT] == NULL &&
+    else if (is_view(parent) && !psyco_vshared(parent) && !shared &&
+             parent->array->items[iVIEW_PARENT] == NULL &&
              vinfo_getitem(parent, iVIEW_ALIAS) == NULL)
         alias_of = parent;
     else {
@@ -282,7 +283,7 @@ direct_compute_view(vinfo_t *v, char *data)
 {
     vinfo_t *parent = vinfo_getitem(v, iVIEW_PARENT);
     vinfo_t *alias = vinfo_getitem(v, iVIEW_ALIAS);
-    int real_parent = parent != NULL && !is_virtualtime(parent->source);
+    int real_parent = parent != NULL && !is_view(parent);
     PyObject *base, *r;
     Py_ssize_t start, len;
     len = direct_read_vinfo(vinfo_getitem(v, iUNICODE_LENGTH), data);
@@ -2052,6 +2053,14 @@ PsycoUnicode_ForceKey(PsycoObject *po, vinfo_t *v)
 
 DEFINEFN
 bool
+PsycoUnicode_ViewKeepable(vinfo_t *v)
+{
+    return is_view(v) && v->array->items[iVIEW_PARENT] == NULL &&
+           vinfo_getitem(v, iVIEW_ALIAS) == NULL;
+}
+
+DEFINEFN
+bool
 PsycoUnicode_KeyParts(vinfo_t *v, vinfo_t **root, vinfo_t **start,
                       vinfo_t **len, long *map)
 {
@@ -2877,6 +2886,47 @@ check_case_map(void)
         }
 }
 
+/* compares, len() and 'in' of str blocks read them in place, through
+   their borrowed faces (pobject.h:PsycoStr_Face) */
+static vinfo_t *
+face_richcompare(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op)
+{
+    vinfo_t *fv = PsycoStr_Face(po, v), *fw, *r = NULL;
+    if (fv == NULL)
+        return NULL;
+    if ((fw = PsycoStr_Face(po, w)) != NULL) {
+        r = punicode_richcompare(po, fv, fw, op);
+        vinfo_decref(fw, po);
+    }
+    vinfo_decref(fv, po);
+    return r;
+}
+
+static vinfo_t *
+face_length(PsycoObject *po, vinfo_t *self)
+{
+    vinfo_t *f = PsycoStr_Face(po, self), *r;
+    if (f == NULL)
+        return NULL;
+    r = punicode_length(po, f);
+    vinfo_decref(f, po);
+    return r;
+}
+
+static vinfo_t *
+face_contains(PsycoObject *po, vinfo_t *str, vinfo_t *sub)
+{
+    vinfo_t *fs = PsycoStr_Face(po, str), *fsub, *r = NULL;
+    if (fs == NULL)
+        return NULL;
+    if ((fsub = PsycoStr_Face(po, sub)) != NULL) {
+        r = punicode_contains(po, fs, fsub);
+        vinfo_decref(fsub, po);
+    }
+    vinfo_decref(fs, po);
+    return r;
+}
+
 INITIALIZATIONFN
 void
 psy_unicodeobject_init(void)
@@ -2889,7 +2939,7 @@ psy_unicodeobject_init(void)
         if ((latin1[c] = PyUnicode_FromOrdinal(c)) == NULL)
             Py_FatalError("lejit: no one-character strings");
     unicode_subscript = PyUnicode_Type.tp_as_mapping->mp_subscript;
-    Psyco_DefineMeta(PyUnicode_Type.tp_richcompare, punicode_richcompare);
+    Psyco_DefineMeta(PyUnicode_Type.tp_richcompare, face_richcompare);
     Psyco_DefineMeta(unicode_subscript, punicode_subscript);
     unicode_iter = PyUnicode_Type.tp_iter;
     if (PsycoStrIter_Known())
@@ -2897,10 +2947,9 @@ psy_unicodeobject_init(void)
     if ((unicode_empty = PyUnicode_New(0, 0)) == NULL)
         Py_FatalError("lejit: no empty string");
     /* the views' metas, which fall back on the translated ones */
-    Psyco_DefineMeta(PyUnicode_Type.tp_as_sequence->sq_length,
-                     punicode_length);
+    Psyco_DefineMeta(PyUnicode_Type.tp_as_sequence->sq_length, face_length);
     Psyco_DefineMeta(PyUnicode_Type.tp_as_sequence->sq_contains,
-                     punicode_contains);
+                     face_contains);
     cfunc_unicode_lstrip = Psyco_DefineMethodFn(
         &PyUnicode_Type, "lstrip", METH_FASTCALL, &punicode_lstrip);
     cfunc_unicode_rstrip = Psyco_DefineMethodFn(

@@ -980,7 +980,7 @@ dict_hash(PsycoObject *po, vinfo_t *key)
 static vinfo_t *
 key_word(PsycoObject *po, vinfo_t *key)
 {
-    if (!PsycoCompact_Ready(po, key))
+    if (!PsycoCompact_ReadyKey(po, key))
         return NULL;
     if (PsycoInstance_IsCompact(key))
         return integer_add_i(po, key->array->items[iCOMPACT_BLOCK],

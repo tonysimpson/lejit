@@ -235,7 +235,7 @@ set_object_key(PsycoObject *po, vinfo_t *v, vinfo_t **pword, vinfo_t **phash)
             hash_failed(po, tp);
             return -1;
         }
-        if (!PsycoCompact_Ready(po, v)) {
+        if (!PsycoCompact_ReadyKey(po, v)) {
             vinfo_decref(*phash, po);
             return -1;
         }
@@ -691,7 +691,7 @@ cset_op(PsycoObject *po, vinfo_t *set, vinfo_t *v, long op, vinfo_t **found)
         }
         /* a set of objects holds the int CPython would */
         vinfo_decref(key, po);
-        if (!PsycoCompact_Ready(po, v)) {
+        if (!PsycoCompact_ReadyKey(po, v)) {
             vinfo_decref(hash, po);
             return -1;
         }
