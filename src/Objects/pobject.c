@@ -8351,12 +8351,12 @@ compact_store_into(PsycoObject *po, vinfo_t *obj, PyObject *name, int s,
     if (known < 0)
         return -1;
     if (known == 0 || s >= l->nslots) {
-        /* made real: v is made too */
+        /* made real: v is made too; the value it replaces may be let go
+           of last */
         if ((known != 0 && !compute_vinfo(obj, po)) || !compute_vinfo(v, po))
             return -1;
-        r = psyco_generic_call(po, cimpl_instance_dict_set,
-                               CfCommonIntZeroOk | CfNoPython, "vlv", obj,
-                               (long)name, v);
+        r = psyco_generic_call(po, cimpl_instance_dict_set, CfCommonIntZeroOk,
+                               "vlv", obj, (long)name, v);
         return r == NULL ? -1 : 0;
     }
     return PsycoBlock_SetSlot(po, obj, l, s, v) ? 0 : -1;
