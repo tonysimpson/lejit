@@ -25,7 +25,9 @@ again),
 'expected': [result, ...] (LeJIT's results must be these, one per call, not
 plain CPython's: for a language rule some CPython gets wrong),
 'compiles_each_call': reason (the function makes and compiles new code on
-every call, so the leak check's rounds always compile and aren't repeated),
+every call, so the leak check's rounds always compile: they are repeated
+only while they keep more blocks than it allows, and not at all where
+'leaks' is given),
 'objects': reason (objects not compared: what the case allocates in its
 rounds depends on timing),
 'freed': reason (the function's compiled code may be freed by the end of
@@ -112,7 +114,9 @@ def run_child(modname, fname, calls, lejit_mode, warmup=9, env=None,
     cmd = ASLR_OFF + [sys.executable, os.path.join(ROOT, 'tests', 'jit', 'child.py'), ROOT, CASES,
            modname, fname, calls, lejit_mode, str(warmup),
            '1' if clear_type_cache else '0',
-           '1' if compiles_each_call else '0',
+           # '2': compiles each call, and its leak isn't checked, so its
+           # rounds are run once
+           {False: '0', True: '1', 'once': '2'}[compiles_each_call],
            # a release build has no counter, and the runs stay as they were
            '0' if '--release' in sys.argv else '1',
            str(LEAK_SLACK)]
@@ -225,6 +229,8 @@ def main():
         # blocks), more than the leak check allows between two seeds
         clear = 'clear_type_cache' in opts
         fresh = 'compiles_each_call' in opts
+        if fresh and opts.get('leaks'):
+            fresh = 'once'
         timeout = opts.get('timeout', (TIMEOUT,))[0]
         env = dict(os.environ)
         env.setdefault('PYTHONHASHSEED', str(int(rank(seed, name), 16) % (1 << 32)))

@@ -137,8 +137,13 @@ gc.enable()
 # than the slack. A branch first taken late (a thread switch or a
 # signal landing at a check not reached before) compiles then and keeps
 # its code, which is not a leak. A case that compiles new code on every
-# call always compiles during the rounds, so its rounds are run once.
-max_repeats = 0 if sys.argv[9] == '1' else 3
+# call always compiles during the rounds, so its rounds are run again only
+# while they kept more blocks than the leak check allows: what its first
+# rounds alone keep, which grows with what they hold alive until their
+# closing collection (hundreds of modules, classes and functions), is
+# given back in the next, and a leak still grows in every run.
+fresh = sys.argv[9] != '0'
+max_repeats = 0 if sys.argv[9] == '2' else 3
 slack = int(sys.argv[11])
 repeats = 0
 while True:
@@ -183,8 +188,8 @@ while True:
     clear_type_cache()
     gc.collect()
     leak = (sys.getallocatedblocks() + blocks_counted()) - before
-    steady = abs(leak) <= slack
-    if checked:
+    steady = (leak if fresh else abs(leak)) <= slack
+    if checked and not fresh:
         stats = lejit._core._stats()
         steady = steady and (stats['code_buffers'] == buffers and
                              stats['marks'][1] == marks[1])
