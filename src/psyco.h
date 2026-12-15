@@ -642,6 +642,15 @@ struct le_piece_s {
 /* a code object's merge points and what they say of it (mergepoints.h) */
 typedef struct co_report_s co_report_t;
 
+/* an entry point compiled for globals other than those of a code
+   object's first entry (le_code_extra_t.more_entries) */
+typedef struct le_more_entry_s {
+    PyObject *globals, *builtins; /* borrowed, as entry_globals */
+    PyObject *codebuf;            /* Py_None if compiling failed; owned */
+    void *globals_held;           /* as entry_globals_held */
+    struct le_more_entry_s *next;
+} le_more_entry_t;
+
 typedef struct le_code_extra_s {
     co_report_t *merge_points; /* NULL if not built yet; owned */
     PyObject *entry_point;     /* codebuf, Py_None if compiling failed, NULL if
@@ -651,10 +660,15 @@ typedef struct le_code_extra_s {
                                   be watched (le_code_globals_freed) */
     PyObject *entry_builtins;  /* and its f_builtins: borrowed,
                                   the compiled code owns it */
-    long serial;               /* never reused, unlike the code object's
-                                  address (psyfunc.c:psyco_save_inline_po) */
-    le_piece_t *pieces;        /* its compiled code (codemanager.c) */
-    char counted;              /* in the scan's count (codemanager.c) */
+    void *entry_globals_held;  /* the globals' constant in its code
+                                  (vcompiler.c:psyco_entry_globals_fix) */
+    le_more_entry_t *more_entries; /* entries for other modules' globals,
+                                      where dicts can be watched
+                                      (eval_hook.c:more_entry) */
+    long serial;                   /* never reused, unlike the code object's
+                                      address (psyfunc.c:psyco_save_inline_po) */
+    le_piece_t *pieces;            /* its compiled code (codemanager.c) */
+    char counted;                  /* in the scan's count (codemanager.c) */
     unsigned int
         cold; /* ticks since its code was last entered (through the hook, or
                  frameless from C) or found running (codemanager.c) */
@@ -756,9 +770,14 @@ le_code_extra_code(le_code_extra_t *x)
 EXTERNFN void
 le_code_extra_freed(le_code_extra_t *x, le_piece_t *p);
 /* the globals dict 'globals' is being freed: code compiled for it is
-   never entered again, as another dict may come at its address */
+   never entered again, nor matched by a new compile, as another dict may
+   come at its address (vcompiler.c:psyco_entry_globals_release) */
 EXTERNFN void
 le_code_globals_freed(PyObject *globals);
+/* drops 'x''s more_entries compiled for 'globals' (dead), or in the
+   piece 'p', or, with both NULL, all of them */
+EXTERNFN void
+le_more_entries_drop(le_code_extra_t *x, PyObject *globals, le_piece_t *p);
 /* the compiler is set up: lejit._core's first _start did it (lejit.c) */
 EXTERNVAR int le_set_up;
 /* releases the record and its compiled code; its code object is dead.

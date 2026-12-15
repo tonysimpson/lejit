@@ -1800,6 +1800,36 @@ frame_globals(PsycoObject *po, PyObject *globals, PyObject *builtins)
         vinfo_new(CompileTime_NewSk(sk_new((long)builtins, SkFlagPyObj)));
 }
 
+/* The globals and builtins of an entry's frame (eval_hook.c:compile_entry)
+   are fixed: code for another globals dict compiles anew, where a merge
+   point that made them run-time values would load every global at run
+   time. The globals' constant is held for the entry: as the dict is freed
+   (lejit.c:le_code_globals_freed) it takes a value no dict has, so that
+   the code compiled for it matches none given its address later. */
+DEFINEFN void *
+psyco_entry_globals_fix(PsycoObject *po)
+{
+    source_known_t *sk = CompileTime_Get(LOC_BUILTINS->source);
+    sk->refcount1_flags |= SkFlagFixed;
+    sk = CompileTime_Get(LOC_GLOBALS->source);
+    sk->refcount1_flags |= SkFlagFixed;
+    sk_incref(sk);
+    return sk;
+}
+
+static char dead_globals; /* its address is the value a dead dict takes */
+
+DEFINEFN void
+psyco_entry_globals_release(void *held, bool dead)
+{
+    source_known_t *sk = held;
+    if (sk == NULL)
+        return;
+    if (dead)
+        sk->value = (long)&dead_globals;
+    sk_decref(sk);
+}
+
 DEFINEFN
 PsycoObject *
 PsycoObject_FromCode(PyCodeObject *co, PyObject *globals, PyObject *builtins,

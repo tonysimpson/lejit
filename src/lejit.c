@@ -195,6 +195,9 @@ le_code_extra_free(le_code_extra_t *x)
     le_pieces_release(x);
     Py_XDECREF(x->entry_point);
     x->entry_point = NULL;
+    psyco_entry_globals_release(x->entry_globals_held, false);
+    x->entry_globals_held = NULL;
+    le_more_entries_drop(x, NULL, NULL);
     Py_CLEAR(x->body_entry[0]);
     Py_CLEAR(x->body_entry[1]);
     Py_CLEAR(x->body_pauses);
@@ -211,12 +214,37 @@ le_code_extra_free(le_code_extra_t *x)
 }
 
 DEFINEFN void
+le_more_entries_drop(le_code_extra_t *x, PyObject *globals, le_piece_t *p)
+{
+    le_more_entry_t **at = &x->more_entries, *e;
+    while ((e = *at) != NULL) {
+        if (globals != NULL ? e->globals == globals
+            : p != NULL     ? e->codebuf != Py_None &&
+                              ((CodeBufferObject *)e->codebuf)->piece == p
+                        : true) {
+            psyco_entry_globals_release(e->globals_held, globals != NULL);
+            *at = e->next;
+            Py_DECREF(e->codebuf);
+            PyMem_Free(e);
+        }
+        else
+            at = &e->next;
+    }
+}
+
+DEFINEFN void
 le_code_globals_freed(PyObject *globals)
 {
     le_code_extra_t *x;
-    for (x = le_code_extras; x != NULL; x = x->next)
-        if (x->entry_globals == globals)
+    for (x = le_code_extras; x != NULL; x = x->next) {
+        if (x->entry_globals == globals) {
             x->entry_globals = NULL;
+            psyco_entry_globals_release(x->entry_globals_held, true);
+            x->entry_globals_held = NULL;
+        }
+        if (x->more_entries != NULL)
+            le_more_entries_drop(x, globals, NULL);
+    }
     for (x = le_code_extras; x != NULL; x = x->next)
         if (x->del_globals == globals)
             le_del_entries_clear(x);
@@ -234,8 +262,11 @@ le_code_extra_freed(le_code_extra_t *x, le_piece_t *p)
         Py_DECREF(entry);
         x->unsupported = 0;
         x->entry_globals = x->entry_builtins = NULL;
+        psyco_entry_globals_release(x->entry_globals_held, false);
+        x->entry_globals_held = NULL;
         x->frameless = 0;
     }
+    le_more_entries_drop(x, NULL, p);
     /* a generator body's entries in 'p', compiled again at its next start
        or pause; the pauses all go, which a new body_pauses' epoch tells the
        pauses that kept one (generators.c:pause_entry) */
