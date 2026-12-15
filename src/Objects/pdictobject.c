@@ -1851,7 +1851,8 @@ static source_virtual_t psyco_computed_dictiter;
 static source_virtual_t psyco_computed_dictview;
 /* whether dictiterobject's layout is le_dictiter_t's, checked at start-up */
 static bool dictiter_known = false;
-static PyObject *view_names[3];
+/* dict.keys, values and items: their C functions */
+static PyCFunction view_cfuncs[3];
 
 static bool
 dictiter_layout_matches(void)
@@ -1897,7 +1898,7 @@ static PyTypeObject *const iter_types[3] = {
 static PyObject *
 cimpl_dict_view(PyObject *d, long kind)
 {
-    return PyObject_CallMethodObjArgs(d, view_names[kind], NULL);
+    return view_cfuncs[kind](d, NULL);
 }
 
 /* iter() of real dict d's view of kind 'kind', at an iterator's state */
@@ -2854,9 +2855,6 @@ dictiter_init(void)
 #endif
         return;
     }
-    view_names[0] = PyUnicode_InternFromString("keys");
-    view_names[1] = PyUnicode_InternFromString("values");
-    view_names[2] = PyUnicode_InternFromString("items");
     Psyco_DefineMeta(PyDict_Type.tp_iter, pdict_iter);
     Psyco_DefineMeta(PyDictKeys_Type.tp_iter, pdictkeys_iter);
     Psyco_DefineMeta(PyDictValues_Type.tp_iter, pdictvalues_iter);
@@ -2870,6 +2868,9 @@ dictiter_init(void)
                                              METH_NOARGS, &pdict_values);
     cfunc_dict_items =
         Psyco_DefineMethodFn(&PyDict_Type, "items", METH_NOARGS, &pdict_items);
+    view_cfuncs[0] = cfunc_dict_keys;
+    view_cfuncs[1] = cfunc_dict_values;
+    view_cfuncs[2] = cfunc_dict_items;
     INIT_SVIRTUAL_NOCALL(psyco_computed_dictiter, compute_dictiter, 1);
     INIT_SVIRTUAL_NOCALL(psyco_computed_dictview, compute_dictview, 1);
 }
