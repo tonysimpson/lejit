@@ -429,8 +429,7 @@ def one_yield(arg):
 
 def arguments_freed(n):
     # a generator made from a pending one holds its call's arguments
-    # alone: closed or cleared, they go as CPython frees them (which a
-    # fresh generator's close or clear does from 3.14)
+    # alone: closed or cleared, they go as CPython frees them
     out = []
     D.log = []
     g = one_yield(D('fresh'))
@@ -449,6 +448,36 @@ def arguments_freed(n):
 
 
 CASES.append(('arguments_freed', [(1,)], {}))
+
+
+class Holder:
+    def __init__(self, item):
+        self.item = item
+
+
+def closed_unstarted(n):
+    # a generator closed before it starts lets go of its call's arguments
+    # where CPython's close does, else when the generator goes
+    out = []
+    D.log = []
+    g = one_yield(D('own'))
+    g.close()
+    out.append(list(D.log))
+    g = None
+    out.append(list(D.log))
+    g = one_yield(Holder(D('held')))
+    g.close()
+    out.append(list(D.log))
+    del g
+    out.append(list(D.log))
+    for i in range(n):
+        g = one_yield(D(i))
+        g.close()
+        out.append(list(D.log))
+    return out
+
+
+CASES.append(('closed_unstarted', [(3,)], {}))
 
 # accepted differences of snapshot frames (snapshot_frames.py)
 from snapshot_frames import marked, DEAD

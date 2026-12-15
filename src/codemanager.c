@@ -2696,8 +2696,21 @@ le_jump_target(code_t *end)
 DEFINEFN void
 le_touch_add(code_t *jump, code_t *target)
 {
-    touch_add(le_compiler()->stub_piece, le_compiler()->piece,
-              le_compiler()->stub_record, jump, rel32_target(jump), target);
+    le_compiler_t *c = le_compiler();
+    le_piece_t *to = c->piece;
+    int i;
+    /* the compile may have gone on in a shared piece since (an inlined
+       level left, a merge point): the jump goes into the open piece it
+       began from the stub's */
+    for (i = c->nopen_pieces; i-- > 0;)
+        if (c->open_pieces[i]->from == c->stub_piece &&
+            c->stub_piece != NULL &&
+            piece_holds_code(c->open_pieces[i], target)) {
+            to = c->open_pieces[i];
+            break;
+        }
+    touch_add(c->stub_piece, to, c->stub_record, jump, rel32_target(jump),
+              target);
 }
 
 DEFINEFN void

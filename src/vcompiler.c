@@ -199,6 +199,10 @@ DEFINEFN
 void
 vinfo_release(vinfo_t *vi, PsycoObject *po)
 {
+    /* a virtual instance whose class has a finaliser is made compact as
+       it dies, and let go of as a block, whose free runs it */
+    if (po != NULL && is_virtualtime(vi->source))
+        PsycoInstance_Dying(po, vi);
     switch (gettime(vi->source)) {
         case RunTime:
             if (po != NULL) {
@@ -1202,7 +1206,9 @@ psyco_coding_pause(PsycoObject *po, condition_code_t jmpcondition,
 /* for psyco_coding_pause(): a resume function that simply resumes
    compilation. The pause's jump, in the stub's piece, is patched to the
    code: where that is code compiled before, of another piece (an exact
-   match), the stub's piece has an edge to it as any jump into it has. */
+   match), the stub's piece has an edge to it as any jump into it has.
+   Code this compile began, in a piece opened from the stub's, has its
+   edge already, though the compile may have gone on in a shared piece. */
 static code_t *
 psyco_resume_compile(PsycoObject *po, void *extra)
 {
@@ -1215,7 +1221,8 @@ psyco_resume_compile(PsycoObject *po, void *extra)
     b = psyco_published_same(psyco_compile_code(po, mp));
     if (le_compiler()->stub_piece != NULL && b->piece != NULL &&
         b->piece != le_compiler()->piece &&
-        b->piece != le_compiler()->stub_piece)
+        b->piece != le_compiler()->stub_piece &&
+        !(b->piece->open && b->piece->from == le_compiler()->stub_piece))
         le_edge_add(le_compiler()->stub_piece, b->piece, 0);
     return (code_t *)b->codestart;
 }
@@ -1883,6 +1890,20 @@ PsycoObject_FromCode(PyCodeObject *co, PyObject *globals, PyObject *builtins,
     po->stack_depth += 2 * sizeof(long);
     rsrc = RunTime_NewStack(po->stack_depth, false, false);
     LOC_CONTINUATION = vinfo_new(rsrc);
+    return po;
+}
+
+DEFINEFN
+PsycoObject *
+PsycoObject_FromDel(PyCodeObject *co, PyObject *globals, PyObject *builtins,
+                    co_report_t *merge_points, int recursion, void *layout)
+{
+    PsycoObject *po =
+        PsycoObject_FromCode(co, globals, builtins, merge_points, recursion);
+    vinfo_t *block = LOC_LOCALS_PLUS[0];
+    vinfo_t *self = PsycoCompact_New(po, block, (le_layout_t *)layout);
+    PsycoCompact_Lend(self, NULL);
+    LOC_LOCALS_PLUS[0] = self;
     return po;
 }
 

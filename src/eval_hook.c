@@ -171,7 +171,9 @@ LeCode_Run(PyThreadState *tstate, PyObject *codebuf, le_frame_t *f)
    to, as a frame does: a caller may pass one only the call keeps alive
    (ceval's WITH_EXCEPT_START, the traceback), and the frame has a view
    only when asked (frames.c:kept_frame). Where 'owned', the caller gives
-   the run its references to them instead. It holds 'func' too, as a
+   the run its references to them instead; where not 'objects', they are
+   words the caller keeps that are no objects (a block's address), which
+   it neither holds nor lets go of. It holds 'func' too, as a
    frame holds its code: a caller may lend one only a dict keeps, which
    the call may change (a module's __getattr__ deleting itself). The
    caller has bound the arguments, made the cells and copied the free
@@ -184,7 +186,8 @@ LeCode_Run(PyThreadState *tstate, PyObject *codebuf, le_frame_t *f)
 static inline __attribute__((always_inline)) PyObject *
 frameless_run(PyThreadState *tstate, CodeBufferObject *codebuf,
               le_code_extra_t *x, PyFunctionObject *func,
-              PyObject *const *args, int nwords, bool breaker, bool owned)
+              PyObject *const *args, int nwords, bool breaker, bool owned,
+              bool objects)
 {
     FrameRuntime fr;
     le_depth_t depth;
@@ -194,12 +197,12 @@ frameless_run(PyThreadState *tstate, CodeBufferObject *codebuf,
     int i;
     extra_assert(RUN_ARGC(codebuf) == nwords);
     if (le_depth_enter(tstate, &depth, false)) {
-        if (owned)
+        if (owned && objects)
             for (i = 0; i < nwords; i++) Py_XDECREF(args[i]);
         return NULL;
     }
     Py_INCREF(func);
-    if (!owned)
+    if (!owned && objects)
         for (i = 0; i < nwords; i++) Py_XINCREF(args[i]);
     psyco_frame_start_register(&fr, tstate);
     if (breaker && le_eval_breaker_at_entry(
@@ -227,7 +230,8 @@ frameless_run(PyThreadState *tstate, CodeBufferObject *codebuf,
     if (result == NULL)
         psyco_traceback_left(tstate, (PyCodeObject *)func->func_code,
                              le_frame_current(tstate));
-    for (i = 0; i < nwords; i++) Py_XDECREF(args[i]);
+    if (objects)
+        for (i = 0; i < nwords; i++) Py_XDECREF(args[i]);
     Py_DECREF(func);
     return result;
 }
@@ -240,7 +244,7 @@ le_run_frameless(PyThreadState *tstate, PyObject *codebuf,
 {
     return frameless_run(tstate, (CodeBufferObject *)codebuf,
                          le_code_extra_get((PyCodeObject *)func->func_code),
-                         func, args, (int)nargs, true, false);
+                         func, args, (int)nargs, true, false, true);
 }
 
 #if LE_HAS_EVAL_FRAME_POPS
@@ -632,7 +636,7 @@ frameless_bound_run(PyThreadState *tstate, le_code_extra_t *x,
     }
     LE_CODE_ENTERED(x); /* entered, as through the hook */
     result = frameless_run(tstate, (CodeBufferObject *)x->entry_point, x, func,
-                           bound, frameless_words(co), false, false);
+                           bound, frameless_words(co), false, false, true);
     for (k = 0; k < nheld; k++) Py_DECREF(held[k]);
     return result;
 }
@@ -679,7 +683,8 @@ frameless_cells_run(PyThreadState *tstate, le_code_extra_t *x,
         return NULL;
     }
     LE_CODE_ENTERED(x); /* entered, as through the hook */
-    return frameless_run(tstate, codebuf, x, func, words, nwords, false, true);
+    return frameless_run(tstate, codebuf, x, func, words, nwords, false, true,
+                         true);
 }
 
 /* 'x' is the record of the function's code, which the gate found */
@@ -711,7 +716,7 @@ le_frameless_vectorcall(PyObject *callable, PyObject *const *args,
     }
     LE_CODE_ENTERED(x); /* entered, as through the hook */
     return frameless_run(tstate, (CodeBufferObject *)x->entry_point, x, func,
-                         args, (int)n, false, false);
+                         args, (int)n, false, false, true);
 }
 
 /* patches _PyFunction_Vectorcall, the first time: a failure leaves every
@@ -1296,6 +1301,240 @@ DEFINEFN void *
 le_eval_hook(void)
 {
     return (void *)LeEval_EvalFrame;
+}
+
+/*** __del__ entered with a dying compact block as self ***/
+
+/* the code le_del_call last ran and its record */
+static PyCodeObject *del_last_code;
+static le_code_extra_t *del_last_x;
+
+/* What a layout's blocks last ran (le_del_layout_call), found again
+   while its class's version tag is the same, so its __del__ is too (its
+   dict holds the function), and no record's entries were let go since
+   ('epoch'). The function and entry are borrowed: the class holds one,
+   the record the other. */
+typedef struct {
+    le_layout_t *layout;
+    unsigned int tag;
+    unsigned long epoch;
+    PyFunctionObject *func;
+    PyCodeObject *co;
+    PyObject *builtins;
+    le_code_extra_t *x;
+    PyObject *entry;
+} del_cached_t;
+#define DEL_CACHED 16
+static del_cached_t del_cached[DEL_CACHED];
+static unsigned long del_epoch = 1;
+
+DEFINEFN void
+le_del_entries_clear(le_code_extra_t *x)
+{
+    del_epoch++;
+    if (x == del_last_x)
+        del_last_code = NULL, del_last_x = NULL;
+    Py_CLEAR(x->del_entries);
+    x->del_globals = x->del_builtins = NULL;
+    x->del_last_layout = NULL;
+    x->del_last_entry = NULL;
+}
+
+/* whether a __del__ of 'co' can be entered with a block: a function's
+   code, not a generator's, of the one parameter self, which no closure
+   reads (a cell would hold it), and no free variable */
+static bool
+del_suits(PyCodeObject *co)
+{
+    return (co->co_flags &
+            (CO_OPTIMIZED | CO_NEWLOCALS | CO_VARARGS | CO_VARKEYWORDS |
+             LE_GENERATOR_FLAGS | CO_ITERABLE_COROUTINE)) ==
+               (CO_OPTIMIZED | CO_NEWLOCALS) &&
+           co->co_argcount == 1 && co->co_kwonlyargcount == 0 &&
+           le_code_ncells(co) == 0 && le_code_nfrees(co) == 0;
+}
+
+/* out of line, as compile_entry */
+static __attribute__((noinline)) CodeBufferObject *
+compile_del_entry(PyCodeObject *co, le_code_extra_t *x, PyObject *globals,
+                  PyObject *builtins, co_report_t *mergepoints,
+                  le_layout_t *layout)
+{
+    PsycoObject *po;
+    CodeBufferObject *volatile codebuf = NULL;
+    le_compile_guard_t g;
+    LE_COMPILE_BEGIN(LE_ENTER_CALL);
+    psyco_guard_push(&g);
+    if (sigsetjmp(g.env, 0) == 0) {
+        LE_PIECE_ENTER(le_piece_begin(x, NULL));
+        le_compiler()->piece->entry = 1;
+        po = PsycoObject_FromDel(co, globals, builtins, mergepoints,
+                                 DEFAULT_RECURSION, layout);
+        codebuf = psyco_published_same(psyco_compile_code(po, NULL));
+        LE_PIECE_LEAVE();
+    }
+    psyco_guard_pop(&g);
+    LE_COMPILE_END(LE_ENTER_CALL);
+    return codebuf;
+}
+
+/* the entry of 'co' for a block of 'layout', compiled the first time:
+   a codebuf, Py_None where it can't be compiled, borrowed from the
+   record 'x'; NULL with an exception */
+static PyObject *
+del_entry(PyCodeObject *co, le_code_extra_t *x, PyObject *globals,
+          PyObject *builtins, le_layout_t *layout)
+{
+    co_report_t *mergepoints = x->merge_points;
+    PyObject *key, *entry;
+    if (x->del_entries == NULL) {
+        if ((x->del_entries = PyDict_New()) == NULL)
+            return NULL;
+        x->del_globals = globals;
+        x->del_builtins = builtins;
+    }
+    key = PyLong_FromVoidPtr(layout);
+    if (key == NULL)
+        return NULL;
+    entry = PyDict_GetItemWithError(x->del_entries, key);
+    if (entry == NULL && !PyErr_Occurred()) {
+        if (mergepoints == NULL)
+            mergepoints = psyco_analyse_code(co, x);
+        entry = mergepoints == NULL
+                    ? NULL
+                    : (PyObject *)compile_del_entry(co, x, globals, builtins,
+                                                    mergepoints, layout);
+        if (entry == NULL)
+            entry = Py_None;
+        if (PyDict_SetItem(x->del_entries, key, entry) < 0)
+            entry = NULL;
+    }
+    Py_DECREF(key);
+    if (entry != NULL) {
+        x->del_last_layout = layout;
+        x->del_last_entry = entry;
+    }
+    return entry;
+}
+
+/* whether a run of 'co' with no frame can start now */
+static inline bool
+del_can_run(PyThreadState *tstate, PyCodeObject *co)
+{
+    return get_eval_frame() == LeEval_EvalFrame &&
+           !le_tracing_now(tstate, co) &&
+#if LE_HAS_EX_CALL_SKIPS_RECURSION_TEST
+           le_ex_callee == NULL &&
+#endif
+           /* the handler sees the frame as Python's innermost, which a run
+              with no frame has none of until its code runs */
+           !le_eval_breaker_due_at_entry(tstate, co, 0);
+}
+
+static inline PyObject *
+func_builtins(PyFunctionObject *func)
+{
+#if LE_HAS_FRAME_BUILTINS_OF_FUNCTION
+    return func->func_builtins;
+#else
+    return psy_get_builtins(func->func_globals);
+#endif
+}
+
+static PyObject *del_name;
+
+DEFINEFN int
+le_del_layout_call(le_layout_t *layout, le_compact_t *block, PyObject **del,
+                   PyObject **result)
+{
+    del_cached_t *d =
+        &del_cached[((uintptr_t)layout / sizeof(le_layout_t)) % DEL_CACHED];
+    PyTypeObject *tp = layout->tp;
+    PyThreadState *tstate;
+    PyFunctionObject *func;
+    long word = (long)block;
+    if (d->layout == layout && d->epoch == del_epoch &&
+        d->tag == tp->tp_version_tag && d->tag != 0 &&
+        d->func->func_code == (PyObject *)d->co &&
+        d->builtins == func_builtins(d->func)) {
+        tstate = PyThreadState_GET();
+        if (!del_can_run(tstate, d->co))
+            return 0;
+        func = d->func;
+        Py_INCREF(func);
+        *del = (PyObject *)func;
+        LE_CODE_ENTERED(d->x);
+        *result =
+            frameless_run(tstate, (CodeBufferObject *)d->entry, d->x, func,
+                          (PyObject *const *)&word, 1, false, false, false);
+        return 1;
+    }
+    if (del_name == NULL &&
+        (del_name = PyUnicode_InternFromString("__del__")) == NULL) {
+        PyErr_Clear();
+        return 0;
+    }
+    func = (PyFunctionObject *)_PyType_Lookup(tp, del_name);
+    if (func == NULL || !PyFunction_Check(func))
+        return 0;
+    Py_INCREF(func);
+    *del = (PyObject *)func;
+    if (!le_del_call(func, block, layout, result)) {
+        Py_DECREF(func);
+        return 0;
+    }
+    /* found again from here while nothing changed */
+    if (del_last_x != NULL &&
+        del_last_code == (PyCodeObject *)func->func_code &&
+        del_last_x->del_last_layout == layout) {
+        d->layout = layout;
+        d->tag = tp->tp_version_tag;
+        d->epoch = del_epoch;
+        d->func = func;
+        d->co = del_last_code;
+        d->builtins = func_builtins(func);
+        d->x = del_last_x;
+        d->entry = del_last_x->del_last_entry;
+    }
+    return 1;
+}
+
+DEFINEFN int
+le_del_call(PyFunctionObject *func, le_compact_t *block, le_layout_t *layout,
+            PyObject **result)
+{
+    PyThreadState *tstate = PyThreadState_GET();
+    PyCodeObject *co = (PyCodeObject *)func->func_code;
+    PyObject *globals = func->func_globals, *builtins, *entry;
+    le_code_extra_t *x;
+    long word = (long)block;
+    if (!del_suits(co) || !del_can_run(tstate, co))
+        return 0;
+    builtins = func_builtins(func);
+    if (co == del_last_code)
+        x = del_last_x;
+    else if ((x = le_code_extra(co)) == NULL) {
+        PyErr_Clear(); /* out of memory: the real object's way */
+        return 0;
+    }
+    if (x->del_entries != NULL &&
+        (x->del_globals != globals || x->del_builtins != builtins))
+        le_del_entries_clear(x);
+    entry = x->del_last_layout == layout
+                ? x->del_last_entry
+                : del_entry(co, x, globals, builtins, layout);
+    if (entry == NULL) {
+        PyErr_Clear();
+        return 0;
+    }
+    if (entry == Py_None)
+        return 0;
+    del_last_code = co;
+    del_last_x = x;
+    LE_CODE_ENTERED(x);
+    *result = frameless_run(tstate, (CodeBufferObject *)entry, x, func,
+                            (PyObject *const *)&word, 1, false, false, false);
+    return 1;
 }
 
 /* lejit.stop: new frames go to the evaluator that was there before; frames

@@ -442,20 +442,11 @@ publish(PyObject *g, le_gen_words_t *w, int via)
         return; /* published already */
     if (gen->gi_frame_state == FRAME_CREATED) {
         /* closed without running, as CPython's close() leaves it: the
-           frame goes with the generator, or its locals now */
-        if (LE_GEN_ENDED_STATE == FRAME_CLEARED) {
-            /* no state between: cleared now, as CPython's close() clears
-               it */
+           frame cleared now, or kept whole until the generator goes */
+        if (LE_HAS_GEN_CLOSE_UNSTARTED_CLEARS)
             frame_clear(gen, f);
-            return;
-        }
-        gen->gi_frame_state = LE_GEN_ENDED_STATE;
-#if LE_HAS_GEN_CLOSE_LOCALS_ONLY
-        {
-            int k, n = LE_FRAME_CODE(f)->co_nlocalsplus;
-            for (k = 0; k < n; k++) Py_XDECREF(le_frame_word_take(f, k));
-        }
-#endif
+        else
+            gen->gi_frame_state = LE_GEN_ENDED_STATE;
         return;
     }
     le_gen_frame_set_depth(f, 0);
@@ -1313,6 +1304,48 @@ DEFINEVAR bool le_gen_inner_thrown;
    drops the reference it never had, and sends what the inner returned:
    the body takes it as the inner's StopIteration. Whether so, with
    '*sent' and '*throwflag' made a throw where it was such a send. */
+#if !LE_HAS_OPCODE_CLEANUP_THROW
+/* A throw into a generator or coroutine CPython runs goes down the chain
+   of those paused in a yield from or await (genobject.c:_gen_throw); where
+   an inner one's throw ends it, CPython takes it off the stack of the one
+   awaiting it and lets go of it, after letting go of its own reference.
+   A compiled one's frame holds its inner borrowed (publish), the record's
+   reference perhaps the only one: each such inner in the chain is given a
+   reference for the throw, which that pop takes (inner_thrown) or which
+   is let go of after it. */
+static PyObject **throw_kept;
+static Py_ssize_t throw_nkept, throw_room;
+
+static void
+throw_keep(PyObject *inner)
+{
+    if (throw_nkept == throw_room) {
+        Py_ssize_t room = throw_room * 2 + 8;
+        PyObject **items =
+            PyMem_Realloc(throw_kept, room * sizeof(PyObject *));
+        if (items == NULL)
+            OUT_OF_MEMORY();
+        throw_kept = items;
+        throw_room = room;
+    }
+    Py_INCREF(inner);
+    throw_kept[throw_nkept++] = inner;
+}
+
+/* whether CPython's pop of 'inner' took a reference throw_down gave it */
+static bool
+throw_kept_taken(PyObject *inner)
+{
+    Py_ssize_t i;
+    for (i = throw_nkept; i-- > 0;)
+        if (throw_kept[i] == inner) {
+            throw_kept[i] = NULL;
+            return true;
+        }
+    return false;
+}
+#endif
+
 static bool
 inner_thrown(le_gen_words_t *w, int depth, PyObject **sent, int *throwflag)
 {
@@ -1322,7 +1355,10 @@ inner_thrown(le_gen_words_t *w, int depth, PyObject **sent, int *throwflag)
         return false;
     if (depth > LE_GEN_AWAITED_DEPTH)
         return *throwflag != 0;
-    Py_INCREF(inner);
+#if !LE_HAS_OPCODE_CLEANUP_THROW
+    if (!throw_kept_taken(inner))
+#endif
+        Py_INCREF(inner);
     if (!*throwflag) {
         if (*sent == NULL || *sent == Py_None)
             PyErr_SetNone(PyExc_StopIteration);
@@ -1539,22 +1575,88 @@ throw_of(PyObject *g, PyObject *const *args, Py_ssize_t nargs)
     return method_result(r, r == LE_SEND_ERROR ? NULL : out);
 }
 
+#if !LE_HAS_OPCODE_CLEANUP_THROW
+/* the references given for a throw of CPython's 'g': where those of the
+   throw start in throw_kept, for throw_down_end */
+static Py_ssize_t
+throw_down_begin(PyObject *g)
+{
+    Py_ssize_t start = throw_nkept;
+    PyObject *cur = g, *yf;
+    int kind;
+    for (;;) {
+        if (le_gen_is_ours(cur)) {
+            le_gen_words_t *w = le_gen_real_words(cur);
+            if (le_gen_state(w->call) != LE_GEN_SUSPENDED ||
+                !le_gen_yield_from(w) ||
+                (yf = le_gen_awaited(w, false)) == NULL)
+                break;
+            throw_keep(yf);
+        }
+        else {
+            kind = kind_of_type(Py_TYPE(cur));
+            if (kind < 0 || cpython[kind].awaited == NULL ||
+                (yf = cpython[kind].awaited(cur, NULL)) == NULL) {
+                PyErr_Clear();
+                break;
+            }
+            Py_DECREF(yf); /* the chain holds it */
+        }
+        if (!PyGen_CheckExact(yf) && !PyCoro_CheckExact(yf))
+            break;
+        cur = yf;
+    }
+    return start;
+}
+
+/* the throw is over: the references it gave that no pop took let go of */
+static void
+throw_down_end(Py_ssize_t start)
+{
+    Py_ssize_t i;
+    for (i = throw_nkept; i-- > start;) Py_XDECREF(throw_kept[i]);
+    throw_nkept = start;
+}
+#endif
+
 static PyObject *
 gen_throw_fast(PyObject *g, PyObject *const *args, Py_ssize_t nargs)
 {
-    if (!le_gen_is_ours(g))
-        return (
-            (_PyCFunctionFast)(void (*)(void))cpython[kind_of_type(Py_TYPE(g))]
-                .throw_)(g, args, nargs);
-    return throw_of(g, args, nargs);
+    PyObject *result;
+#if !LE_HAS_OPCODE_CLEANUP_THROW
+    Py_ssize_t kept;
+#endif
+    if (le_gen_is_ours(g))
+        return throw_of(g, args, nargs);
+#if !LE_HAS_OPCODE_CLEANUP_THROW
+    kept = throw_down_begin(g);
+#endif
+    result =
+        ((_PyCFunctionFast)(void (*)(void))cpython[kind_of_type(Py_TYPE(g))]
+             .throw_)(g, args, nargs);
+#if !LE_HAS_OPCODE_CLEANUP_THROW
+    throw_down_end(kept);
+#endif
+    return result;
 }
 
 static PyObject *
 gen_throw_tuple(PyObject *g, PyObject *args)
 {
-    if (!le_gen_is_ours(g))
-        return cpython[kind_of_type(Py_TYPE(g))].throw_(g, args);
-    return throw_of(g, &PyTuple_GET_ITEM(args, 0), PyTuple_GET_SIZE(args));
+    PyObject *result;
+#if !LE_HAS_OPCODE_CLEANUP_THROW
+    Py_ssize_t kept;
+#endif
+    if (le_gen_is_ours(g))
+        return throw_of(g, &PyTuple_GET_ITEM(args, 0), PyTuple_GET_SIZE(args));
+#if !LE_HAS_OPCODE_CLEANUP_THROW
+    kept = throw_down_begin(g);
+#endif
+    result = cpython[kind_of_type(Py_TYPE(g))].throw_(g, args);
+#if !LE_HAS_OPCODE_CLEANUP_THROW
+    throw_down_end(kept);
+#endif
+    return result;
 }
 
 static PyObject *
@@ -1728,7 +1830,10 @@ gen_traverse(PyObject *g, visitproc visit, void *arg)
             return err;
     }
 #endif
-    if (state == LE_GEN_SUSPENDED || state == LE_GEN_RUNNING) {
+    /* running, without interpreter frames, its frame object holds what its
+       body does */
+    if (state == LE_GEN_SUSPENDED ||
+        (state == LE_GEN_RUNNING && LE_HAS_INTERPRETER_FRAME)) {
         traverse_visit = visit;
         traverse_arg = arg;
         traverse_err = 0;

@@ -582,6 +582,44 @@ def keys_reserved(n):
     return attrs(o)
 
 
+# whether an instance keeps its attributes in its values, not in a dict
+try:
+    from _testinternalcapi import has_inline_values
+except ImportError:
+    def has_inline_values(o):
+        return values_of(o) is not None
+
+
+class WideBase:
+    def __init__(self, n):
+        self.a0 = n; self.a1 = n; self.a2 = n; self.a3 = n; self.a4 = n
+        self.a5 = n; self.a6 = n; self.a7 = n; self.a8 = n; self.a9 = n
+        self.a10 = n; self.a11 = n; self.a12 = n; self.a13 = n
+
+
+class WideMiddle(WideBase):
+    def __init__(self, n):
+        super().__init__(n)
+        self.b0 = n; self.b1 = n; self.b2 = n; self.b3 = n; self.b4 = n
+        self.b5 = n; self.b6 = n; self.b7 = n; self.b8 = n; self.b9 = n
+
+
+class Wide(WideMiddle):
+    def __init__(self, n):
+        super().__init__(n)
+        self.c0 = n; self.c1 = n; self.c2 = n
+
+    def __del__(self):
+        pass
+
+
+def keys_room_kept(n):
+    # names its base classes set join the class's names as the instance
+    # is made: every one still fits in the values of the instance
+    o = Wide(n)
+    return has_inline_values(o), len(attrs(o))
+
+
 # id() of a virtual instance is the address it has once real
 def held(o):
     return [o]
@@ -986,6 +1024,7 @@ CASES = [
     ('method_field', "[(3,)]", {}),
     ('keys_kept', "[(3,), (3,)]", {}),
     ('keys_reserved', "[(40,)]", {}),
+    ('keys_room_kept', "[(3,), (4,)]", {}),
     ('id_stable', "[(3,)]", {}),
     ('id_repr', "[(3,)]", {}),
     ('id_hash', "[(3,)]", {}),

@@ -205,7 +205,10 @@ typedef struct {
     bool objects;    /* whether a slot of the fixed part holds a reference */
     uint32_t refs;   /* the fixed part's object slots, bit s for slot s */
     bool var_refs;   /* whether its variable part's words are objects' */
-    int32_t nset;    /* how many of the fixed part's slots are set */
+    /* whether a block's death may do more than let go of what it holds:
+       'ops', or a class that has or may gain a finaliser (a heap type) */
+    bool closes;
+    int32_t nset; /* how many of the fixed part's slots are set */
     uint32_t next[LE_LAYOUT_SLOTS_MAX][LE_SLOT_KINDS];
     const le_storage_t *storage;
     const le_block_ops_t *ops;
@@ -421,6 +424,9 @@ le_block_current(le_compact_t *c);
 /* blocks moved to a wider layout (le_block_move), blocks made real
    (le_compact_real), and blocks C code made (LeBlock_New), for tests */
 EXTERNVAR long le_stat_block_moves, le_stat_blocks_real, le_stat_blocks_made;
+/* finalisers run on a dying block, and on the real object made of one
+   (compact.c:final_free) */
+EXTERNVAR long le_stat_dels_on_block, le_stat_dels_made_real;
 /* shared-keys dicts made, moved to the table form, and branches made */
 EXTERNVAR long le_stat_shared_dicts[3];
 #endif
@@ -876,7 +882,10 @@ struct le_dict_keys_s {
     int32_t *index; /* mask + 1 slots: an entry, or -1 */
     size_t mask;
     le_layout_t *layout; /* its current layout */
+    /* its branches, open-addressed by entry and key hash: bmask + 1
+       slots, an empty one's 'to' NULL */
     struct le_dict_branch_s *branches;
+    size_t bmask;
     int nbranches, widened;
     bool bailed; /* past LE_WIDENINGS_MAX: values are objects */
     /* a root's: keys its chains may still take, and whether its site
@@ -898,8 +907,8 @@ typedef struct {
     uintptr_t words[];
 } le_dict_shared_t;
 #define LE_DICT_SHARED(c) ((le_dict_shared_t *)(c)->slots[0])
-#define SHARED_ROOT_BUDGET 256
-#define SHARED_BRANCHES_MAX 8
+#define SHARED_ROOT_BUDGET 1024
+#define SHARED_BRANCHES_MAX 64
 /* dicts a root makes before what became of them decides whether its site
    makes real dicts instead */
 #define SHARED_REAL_AFTER 32
@@ -944,6 +953,12 @@ le_dict_store_bytes(le_compact_t *c, const char *key, Py_ssize_t len,
                     uintptr_t w, long kind);
 EXTERNFN int
 le_list_append_word(le_compact_list_t *c, uintptr_t w, long kind);
+/* the str of the n bytes of UTF-8 at s, a new reference: for a short
+   ASCII key the key cache's, interned and hashed, the same object each
+   time while the cache keeps it (as the keys objects' keys are); else a
+   new str. NULL with an exception. For C code giving keys as bytes. */
+EXTERNFN PyObject *
+le_key_utf8(const char *s, Py_ssize_t n);
 /* A dict compiled code holds as compact, at a site that sees too many
    layouts to promote them, in any form, or made real by C code.
    le_dict_any_store: d[key] = value word w of format 'kind' (borrowed),
@@ -956,6 +971,30 @@ EXTERNFN long
 le_dict_any_store(le_compact_t *c, PyObject *key, uintptr_t w, long kind);
 EXTERNFN long
 le_dict_any_find(le_compact_t *c, PyObject *key, Py_hash_t hash, long take);
+/* Where a site that sees too many dicts' layouts reads a key known when
+   compiling, the entry a keys object holds it at, as V8's stub cache
+   holds a map and name's handler: one table for every site, LE_MEGA_KEYS
+   entries of four words, (keys object, key, entry, unused), at
+   le_mega_index of the pair. An entry is put there only where that keys
+   object's own key is that object, and keys objects only grow and live
+   for good, so an entry that matches stays true; another pair's replaces
+   it. le_dict_any_find fills it; compiled code reads it, with the
+   index's salt for its key worked out when compiling (le_mega_salt). */
+#define LE_MEGA_KEYS 4096
+EXTERNVAR uintptr_t le_mega_keys[4 * LE_MEGA_KEYS];
+static inline uintptr_t
+le_mega_salt(PyObject *key)
+{
+    return ((uintptr_t)key * (uintptr_t)0x9E3779B97F4A7C15ULL) &
+           ((uintptr_t)(LE_MEGA_KEYS - 1) << 4);
+}
+/* the word index of a pair's entry */
+static inline size_t
+le_mega_index(le_dict_keys_t *k, PyObject *key)
+{
+    return (((uintptr_t)k ^ le_mega_salt(key)) >> 2) &
+           ((uintptr_t)(LE_MEGA_KEYS - 1) << 2);
+}
 EXTERNFN long
 le_dict_any_len(le_compact_t *c);
 /* dict(src) of an exact dict src, made at a site whose keys are 'root':
@@ -1001,5 +1040,9 @@ Le_DECREF(uintptr_t w);
    freed (le_block_dealloc) */
 EXTERNFN void
 le_compact_word_freed(uintptr_t w);
+/* real object o, of a class with a finaliser, marked as CPython marks one
+   whose finaliser has run (PEP 442), so that its death doesn't run it */
+EXTERNFN void
+le_compact_finalised(PyObject *o);
 
 #endif /* LE_COMPACT_H */

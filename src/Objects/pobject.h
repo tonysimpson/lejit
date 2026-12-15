@@ -599,6 +599,19 @@ EXTERNVAR bool psyco_record_homes;
    home after them */
 EXTERNFN void
 PsycoInstance_Released(vinfo_t *v);
+/* PsycoInstance_Dying: v, at its last reference, made compact where it is
+   a virtual instance whose class has a finaliser, so that its free is the
+   block's, which runs it (compact.c:final_free), or real where it can't
+   be (left virtual if that fails, po then with the error) */
+EXTERNFN void
+PsycoInstance_Dying(PsycoObject *po, vinfo_t *v);
+/* whether v is a virtual instance of a class with a finaliser (as
+   recorded for the class) */
+EXTERNFN bool
+PsycoInstance_Finalises(vinfo_t *v);
+/* whether objects of type tp run a finaliser as they die */
+#define PSYCO_TYPE_FINALISES(tp) \
+    ((tp)->tp_finalize != NULL || (tp)->tp_del != NULL)
 
 /* Compact instances (compact.h; pobject.c:psyco_compact_instance).
    PsycoInstance_IsCompact: whether v is one. PsycoInstance_LoopHead, at a
@@ -998,6 +1011,12 @@ PsycoCompact_RawValue(vinfo_t *w, int kind);
    new reference in *pw where it has one, else NULL; -1 on an error.
    PsycoCompact_LayoutChanged: compact v's head, which C code may have
    changed, read again where it is next checked; false on an error. */
+/* PsycoCompact_HeadNow: compact v's head read now, for a site whose
+   layout is run-time and not promoted (too many seen there): 1, *phead
+   the layout (run-time, a new reference); 0 where C code made the block
+   real, v now real; -1 on an error */
+EXTERNFN int
+PsycoCompact_HeadNow(PsycoObject *po, vinfo_t *v, vinfo_t **phead);
 EXTERNFN int
 PsycoCompact_DictFormat(PsycoObject *po, vinfo_t *v, vinfo_t **pw);
 EXTERNFN bool

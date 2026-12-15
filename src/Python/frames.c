@@ -4637,6 +4637,24 @@ DEFINEVAR int psyco_frames_exposed = 0;
 static int
 root_lasti(PyFrameObject *frame);
 
+/* The place a frame shows at 'lasti', a record's (an instruction's last
+   unit, psyco_call_lasti): the instruction itself, not its last cache,
+   as ceval shows a frame in a call with a frame-evaluation hook
+   installed. The caches PyCode_GetCode gives are zero (bytecode.h:
+   le_prev). */
+static int
+shown_lasti(PyFrameObject *f, int lasti)
+{
+    le_code_t c;
+    if (lasti <= 0)
+        return lasti;
+    c = le_code(le_pyframe_code(f));
+    while (lasti > 0 && lasti < c.size && le_op(c, lasti) == 0 &&
+           le_arg(c, lasti) == 0)
+        lasti -= LE_UNIT;
+    return lasti;
+}
+
 static int
 view_sync(PyFrameObject *f, int what)
 {
@@ -4648,14 +4666,14 @@ view_sync(PyFrameObject *f, int what)
     if (f->f_trace != NULL)
         what &= ~VIEW_PLACE;
     if ((what & VIEW_PLACE) && (lv = live_level(f)) != NULL) {
-        if ((lasti = kept_lasti(lv)) >= 0)
+        if ((lasti = shown_lasti(f, kept_lasti(lv))) >= 0)
             le_frame_set_lasti(le_frame_of(f), le_lasti_of(lasti));
     }
     else if ((what & VIEW_PLACE) && runs_compiled(f))
-        lasti = root_lasti(f);
+        lasti = shown_lasti(f, root_lasti(f));
     else if ((what & VIEW_PLACE) &&
              (is_noted(f) ? noted_running(f, &v) : kept_paused(f, &v)) &&
-             (lasti = v.lasti) >= 0)
+             (lasti = shown_lasti(f, v.lasti)) >= 0)
         le_frame_set_lasti(le_frame_of(f), le_lasti_of(lasti));
     if (!(what & VIEW_LOCALS) || runs_compiled(f))
         return lasti;
@@ -5269,7 +5287,9 @@ frame_clear(PyFrameObject *frame, PyObject *unused)
    was, or a real frame entered through C whose f_back is the frame
    LeCode_Run runs, while the code that one runs is in a compiled callee
    or inlined frame, which 'f' is. A generator's or coroutine's frame is
-   left as it is, except the emulated frame of a fused one that has ended,
+   left as it is, a paused one's too (gen_framed: an exception it raised
+   may be raised again elsewhere), except the emulated frame of a fused
+   one that has ended,
    where CPython keeps an ended one's caller: as CPython's, its f_back is
    the frame that ran it. */
 DEFINEFN
@@ -5283,7 +5303,7 @@ psyco_frame_link_callee(PyFrameObject *callee, PyFrameObject *f)
     if (le_pyframe_code(callee)->co_flags &
         (CO_GENERATOR | CO_COROUTINE | CO_ASYNC_GENERATOR)) {
         if (LE_HAS_FINISHED_GENERATOR_UNLINKED || back != NULL ||
-            le_frame_is_gen(le_frame_of(callee)))
+            le_frame_is_gen(le_frame_of(callee)) || framed_has(callee))
             return;
         goto link;
     }
@@ -6472,7 +6492,8 @@ coros_exc_lend(PyObject *args, int on)
 typedef struct {
     le_frame_t *frame;
     int n;
-    PyObject **held; /* NOT_LENT where the word stays the frame's */
+    PyObject **held;     /* NOT_LENT where the word stays the frame's */
+    PyFrameObject *made; /* the frame object made for the call, or NULL */
 } lent_t;
 static char not_lent;
 #define NOT_LENT ((PyObject *)&not_lent)
@@ -6480,20 +6501,20 @@ static char not_lent;
 #if !LE_HAS_RUNNING_STACK_HIDDEN
 static void
 lend_locals(lent_t **lent, int *nlent, int *cap, le_frame_t *frame, char *base,
-            int own)
+            int own, PyFrameObject *made)
 {
     PyCodeObject *co = le_frame_code(frame);
     int i, n = le_code_nlocals(co);
     PyObject **values;
-    if (n == 0)
+    if (n == 0 || le_grow(lent, cap, *nlent + 1, 8, sizeof **lent) < 0 ||
+        (values = PyMem_Malloc(n_locals_plus(co) * sizeof(PyObject *) + 1)) ==
+            NULL) {
+        Py_XDECREF(made);
         return;
-    if (le_grow(lent, cap, *nlent + 1, 8, sizeof **lent) < 0)
-        return;
-    values = PyMem_Malloc(n_locals_plus(co) * sizeof(PyObject *) + 1);
-    if (values == NULL)
-        return;
+    }
     if (!base_locals(base, own, co, values, NULL)) {
         PyMem_Free(values);
+        Py_XDECREF(made);
         return;
     }
     for (i = n; i < n_locals_plus(co); i++) Py_XDECREF(values[i]);
@@ -6510,6 +6531,7 @@ lend_locals(lent_t **lent, int *nlent, int *cap, le_frame_t *frame, char *base,
     (*lent)[*nlent].frame = frame;
     (*lent)[*nlent].n = n;
     (*lent)[*nlent].held = values;
+    (*lent)[*nlent].made = made;
     (*nlent)++;
 }
 #endif
@@ -6532,15 +6554,43 @@ running_locals_lend(int *nlent)
         char *own;
         if (!e.fr->resumed && frame != NULL && le_frame_is_gen(frame) &&
             (own = entry_own_base(&e)) != NULL)
-            lend_locals(&lent, nlent, &cap, frame, own, 0);
+            lend_locals(&lent, nlent, &cap, frame, own, 0, NULL);
     }
     for (r = le_frame_records; r != NULL; r = r->next)
         for (k = 0; k <= LE_INLINE_DEPTH; k++) {
             frame_level_t *lv = &r->level[k];
             if (lv->frame != NULL && lv->coro != NULL)
                 lend_locals(&lent, nlent, &cap, le_frame_of(lv->frame),
-                            r->base, k);
+                            r->base, k, NULL);
         }
+    /* the running bodies of real generators, found on their threads: the
+       frame object CPython's generator always has is made for the call
+       where there is none yet */
+    for (t = le_thread_state_next(NULL); t != NULL;
+         t = le_thread_state_next(t)) {
+        le_walk_t wk;
+        bool more;
+        for (more = le_walk_first(&wk, t->tstate, t); more;
+             more = le_walk_next(&wk)) {
+            frame_level_t *lv;
+            le_gen_words_t *w;
+            PyFrameObject *made;
+            if (wk.rec == NULL || wk.level != wk.rec->count - 1 ||
+                wk.rec->co == NULL || !is_body_code(wk.rec->co))
+                continue;
+            if ((lv = level_find(wk.base, 0)) != NULL) {
+                if (lv->coro == NULL)
+                    lend_locals(&lent, nlent, &cap, le_frame_of(lv->frame),
+                                wk.base, 0, NULL);
+            }
+            else if ((w = body_words(wk.base)) != NULL &&
+                     (made = le_gen_body_frame(w, NULL)) != NULL)
+                lend_locals(&lent, nlent, &cap, le_frame_of(made), wk.base, 0,
+                            made);
+            else
+                PyErr_Clear();
+        }
+    }
 #endif
     return lent;
 }
@@ -6560,6 +6610,7 @@ running_locals_return(lent_t *lent, int nlent)
             Py_XDECREF(v);
         }
         PyMem_Free(lent[k].held);
+        Py_XDECREF(lent[k].made);
     }
     PyMem_Free(lent);
 }
@@ -11197,6 +11248,11 @@ gen_ceval_run(PyObject *g, struct resume_s *st, bool running, bool *paused)
 #if LE_HAS_INTERPRETER_FRAME
     gen->gi_frame_state = FRAME_EXECUTING;
     frame->previous = le_frame_current(ts);
+    /* a running frame's caller is its previous; CPython sets f_back
+       without looking when the body ends and the frame object outlives it
+       (take_ownership), so a link made while it was compiled goes now */
+    if (f != NULL)
+        Py_CLEAR(f->f_back);
 #else
     {
         le_frame_t *cur = le_frame_current(ts);

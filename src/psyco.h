@@ -705,6 +705,15 @@ typedef struct le_code_extra_s {
     /* the body_stack every paused body's stack was last made fit for
        (generators.c:le_gen_stack_fit) */
     long body_stack_fitted;
+    /* A __del__'s entries for a dying compact block as 'self'
+       (eval_hook.c:le_del_call): a dict from each block layout's address
+       to its codebuf, Py_None where it can't be compiled, for the globals
+       and builtins they were compiled for (borrowed, as entry_globals);
+       the last layout run and its codebuf (borrowed from the dict). */
+    PyObject *del_entries;
+    PyObject *del_globals, *del_builtins;
+    void *del_last_layout;
+    PyObject *del_last_entry;
 } le_code_extra_t;
 /* 'x''s code was entered, or ran through a touch stub: not cold, and
    entered since the last mark */

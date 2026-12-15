@@ -14,6 +14,7 @@
 #include "Modules/pcapi.h"
 #include "psyco.h"
 #include "psyfunc.h"
+#include "eval_hook.h"
 #include "testing.h"
 #include "le_features_gen.h"
 
@@ -198,6 +199,7 @@ le_code_extra_free(le_code_extra_t *x)
     Py_CLEAR(x->body_entry[0]);
     Py_CLEAR(x->body_entry[1]);
     Py_CLEAR(x->body_pauses);
+    le_del_entries_clear(x);
     le_records_untrack(x);
     if (x->prev != NULL)
         x->prev->next = x->next;
@@ -216,6 +218,9 @@ le_code_globals_freed(PyObject *globals)
     for (x = le_code_extras; x != NULL; x = x->next)
         if (x->entry_globals == globals)
             x->entry_globals = NULL;
+    for (x = le_code_extras; x != NULL; x = x->next)
+        if (x->del_globals == globals)
+            le_del_entries_clear(x);
 }
 
 DEFINEFN void
@@ -243,6 +248,12 @@ le_code_extra_freed(le_code_extra_t *x, le_piece_t *p)
     while (x->body_pauses != NULL && PyDict_Next(x->body_pauses, &pos, &k, &v))
         if (((CodeBufferObject *)PyTuple_GET_ITEM(v, 0))->piece == p) {
             Py_CLEAR(x->body_pauses);
+            break;
+        }
+    pos = 0;
+    while (x->del_entries != NULL && PyDict_Next(x->del_entries, &pos, &k, &v))
+        if (v != Py_None && ((CodeBufferObject *)v)->piece == p) {
+            le_del_entries_clear(x);
             break;
         }
     /* with none left, the next start's globals have the body */

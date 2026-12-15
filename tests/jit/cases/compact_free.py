@@ -24,7 +24,7 @@ def unordered(log):
 
 
 class Res:
-    # a class with __del__ is never compact: the blocks hold it real
+    # made real as it dies, so its __del__ runs on a real object
     def __init__(self, k):
         self.k = k
 

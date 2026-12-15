@@ -91,6 +91,12 @@ static const le_stat_t le_stat_table[] = {
     {"blocks_made", 0, {&le_stat_blocks_made}},
     /* machine code not freed yet, and references never to be dropped */
     {"code_live", 2, {&le_code_bytes_live, &psyco_stat_kept_for_good}},
+    /* finalisers run on a dying block, and on the real object made of one
+       (compact.c:final_free) */
+    {"dels",
+     2,
+     {&le_stat_dels_on_block, &le_stat_dels_made_real},
+     {"on_block", "made_real"}},
     /* generators made real (Python/genreal.c:le_gen_make_real) */
     {"gen_real", 0, {&le_stat_gen_real}},
     /* exceptions thrown into faces, raised compiled (eval_hook.c) */

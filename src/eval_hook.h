@@ -5,6 +5,7 @@
 #define LE_EVAL_HOOK_H
 
 #include "psyco.h"
+#include "compact.h"
 /* le_frame_t */
 #include "mechanisms/frames.h"
 
@@ -33,6 +34,25 @@ le_run_frameless(PyThreadState *tstate, PyObject *codebuf,
 EXTERNFN PyObject *
 le_gen_body_compile(PyCodeObject *co, le_code_extra_t *x, PyObject *globals,
                     PyObject *builtins, int thrown);
+
+/* __del__ 'func' run with dying compact block 'block', of 'layout', as
+   self, on code compiled for it (vcompiler.c:PsycoObject_FromDel), the
+   caller holding the block: 1, *result the call's result, or NULL with
+   its exception; 0 where it can't run so (tracing, an event due, a code
+   other than one of self alone) and the real object is to be made for
+   CPython's finaliser. le_del_entries_clear: the record's entries for it
+   let go. */
+EXTERNFN int
+le_del_call(PyFunctionObject *func, le_compact_t *block, le_layout_t *layout,
+            PyObject **result);
+/* As le_del_call, the __del__ of the class of 'layout' found as CPython's
+   finaliser finds it, or as last found while the class is unchanged:
+   where 1, *del that function, a new reference, for the error's message */
+EXTERNFN int
+le_del_layout_call(le_layout_t *layout, le_compact_t *block, PyObject **del,
+                   PyObject **result);
+EXTERNFN void
+le_del_entries_clear(le_code_extra_t *x);
 
 #if ALL_CHECKS
 /* exceptions thrown into a paused generator of LeJIT's that its compiled
