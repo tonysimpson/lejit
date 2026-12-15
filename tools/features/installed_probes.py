@@ -1540,6 +1540,28 @@ def GEN_CLOSE_ERROR_MESSAGE():
 
 
 @probe
+def GEN_CLOSE_UNSTARTED_CLEARS():
+    """a generator closed before it starts lets go of the argument it was
+    called with (run: a weak reference)"""
+    import weakref
+
+    class Arg:
+        pass
+
+    def g(arg):
+        yield
+
+    arg = Arg()
+    r = weakref.ref(arg)
+    gen = g(arg)
+    del arg
+    gen.close()
+    released = r() is None
+    del gen
+    return released, 'run: the argument %s after close' % ('released' if released else 'kept')
+
+
+@probe
 def GEN_CLOSE_LOCALS_ONLY():
     """a generator closed at a yield in no try block still holds its
     function until it goes (run: a weak reference)"""

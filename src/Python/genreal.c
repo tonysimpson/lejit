@@ -442,20 +442,11 @@ publish(PyObject *g, le_gen_words_t *w, int via)
         return; /* published already */
     if (gen->gi_frame_state == FRAME_CREATED) {
         /* closed without running, as CPython's close() leaves it: the
-           frame goes with the generator, or its locals now */
-        if (LE_GEN_ENDED_STATE == FRAME_CLEARED) {
-            /* no state between: cleared now, as CPython's close() clears
-               it */
+           frame cleared now, or kept whole until the generator goes */
+        if (LE_HAS_GEN_CLOSE_UNSTARTED_CLEARS)
             frame_clear(gen, f);
-            return;
-        }
-        gen->gi_frame_state = LE_GEN_ENDED_STATE;
-#if LE_HAS_GEN_CLOSE_LOCALS_ONLY
-        {
-            int k, n = LE_FRAME_CODE(f)->co_nlocalsplus;
-            for (k = 0; k < n; k++) Py_XDECREF(le_frame_word_take(f, k));
-        }
-#endif
+        else
+            gen->gi_frame_state = LE_GEN_ENDED_STATE;
         return;
     }
     le_gen_frame_set_depth(f, 0);

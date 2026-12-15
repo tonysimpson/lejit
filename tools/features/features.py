@@ -1813,6 +1813,24 @@ def _sum_compensated(s):
     return found, evidence
 
 
+def _gen_close_unstarted_clears(s):
+    """gen_close clears the frame of a generator not started yet: it has
+    no case of its own for one (it runs it, which ends at once and clears
+    the frame), or that case clears the frame before it returns"""
+    path = 'Objects/genobject.c'
+    body = s.body_of(s.tokens(path) or [], 'gen_close')
+    if body is None:
+        raise Unanswered('no gen_close in %s' % path)
+    texts = _texts(body)
+    at = _run_at(texts, ['FRAME_CREATED'])
+    if at is None:
+        return True, '%s:gen_close: no FRAME_CREATED case' % path
+    end = _run_at(texts[at:], ['Py_RETURN_NONE'])
+    if end is None:
+        raise Unanswered('%s:gen_close: no return in its FRAME_CREATED case' % path)
+    return 'gen_clear_frame' in texts[at:at + end], '%s:gen_close' % path
+
+
 def _finished_generator_unlinked(s):
     """clear_gen_frame sets frame->previous to NULL before it clears the
     frame (the two may have other statements between them)"""
@@ -1933,6 +1951,8 @@ FRAMES = [
                           lambda s: _body_has(s, 'Objects/genobject.c', 'gen_close', 'oparg & RESUME_OPARG_DEPTH1_MASK', missing=False))),
     ('GEN_CLOSE_ERROR_MESSAGE', D('the finaliser writes an error from close() as "Exception ignored while closing generator ..." (_PyGen_Finalize or gen_finalize: PyErr_FormatUnraisable)',
                                   lambda s: _first_body_has(s, [('Objects/genobject.c', '_PyGen_Finalize'), ('Objects/genobject.c', 'gen_finalize')], '"closing generator %R"'))),
+    ('GEN_CLOSE_UNSTARTED_CLEARS', D('closing a generator not started yet releases its frame, and with it the call\'s arguments (gen_close)',
+                                     _gen_close_unstarted_clears)),
     ('GEN_CLOSE_LOCALS_ONLY', D('that close releases only the frame\'s locals, and the rest of the frame when the generator goes (gen_close: _PyFrame_ClearLocals)',
                                 lambda s: _body_has(s, 'Objects/genobject.c', 'gen_close', '_PyFrame_ClearLocals', missing=False))),
     ('LASTI_IN_INSTRUCTIONS', lasti_in_instructions),
