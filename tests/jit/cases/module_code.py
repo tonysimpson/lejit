@@ -458,6 +458,14 @@ def fresh_dicts():
 
 fresh_dicts.compiled_code = FRESH
 
+
+def _feature(name):
+    try:
+        import lejit._core
+    except ImportError:
+        return False
+    return bool(dict(lejit._core._build['features']).get(name))
+
 # the same names bound by module code, read by functions of another module
 # (this one's) inlined into it
 class Rect:
@@ -556,5 +564,9 @@ CASES = [
     ('another_module_keeps_its_names', [()] * 3, {}),
     ('stores_after_handoff', [()] * 3, {}),
     ('fresh_dicts', [()] * 2,
-     {'compiles_each_call': 'each run of the module code is in a new dict'}),
+     dict({'compiles_each_call': 'each run of the module code is in a new '
+                                 'dict'},
+          **({} if _feature('LE_HAS_DICT_WATCHERS') else
+             {'xfail': 'a dict\'s freeing isn\'t seen, so code is '
+                       'compiled for one module\'s dict only'}))),
 ]
