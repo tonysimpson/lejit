@@ -455,6 +455,104 @@ def iterated_shaped_to_shared(n):
     return out
 
 
+class Hk:
+    # a key whose hash and == are Python's
+    def __init__(self, x):
+        self.x = x
+
+    def __hash__(self):
+        CALLS.append(('hash', self.x))
+        return hash(self.x)
+
+    def __eq__(self, other):
+        CALLS.append(('eq', self.x))
+        return isinstance(other, Hk) and other.x == self.x
+
+    def __repr__(self):
+        return 'Hk(%r)' % self.x
+
+
+CALLS = []
+
+
+class Raises:
+    def __iter__(self):
+        raise TypeError('mine')
+
+
+def built(n):
+    # dict(zip(...)), dict(pairs), dict(d), dict(**d), dict(a=...), and
+    # comprehensions: the shared form where their keys are exact str
+    out = []
+    desc = tuple((fresh(c), None) for c in NAMES)
+    for i in range(n):
+        row = tuple(range(i, i + len(NAMES)))
+        d = dict(zip(NAMES, row))
+        out.append((d['age'] + d['score'], list(d.items()), 'zip' in d))
+        e = {col[0]: row[j] for j, col in enumerate(desc)}
+        out.append((e['age'], e == d, list(e)))
+        out.append({k: v for k, v in zip(NAMES, row) if v % 2})
+        out.append({k * 2: v for k, v in d.items()})
+        out.append(dict([('a', 1), ('b', i), ('a', 3)]))
+        out.append(dict((('x', i), ['y', 2.5], 'zw', iter('uv'))))
+        out.append(dict(dict(zip(NAMES, row))))
+        out.append(dict({1: 2, 'a': 3}))
+        out.append((dict(d) == d, dict(d) is d, list(dict(**d))))
+        out.append(dict(a=1, b=i, c=None))
+        out.append(dict([(1, 2), ('a', 3)]))
+        out.append({i: str(i) for i in range(3)})
+        f = dict(zip(NAMES, row))
+        f[fresh('extra')] = [i]
+        del f['id']
+        out.append(f)
+    return out
+
+
+def built_other_keys(n):
+    out = []
+    for i in range(n):
+        del CALLS[:]
+        d = dict([('a', 1), (Hk(1), 2), ('c', 3), (Hk(1), 4)])
+        out.append((d, list(CALLS)))
+        del CALLS[:]
+        e = {Hk(j % 2): j for j in range(3)}
+        out.append((e, list(CALLS)))
+        out.append(dict(zip([1, 'b', (2,)], 'xyz')))
+    return out
+
+
+def built_errors(n):
+    out = []
+    for i in range(n):
+        for bad in ([1], [('a', 1, 2)], [('a', 1), 'abc'], [('a', 1), Raises()],
+                    [('a', 1), 7], [('a', 1), [1, 2, 3]], 5, [(['l'], 1)],
+                    {1: 2}.items()):
+            try:
+                out.append(dict(bad))
+            except (TypeError, ValueError) as e:
+                out.append((type(e).__name__, str(e),
+                            getattr(e, '__notes__', None),
+                            repr(e.__context__)))
+    return out
+
+
+def built_ids_and_gc(n):
+    out = []
+    for i in range(n):
+        o = Obj()
+        d = dict(zip(['a', 'b'], [o, i]))
+        r = weakref.ref(o)
+        o = None
+        a = id(d)
+        d['c'] = d
+        out.append((r() is d['a'], id(d) == a, len(d)))
+        d = None
+        gc.collect()
+        out.append(r() is None)
+        out.append(json.dumps(dict(zip(NAMES, range(10)))))
+    return out
+
+
 CASES = [
     ('json_like', [(5,)], {}),
     ('parsed', [(3,)], {}),
@@ -474,6 +572,10 @@ CASES = [
     ('hand_off', [(3,)], {}),
     ('iterated', [(3,)], {}),
     ('iterated_shaped_to_shared', [(3,)], {}),
+    ('built', [(3,)], {}),
+    ('built_other_keys', [(2,)], {}),
+    ('built_errors', [(2,)], {}),
+    ('built_ids_and_gc', [(2,)], {}),
     ('caps', [(2,)], {}),
     ('many_branches', [(2,)], {}),
     ('threads', [(30,)],

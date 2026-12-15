@@ -9148,7 +9148,6 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
 #endif
 
         case MAP_ADD: {
-            vinfo_t *err;
             vinfo_t *key;
             vinfo_t *map;
             vinfo_t *value;
@@ -9160,11 +9159,8 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
             value = NTOP(2);
 #endif
             map = NTOP(oparg + 2);
-            err = psyco_generic_call(po, PyDict_SetItem, CfCommonIntZeroOk,
-                                     "vvv", map, key, value);
-            if (err == NULL) {
+            if (!PsycoDict_SetItem(po, map, key, value))
                 break;
-            }
 #if LE_HAS_MAP_ADD_VALUE_ON_TOP
             POP(value);
 #endif

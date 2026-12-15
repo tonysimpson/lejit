@@ -6880,6 +6880,37 @@ le_dict_any_len(le_compact_t *c)
     return (long)LE_DICT_TABLE(c)->used;
 }
 
+DEFINEFN uintptr_t
+le_dict_build(le_dict_keys_t *root, PyObject *src)
+{
+    le_compact_t *c;
+    PyObject *real, *key, *value;
+    Py_ssize_t pos = 0;
+    bool str_keys = !root->spent;
+    /* a dict of exact str keys only: else CPython's merge */
+    while (str_keys && PyDict_Next(src, &pos, &key, &value))
+        str_keys = PyUnicode_CheckExact(key);
+    if (str_keys) {
+        if ((c = le_shared_new(root->layout)) == NULL)
+            return 0;
+        pos = 0;
+        while (PyDict_Next(src, &pos, &key, &value))
+            if (le_dict_any_store(c, key, (uintptr_t)value, LE_SLOT_OBJECT) <
+                0) {
+                le_dict_word_drop((uintptr_t)c | LE_COMPACT_TAG);
+                return 0;
+            }
+        return (uintptr_t)c | LE_COMPACT_TAG;
+    }
+    if ((real = PyDict_New()) == NULL)
+        return 0;
+    if (PyDict_Merge(real, src, 1) < 0) {
+        Py_DECREF(real);
+        return 0;
+    }
+    return (uintptr_t)real;
+}
+
 /* The real dict CPython has after these inserts into an empty one: the
    same table, grown as they grow it. A key put in with no hash taken
    has it taken now: a table of str keys keeps no hashes, and finds a

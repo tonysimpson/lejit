@@ -4769,6 +4769,70 @@ pdict_contains(PsycoObject *po, vinfo_t *mp, vinfo_t *key)
 
 /* value NULL: del d[k] */
 static vinfo_t *
+pdict_ass_sub(PsycoObject *po, vinfo_t *mp, vinfo_t *key, vinfo_t *value);
+
+DEFINEFN
+vinfo_t *
+PsycoDict_Call(PsycoObject *po, vinfo_t *varg, vinfo_t *vkw)
+{
+    int n = PsycoTuple_Load(varg);
+    vinfo_t *src = NULL, *w, *r;
+    le_dict_keys_t *root;
+    if (!table_form_on())
+        return VINFO_OK;
+    if (n == 0 && !psyco_knowntobe(vkw, 0)) {
+        vinfo_t **values, *keys[PsycoDict_SHAPED_MAX];
+        PyObject *names = PsycoDict_PendingNames(vkw, &values);
+        Py_ssize_t i, m;
+        if (names != NULL && (m = PyTuple_GET_SIZE(names)) > 0 &&
+            m <= PsycoDict_SHAPED_MAX) {
+            /* dict(a=x, b=y): the display of those */
+            for (i = 0; i < m; i++)
+                keys[i] = vinfo_new(
+                    CompileTime_New((long)PyTuple_GET_ITEM(names, i)));
+            r = PsycoDict_ShapedDisplay(po, keys, values, (int)m);
+            for (i = 0; i < m; i++) vinfo_decref(keys[i], po);
+            if (r != NULL || PycException_Occurred(po))
+                return r;
+            return VINFO_OK;
+        }
+        if (names != NULL || Psyco_KnownType(vkw) != &PyDict_Type)
+            return VINFO_OK;
+        /* dict(**d): d's items */
+        src = vkw;
+    }
+    else if (n == 1 && psyco_knowntobe(vkw, 0)) {
+        /* dict(d) */
+        src = PsycoTuple_GET_ITEM(varg, 0);
+        if (Psyco_NeedType(po, src) == NULL)
+            return NULL;
+        if (Psyco_KnownType(src) != &PyDict_Type)
+            return VINFO_OK;
+    }
+    else
+        return VINFO_OK;
+    root = le_dict_root((PyObject *)po->pr.co, po->pr.next_instr);
+    if (root == NULL)
+        OUT_OF_MEMORY();
+    if (!PsycoCompact_OwnBorrowed(po, NULL))
+        return NULL;
+    w = psyco_generic_call(po, le_dict_build, CfReturnTypeLong | CfPyErrIfNull,
+                           "lv", (long)root, src);
+    if (w == NULL)
+        return NULL;
+    r = PsycoCompact_ValueTaken(po, w);
+    vinfo_decref(w, po);
+    return r;
+}
+
+DEFINEFN
+bool
+PsycoDict_SetItem(PsycoObject *po, vinfo_t *d, vinfo_t *key, vinfo_t *value)
+{
+    return pdict_ass_sub(po, d, key, value) != NULL;
+}
+
+static vinfo_t *
 pdict_ass_sub(PsycoObject *po, vinfo_t *mp, vinfo_t *key, vinfo_t *value)
 {
     /* a compact dict stores a constant tuple in its form */
