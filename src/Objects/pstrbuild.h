@@ -34,6 +34,11 @@ PsycoUnicode_JoinParts(PsycoObject *po, vinfo_t *sep, vinfo_t *x);
 /* len() and == of a str built from parts, read from them: VINFO_OK where
    'v' (or neither of v and w) is not one. The == result is a run-time int,
    1 if equal. */
+/* format(v, spec) as FORMAT_VALUE makes it, spec NULL for none: a field
+   of the str built where it is made for the built-in values, else
+   PsycoObject_Format */
+EXTERNFN vinfo_t *
+PsycoUnicode_FormatValue(PsycoObject *po, vinfo_t *v, vinfo_t *spec);
 EXTERNFN vinfo_t *
 PsycoUnicode_BuiltLength(PsycoObject *po, vinfo_t *v);
 EXTERNFN vinfo_t *

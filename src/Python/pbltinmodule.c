@@ -578,10 +578,10 @@ builtin_format(PsycoObject *po, vinfo_t *module, vinfo_t *vargs)
         return NULL;
     switch (nargs) {
         case 1:
-            return PsycoObject_Format(po, ARG(0), NULL);
+            return PsycoUnicode_FormatValue(po, ARG(0), NULL);
         case 2:
             if (Psyco_KnownType(ARG(1)) == &PyUnicode_Type)
-                return PsycoObject_Format(po, ARG(0), ARG(1));
+                return PsycoUnicode_FormatValue(po, ARG(0), ARG(1));
     }
     return PsycoCFunction_CallFast(po, cfunc_builtin_format, METH_FASTCALL,
                                    module, vargs);

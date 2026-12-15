@@ -29,6 +29,9 @@
 #include "ptupleobject.h"
 #include "pconvert.h"
 #include "pmethodobject.h"
+#include "pformat.h"
+#include "pfloatobject.h"
+#include "pfloatdigits.h"
 #include "../pycodegen.h"
 #include "../psyfunc.h"
 #include "../Python/pycheader.h"
@@ -39,7 +42,8 @@
 /* A part is a tag word and its words: PART_STR the object; PART_VIEW the
    root, start and length; PART_INT the int; PART_WORD an int's value;
    PART_BUF a buffer (or str) and the length of the string in it;
-   PART_CHAR a character's code point, below 256. */
+   PART_CHAR a character's code point, below 256; PART_FIELD a formatted
+   field (pformat.h): its spec's two words, then its value's. */
 enum {
     PART_STR,
     PART_VIEW,
@@ -47,11 +51,12 @@ enum {
     PART_WORD,
     PART_BUF,
     PART_DIGITS,
-    PART_CHAR
+    PART_CHAR,
+    PART_FIELD
 };
-#define PART_KIND 7
-#define PART_WHOLE 8   /* the part may be the result itself */
-#define PART_FORMAT 16 /* on the first: a format's result (unicode_result) */
+#define PART_KIND 15
+#define PART_WHOLE 16  /* the part may be the result itself */
+#define PART_FORMAT 32 /* on the first: a format's result (unicode_result) */
 #define PARTS_MAX 32
 
 typedef struct {
@@ -64,6 +69,10 @@ typedef struct {
     const unsigned char *digits;
     PyObject *made; /* an int's str, made for its digits */
     char buf[24];
+    /* PART_FIELD: its words, and its layout once measured (kept out of
+       line: a free list, so that part arrays stay small) */
+    const long *fw;
+    le_field_t *f;
 } part_t;
 
 static PyObject *unicode_empty, *bytes_empty;
@@ -79,6 +88,7 @@ parts_parse(long n, const long *w, part_t *p)
         p->format = (tag & PART_FORMAT) != 0;
         p->made = NULL;
         p->start = 0;
+        p->f = NULL;
         switch (p->tag) {
             case PART_STR:
             case PART_INT:
@@ -103,15 +113,78 @@ parts_parse(long n, const long *w, part_t *p)
                 p->len = 1;
                 p->tag = PART_DIGITS;
                 break;
+            case PART_FIELD: {
+                int k, nw = LE_FV_WORDS((w[0] >> 48) & 15);
+                p->fw = w;
+                w += 2;
+                for (k = 0; k < nw; k++) w++;
+                break;
+            }
         }
     }
+}
+
+/* a field's length and widest character: as a str or a view where it is
+   one written as it is, so that it may be the result itself */
+static le_field_t *free_fields; /* chained by their 'heap' */
+
+static void
+field_free(le_field_t *f)
+{
+    le_field_release(f);
+    f->heap = (char *)free_fields;
+    free_fields = f;
+}
+
+/* the field's layout in p->f, and its length: -1 on an error */
+static int
+field_measure(part_t *p)
+{
+    le_field_t *f = free_fields;
+    if (f != NULL)
+        free_fields = (le_field_t *)f->heap;
+    else if ((f = PyMem_Malloc(sizeof(le_field_t))) == NULL) {
+        PyErr_NoMemory();
+        return -1;
+    }
+    if (le_field_measure(f, p->fw[0], p->fw[1], p->fw + 2) < 0) {
+        field_free(f);
+        return -1;
+    }
+    p->f = f;
+    p->len = f->total;
+    return 0;
+}
+
+static int
+field_load(part_t *p)
+{
+    le_field_t *f;
+    if (field_measure(p) < 0)
+        return -1;
+    f = p->f;
+    if (le_field_is_plain_text(f) && PyUnicode_Check(f->src)) {
+        p->tag = PART_STR;
+        p->obj = f->src;
+    }
+    else if (f->is_text && f->src != NULL && f->total == f->len &&
+             PyUnicode_Check(f->src)) {
+        p->tag = PART_VIEW;
+        p->obj = f->src;
+        p->start = f->start;
+    }
+    return 0;
 }
 
 static void
 parts_release(part_t *p, long n)
 {
     long i;
-    for (i = 0; i < n; i++) Py_XDECREF(p[i].made);
+    for (i = 0; i < n; i++) {
+        Py_XDECREF(p[i].made);
+        if (p[i].f != NULL)
+            field_free(p[i].f);
+    }
 }
 
 /* an int's part as its digits */
@@ -206,6 +279,12 @@ str_parts_load(part_t *p, long n, Py_ssize_t *total, Py_UCS4 *maxchar,
                 if (maxchar != NULL && (Py_UCS4)q->word > m)
                     m = (Py_UCS4)q->word;
                 break;
+            case PART_FIELD:
+                if (field_load(q) < 0)
+                    return -1;
+                if (maxchar != NULL && q->f->maxchar > m)
+                    m = q->f->maxchar;
+                break;
             case PART_VIEW:
             case PART_BUF:
                 if (maxchar != NULL) {
@@ -259,6 +338,8 @@ str_parts_write(PyObject *res, Py_ssize_t pos, part_t *p, long n)
             for (j = 0; j < q->len; j++)
                 PyUnicode_WRITE(kind, data, pos + j, q->digits[j]);
         }
+        else if (q->tag == PART_FIELD)
+            le_field_write(q->f, kind, data, pos);
         else if (q->len > 0)
             range_write(res, pos, q->obj, q->start, q->len);
         pos += q->len;
@@ -500,7 +581,26 @@ str_parts_match(part_t *p, long n, PyObject *t, Py_ssize_t count)
     for (i = 0; i < n && pos < count; i++) {
         part_t *q = &p[i];
         len = q->len < count - pos ? q->len : count - pos;
-        if (q->tag == PART_DIGITS) {
+        if (q->tag == PART_FIELD) {
+            PyObject *t2 = PyUnicode_New(q->len, q->f->maxchar);
+            int k2;
+            const void *d2;
+            if (t2 == NULL) {
+                PyErr_Clear();
+                return 0;
+            }
+            k2 = PyUnicode_KIND(t2);
+            d2 = PyUnicode_DATA(t2);
+            le_field_write(q->f, k2, (void *)d2, 0);
+            for (j = 0; j < len; j++)
+                if (PyUnicode_READ(tkind, tdata, pos + j) !=
+                    PyUnicode_READ(k2, d2, j))
+                    break;
+            Py_DECREF(t2);
+            if (j < len)
+                return 0;
+        }
+        else if (q->tag == PART_DIGITS) {
             for (j = 0; j < len; j++)
                 if (PyUnicode_READ(tkind, tdata, pos + j) !=
                     (Py_UCS4)q->digits[j])
@@ -568,6 +668,10 @@ cimpl_bytes_build(long n, const long *w)
     for (i = 0; i < n; i++) {
         if (p[i].tag == PART_STR)
             p[i].len = PyBytes_GET_SIZE(p[i].obj);
+        else if (p[i].tag == PART_FIELD) {
+            if (field_measure(&p[i]) < 0)
+                goto done;
+        }
         else if (int_digits(&p[i]) < 0)
             goto done;
         sz += p[i].len;
@@ -581,24 +685,23 @@ cimpl_bytes_build(long n, const long *w)
         Py_INCREF(res);
         goto done;
     }
-    if (n > 0 && p[0].format && sz == 1) {
-        for (i = 0; p[i].len == 0; i++);
-        res = PyBytes_FromStringAndSize(p[i].tag == PART_STR
-                                            ? PyBytes_AS_STRING(p[i].obj)
-                                            : (const char *)p[i].digits,
-                                        1);
-        goto done;
-    }
     res = PyBytes_FromStringAndSize(NULL, sz);
     if (res == NULL || sz == 0)
         goto done;
     d = PyBytes_AS_STRING(res);
     for (i = 0; i < n; i++) {
-        memcpy(d,
-               p[i].tag == PART_STR ? PyBytes_AS_STRING(p[i].obj)
-                                    : (const char *)p[i].digits,
-               p[i].len);
+        if (p[i].tag == PART_FIELD)
+            le_field_write(p[i].f, PyUnicode_1BYTE_KIND, d, 0);
+        else
+            memcpy(d,
+                   p[i].tag == PART_STR ? PyBytes_AS_STRING(p[i].obj)
+                                        : (const char *)p[i].digits,
+                   p[i].len);
         d += p[i].len;
+    }
+    if (n > 0 && p[0].format && sz == 1) {
+        /* the cached byte */
+        Py_SETREF(res, PyBytes_FromStringAndSize(PyBytes_AS_STRING(res), 1));
     }
 done:
     parts_release(p, n);
@@ -615,6 +718,12 @@ cimpl_bytes_parts_len(long n, const long *w)
     for (i = 0; i < n; i++) {
         if (p[i].tag == PART_STR)
             p[i].len = PyBytes_GET_SIZE(p[i].obj);
+        else if (p[i].tag == PART_FIELD) {
+            if (field_measure(&p[i]) < 0) {
+                sz = -1;
+                break;
+            }
+        }
         else if (int_digits(&p[i]) < 0) {
             sz = -1;
             break;
@@ -962,10 +1071,28 @@ cimpl_strbuf_finish(PyObject *a, Py_ssize_t len, long steal)
 #define iBUF_OBJ FIELDS_TOTAL(UNICODE_state)
 #define BUF_TOTAL (iBUF_OBJ + 1)
 
+/* A formatted field not written yet (pformat.h): [iFIELD_VALUE] the
+   value (an exact int or bool, a float, a str or bytes, virtual or not),
+   [iFIELD_SPEC] and the next the spec's words, constants without the
+   value's form, which is the value's when its words are passed. A str
+   (bytes, for bytes %). Made only where writing it can't fail but for an
+   allocation: an int short enough, a character in range. */
+#define iFIELD_VALUE FIELDS_TOTAL(UNICODE_state)
+#define iFIELD_SPEC (iFIELD_VALUE + 1)
+#define FIELD_TOTAL (iFIELD_SPEC + 2)
+
 static source_virtual_t psyco_computed_strparts;
 static source_virtual_t psyco_computed_bytesparts;
 static source_virtual_t psyco_computed_decimal, psyco_shared_decimal;
 static source_virtual_t psyco_computed_strbuf, psyco_shared_strbuf;
+static source_virtual_t psyco_computed_field, psyco_shared_field;
+static PyObject *empty_spec; /* '' */
+
+static bool
+is_field(vinfo_t *v)
+{
+    return v->source == VirtualTime_New(&psyco_computed_field);
+}
 
 static bool
 is_strparts(vinfo_t *v)
@@ -1017,7 +1144,7 @@ parts_whole(vinfo_t *v)
 static void
 part_words(vinfo_t *p, bool whole, long format, vinfo_array_t **a, int *nw)
 {
-    vinfo_t *w[4];
+    vinfo_t *w[5], *own = NULL;
     long tag;
     int k = 0, i;
     vinfo_t *root, *start, *len;
@@ -1044,6 +1171,37 @@ part_words(vinfo_t *p, bool whole, long format, vinfo_array_t **a, int *nw)
         tag = PART_CHAR | (whole ? PART_WHOLE : 0);
         w[k++] = PsycoUnicode_SmallCharCode(p);
     }
+    else if (is_field(p)) {
+        vinfo_t *x = p->array->items[iFIELD_VALUE];
+        long a = CompileTime_Get(p->array->items[iFIELD_SPEC]->source)->value;
+        /* the value's form as an object, from its type where the field was
+           made (here it may no longer be known) */
+        int form = (int)((a >> 48) & 15);
+        a &= ~(15L << 48);
+        tag = PART_FIELD | (whole ? PART_WHOLE : 0);
+        if (PsycoLong_IsVirtual(x)) {
+            form = LE_FV_WORD;
+            x = x->array->items[iLONG_VALUE];
+        }
+        else if (x->source == VirtualTime_New(&psyco_computed_float)) {
+            form = LE_FV_DOUBLE;
+            x = x->array->items[iFLOAT_OB_FVAL];
+        }
+        if (form == LE_FV_STR &&
+            PsycoUnicode_KeyParts(x, &root, &start, &len, &map)) {
+            form = LE_FV_VIEW;
+            w[2] = root;
+            w[3] = start;
+            w[4] = len;
+            k = 5;
+        }
+        else {
+            w[2] = x;
+            k = 3;
+        }
+        w[0] = own = vinfo_new(CompileTime_New(a | ((long)form << 48)));
+        w[1] = p->array->items[iFIELD_SPEC + 1];
+    }
     else if (is_strbuf(p)) {
         tag = PART_BUF;
         w[k++] = p->array->items[iBUF_OBJ];
@@ -1057,7 +1215,8 @@ part_words(vinfo_t *p, bool whole, long format, vinfo_array_t **a, int *nw)
         *a = array_grow1(*a, *nw + k + 1 + 8);
     (*a)->items[(*nw)++] = vinfo_new(CompileTime_New(tag | format));
     for (i = 0; i < k; i++) {
-        vinfo_incref(w[i]);
+        if (w[i] != own)
+            vinfo_incref(w[i]);
         (*a)->items[(*nw)++] = w[i];
     }
 }
@@ -1078,8 +1237,9 @@ words_of(vinfo_t *v, long *n)
                        &nw);
     }
     else {
+        /* a field alone is a format's whole result */
         *n = 1;
-        part_words(v, false, 0, &a, &nw);
+        part_words(v, is_field(v), is_field(v) ? PART_FORMAT : 0, &a, &nw);
     }
     r = array_new(nw);
     for (i = 0; i < nw; i++) r->items[i] = a->items[i];
@@ -1139,6 +1299,9 @@ direct_compute_parts(vinfo_t *v, char *data)
     whole = CompileTime_Get(vinfo_getitem(v, iPARTS_WHOLE)->source)->value;
     for (i = 0; i < n; i++) {
         objs[i] = direct_xobj_vinfo(vinfo_getitem(v, iPARTS_FIRST + i), data);
+        /* a decimal in bytes is its digits */
+        if (objs[i] != NULL && !is_strparts(v) && PyUnicode_Check(objs[i]))
+            Py_SETREF(objs[i], PyUnicode_AsASCIIString(objs[i]));
         if (objs[i] == NULL)
             goto done;
         w[2 * i] = PART_STR | (((whole >> i) & 1) ? PART_WHOLE : 0) |
@@ -1171,6 +1334,73 @@ direct_compute_decimal(vinfo_t *v, char *data)
         return NULL;
     r = PyObject_Str(n);
     Py_DECREF(n);
+    return r;
+}
+
+/* a float's repr, which LeJIT's shortest digits make faster alone */
+static bool
+field_is_float_repr(vinfo_t *v)
+{
+    le_fspec_t spec;
+    int form = le_fspec_unpack(
+        CompileTime_Get(v->array->items[iFIELD_SPEC]->source)->value,
+        CompileTime_Get(v->array->items[iFIELD_SPEC + 1]->source)->value,
+        &spec);
+    return spec.plain && form == LE_FV_FLOAT && le_float_repr_short;
+}
+
+static bool
+compute_field(PsycoObject *po, vinfo_t *v)
+{
+    vinfo_t *r, *x = v->array->items[iFIELD_VALUE];
+    if (field_is_float_repr(v)) {
+        /* a float's repr made alone: its digits are the str */
+        vinfo_t *d = PsycoFloat_AS_DOUBLE(po, x);
+        if (d == NULL)
+            return false;
+        r = psyco_generic_call(po, le_double_repr_str,
+                               CfCommonNewRefPyObject | CfNoPython | CfNoBlock,
+                               "d", d);
+    }
+    else
+        r = parts_call(po,
+                       Psyco_KnownType(v) == &PyBytes_Type
+                           ? (void *)cimpl_bytes_build
+                           : (void *)cimpl_str_build,
+                       CfCommonNewRefPyObject, v, NULL);
+    if (r == NULL)
+        return false;
+    vinfo_array_shrink(po, v, iFIELD_VALUE);
+    vinfo_move(po, v, r);
+    return true;
+}
+
+static PyObject *
+direct_compute_field(vinfo_t *v, char *data)
+{
+    PyObject *x = direct_xobj_vinfo(vinfo_getitem(v, iFIELD_VALUE), data), *r;
+    PyTypeObject *tp;
+    long w[4];
+    int form;
+    if (x == NULL)
+        return NULL;
+    tp = Py_TYPE(x);
+    form = tp == &PyFloat_Type     ? LE_FV_FLOAT
+           : tp == &PyUnicode_Type ? LE_FV_STR
+           : tp == &PyBytes_Type   ? LE_FV_BYTES
+                                   : LE_FV_INT;
+    w[0] = PART_FIELD | PART_WHOLE | PART_FORMAT;
+    w[1] = (CompileTime_Get(vinfo_getitem(v, iFIELD_SPEC)->source)->value &
+            ~(15L << 48)) |
+           ((long)form << 48);
+    w[2] = CompileTime_Get(vinfo_getitem(v, iFIELD_SPEC + 1)->source)->value;
+    w[3] = (long)x;
+    {
+        le_fspec_t spec;
+        le_fspec_unpack(w[1], w[2], &spec);
+        r = spec.bytes ? cimpl_bytes_build(1, w) : cimpl_str_build(1, w);
+    }
+    Py_DECREF(x);
     return r;
 }
 
@@ -1310,6 +1540,10 @@ parts_add_held(PsycoObject *po, parts_t *P, vinfo_t *v, int mode,
         if (mode != MODE_CONCAT || v->refcount <= alone)
             return parts_push(po, P, v, false);
     }
+    else if (is_field(v) && Psyco_KnownType(v) == tp) {
+        if (mode != MODE_CONCAT || v->refcount <= alone)
+            return parts_push(po, P, v, false);
+    }
     else if (tp == &PyUnicode_Type && PsycoUnicode_SmallCharCode(v) != NULL) {
         /* in a concatenation it may be the result, which is the cached
            str the character is made as */
@@ -1340,7 +1574,7 @@ parts_new(PsycoObject *po, parts_t *P, int mode, PyTypeObject *tp)
     }
     if (P->n == 1 && mode != MODE_FORMAT) {
         vinfo_t *p = P->items[0];
-        if ((P->whole & 1) || is_decimal(p) ||
+        if ((P->whole & 1) || is_decimal(p) || is_field(p) ||
             (mode == MODE_CONCAT && is_virtualtime(p->source))) {
             P->n = 0;
             return p;
@@ -1477,7 +1711,7 @@ strbuf_append(PsycoObject *po, vinfo_t *obj, vinfo_t *alen, parts_t *P,
         vinfo_incref(alen);
         for (; first < P->n; first++) {
             vinfo_t *p = P->items[first];
-            if (is_decimal(p) || PsycoUnicode_IsChar(p))
+            if (is_decimal(p) || is_field(p) || PsycoUnicode_IsChar(p))
                 break;
             if (!strbuf_add(po, &obj, &alen, p, (P->whole >> first) & 1)) {
                 vinfo_decref(obj, po);
@@ -1725,6 +1959,154 @@ PsycoUnicode_JoinParts(PsycoObject *po, vinfo_t *sep, vinfo_t *x)
     return join_parts(po, sep, x, &PyUnicode_Type);
 }
 
+/* ---- formatted fields ---- */
+
+/* the kind of value a field of type tp is rendered as, or -1 */
+static int
+value_kind(PyTypeObject *tp, bool bytes)
+{
+    if (tp == &PyLong_Type || tp == &PyBool_Type)
+        return LE_VK_INT;
+    if (tp == &PyFloat_Type)
+        return LE_VK_FLOAT;
+    if (tp == (bytes ? &PyBytes_Type : &PyUnicode_Type))
+        return LE_VK_STR;
+    return -1;
+}
+
+/* v (of kind vk) laid out by s as a field: a field virtual, or a
+   constant str where v is a constant; VINFO_OK for CPython's call, which
+   the code takes too where a check made here fails at run time (an int
+   too long, a character out of range); NULL on an error. 'spec' is the
+   format() spec, or NULL for a % conversion. */
+static vinfo_t *
+field_new(PsycoObject *po, vinfo_t *v, const le_fspec_t *s, int vk,
+          PyObject *spec)
+{
+    vinfo_t *f, *x = v;
+    long a, b;
+    condition_code_t cc;
+    if (Psyco_KnownType(v) == &PyBool_Type &&
+        (s->plain || (s->percent && strchr("sra", s->type) != NULL) ||
+         (!s->percent && s->type == 's')))
+        return VINFO_OK;
+    if (!le_fspec_probe(spec, s, vk))
+        return VINFO_OK;
+    if (is_compiletime(v->source)) {
+        PyObject *o = (PyObject *)CompileTime_Get(v->source)->value, *r;
+        if (!le_fspec_value_fits(o, s, vk))
+            return VINFO_OK;
+        r = le_render(o, s);
+        if (r == NULL) {
+            PyErr_Clear();
+            return VINFO_OK;
+        }
+        return vinfo_new(CompileTime_NewSk(sk_new((long)r, SkFlagPyObj)));
+    }
+    vinfo_incref(x);
+    if (vk == LE_VK_INT && s->type == 'c') {
+        vinfo_t *w;
+        long max = s->bytes ? 255 : 0x10ffff;
+        vinfo_decref(x, po);
+        switch (PsycoLong_Word(po, v, &w)) {
+            case 0:
+                return VINFO_OK;
+            case -1:
+                return NULL;
+        }
+        cc = integer_cmp_i(po, w, max, Py_LE | COMPARE_UNSIGNED);
+        if (cc == CC_ERROR) {
+            vinfo_decref(w, po);
+            return NULL;
+        }
+        if (!runtime_condition_t(po, cc)) {
+            vinfo_decref(w, po);
+            return VINFO_OK;
+        }
+        x = PsycoLong_FROM_WORD(w);
+    }
+    else if (vk == LE_VK_INT && !PsycoLong_IsVirtual(v)) {
+        cc = PsycoLong_SizeWithin(po, v, le_fspec_digits_max(s));
+        if (cc == CC_ERROR) {
+            vinfo_decref(x, po);
+            return NULL;
+        }
+        if (!runtime_condition_t(po, cc)) {
+            vinfo_decref(x, po);
+            return VINFO_OK;
+        }
+    }
+    else if (vk == LE_VK_FLOAT && is_virtualtime(v->source) &&
+             v->source != VirtualTime_New(&psyco_computed_float)) {
+        vinfo_decref(x, po);
+        return VINFO_OK;
+    }
+    if (!is_virtualtime(x->source))
+        need_reference(po, x);
+    le_fspec_pack(s,
+                  vk == LE_VK_INT     ? LE_FV_INT
+                  : vk == LE_VK_FLOAT ? LE_FV_FLOAT
+                  : s->bytes          ? LE_FV_BYTES
+                                      : LE_FV_STR,
+                  &a, &b);
+    f = vinfo_new(VirtualTime_New(&psyco_computed_field));
+    f->array = array_new(FIELD_TOTAL);
+    f->array->items[iOB_TYPE] = vinfo_new(
+        CompileTime_New((long)(s->bytes ? &PyBytes_Type : &PyUnicode_Type)));
+    f->array->items[iFIELD_VALUE] = x;
+    /* fixed: a merge mustn't make them run-time values */
+    f->array->items[iFIELD_SPEC] =
+        vinfo_new(CompileTime_NewSk(sk_new(a, SkFlagFixed)));
+    f->array->items[iFIELD_SPEC + 1] =
+        vinfo_new(CompileTime_NewSk(sk_new(b, SkFlagFixed)));
+    return f;
+}
+
+/* format(v, spec) for spec a constant str, or NULL for '': a field, or
+   VINFO_OK for CPython's way */
+static vinfo_t *
+format_field_of(PsycoObject *po, vinfo_t *v, PyObject *spec)
+{
+    le_fspec_t s;
+    int vk = value_kind(Psyco_KnownType(v), false);
+    if (vk < 0)
+        return VINFO_OK;
+    if (spec == NULL)
+        spec = empty_spec;
+    if (!le_fspec_parse(spec, vk, &s))
+        return VINFO_OK;
+    return field_new(po, v, &s, vk, spec);
+}
+
+DEFINEFN
+vinfo_t *
+PsycoUnicode_FormatValue(PsycoObject *po, vinfo_t *v, vinfo_t *spec)
+{
+    PyTypeObject *tp = Psyco_KnownType(v);
+    vinfo_t *r;
+    if (spec == NULL || is_compiletime(spec->source)) {
+        PyObject *o = spec == NULL
+                          ? NULL
+                          : (PyObject *)CompileTime_Get(spec->source)->value;
+        if (o == NULL || PyUnicode_CheckExact(o)) {
+            r = format_field_of(po, v, o);
+            if (r != VINFO_OK)
+                return r;
+        }
+    }
+    else if (Psyco_KnownType(spec) == &PyUnicode_Type &&
+             value_kind(tp, false) >= 0) {
+        /* a spec known only at run time */
+        if (v->source == VirtualTime_New(&psyco_computed_float))
+            return psyco_generic_call(po, cimpl_format_dynamic_double,
+                                      CfCommonNewRefPyObject, "vd", spec,
+                                      v->array->items[iFLOAT_OB_FVAL]);
+        return psyco_generic_call(po, cimpl_format_dynamic,
+                                  CfCommonNewRefPyObject, "vv", v, spec);
+    }
+    return PsycoObject_Format(po, v, spec);
+}
+
 /* ---- formats with a constant format, parsed at compile time ---- */
 
 /* str() of v as PyUnicode_Format's %s and format()'s !s give it */
@@ -1744,182 +2126,269 @@ str_of(PsycoObject *po, vinfo_t *v)
     return PsycoObject_Str(po, v);
 }
 
-/* PyObject_Format(v, '') as str.format renders a field with no spec */
-static vinfo_t *
-format_empty(PsycoObject *po, vinfo_t *v)
-{
-    PyTypeObject *tp = Psyco_KnownType(v);
-    if (tp == &PyUnicode_Type) {
-        vinfo_incref(v);
-        return v;
-    }
-    if (tp == &PyLong_Type)
-        return str_of(po, v);
-    return PsycoObject_Format(po, v, NULL);
-}
-
-/* the conversion 'c' (s, r or a) of v */
-static vinfo_t *
-convert(PsycoObject *po, vinfo_t *v, int c)
-{
-    if (c == 's')
-        return str_of(po, v);
-    if (c == 'r')
-        return PsycoObject_Repr(po, v);
-    return psyco_generic_call(po, PyObject_ASCII, CfCommonNewRefPyObject, "v",
-                              v);
-}
-
-/* A constant format as its pieces: text, and fields each taking a value
-   by its index with a conversion. */
+/* A constant format as its pieces: text, and fields. A % field takes
+   its value (after any '*' values) by its index or by its mapping key; a
+   str.format field by its index, then the lookups of its name ('.name'
+   and '[key]') and its conversion, then a spec: none, a constant, or one
+   made from fields of its own (a nested format). */
+typedef struct format_s format_t;
 typedef struct {
-    int nfields, npieces;
-    struct {
-        PyObject *text; /* a reference; NULL for a field */
-        int arg, conv;  /* conv: 's', 'r', 'a', 'd' or 0 */
-    } p[PARTS_MAX];
-} format_t;
+    PyObject *text;   /* a reference; NULL for a field */
+    int arg, nstar;   /* the first value taken, and how many are '*' */
+    int conv;         /* str.format: 's', 'r', 'a' or 0 */
+    PyObject *key;    /* %: the mapping key */
+    PyObject *path;   /* str.format: ((is_attr, key), ...) or NULL */
+    PyObject *spec;   /* str.format: the spec, NULL for '' (or nested);
+                         %: (the field as a format of its own, keyless,
+                         its key or None) */
+    format_t *nested; /* str.format: the spec as a format */
+    le_fspec_t ps;    /* %: the conversion */
+    bool plain;       /* %: no flags, width or precision */
+} piece_t;
+
+struct format_s {
+    int nfields, npieces, nargs; /* nargs: the values taken by index */
+    bool keys;                   /* %: fields take values by key */
+    bool single;                 /* %: the one value, not a tuple */
+    piece_t p[PARTS_MAX];
+};
 
 static void
 format_clear(format_t *f)
 {
     int i;
-    for (i = 0; i < f->npieces; i++) Py_XDECREF(f->p[i].text);
+    for (i = 0; i < f->npieces; i++) {
+        piece_t *q = &f->p[i];
+        Py_XDECREF(q->text);
+        Py_XDECREF(q->key);
+        Py_XDECREF(q->path);
+        Py_XDECREF(q->spec);
+        if (q->nested != NULL) {
+            format_clear(q->nested);
+            PyMem_Free(q->nested);
+        }
+    }
+    f->npieces = 0;
+}
+
+static piece_t *
+format_piece(format_t *f)
+{
+    piece_t *q;
+    if (f->npieces == PARTS_MAX)
+        return NULL;
+    q = &f->p[f->npieces++];
+    memset(q, 0, sizeof(*q));
+    return q;
 }
 
 /* text fmt[i:j] as a piece; false where there are too many */
 static bool
 format_text(format_t *f, PyObject *fmt, Py_ssize_t i, Py_ssize_t j, bool bytes)
 {
-    PyObject *t;
+    piece_t *q;
     if (i == j)
         return true;
-    if (f->npieces == PARTS_MAX)
+    if ((q = format_piece(f)) == NULL)
         return false;
-    t = bytes ? PyBytes_FromStringAndSize(PyBytes_AS_STRING(fmt) + i, j - i)
+    q->text =
+        bytes ? PyBytes_FromStringAndSize(PyBytes_AS_STRING(fmt) + i, j - i)
               : PyUnicode_Substring(fmt, i, j);
-    if (t == NULL) {
+    if (q->text == NULL) {
         PyErr_Clear();
+        f->npieces--;
         return false;
     }
-    f->p[f->npieces].text = t;
-    f->p[f->npieces++].conv = 0;
     return true;
 }
 
-static bool
-format_field(format_t *f, int arg, int conv)
+static PyObject *
+slice_of(PyObject *fmt, Py_ssize_t i, Py_ssize_t j, bool bytes)
 {
-    if (f->npieces == PARTS_MAX)
-        return false;
-    f->p[f->npieces].text = NULL;
-    f->p[f->npieces].arg = arg;
-    f->p[f->npieces++].conv = conv;
-    f->nfields++;
-    return true;
+    return bytes ? PyBytes_FromStringAndSize(PyBytes_AS_STRING(fmt) + i, j - i)
+                 : PyUnicode_Substring(fmt, i, j);
 }
 
-/* a %-format with only %s, %r, %a (str), %b (bytes), %d, %i and %%, no
-   flags, widths or keys: false for anything else */
+/* a %-format: false for anything LeJIT doesn't parse (CPython's call) */
 static bool
 parse_percent(format_t *f, PyObject *fmt, bool bytes)
 {
     Py_ssize_t n = bytes ? PyBytes_GET_SIZE(fmt) : PyUnicode_GET_LENGTH(fmt);
-    Py_ssize_t i, start = 0;
-    int kind = bytes ? 1 : PyUnicode_KIND(fmt);
+    Py_ssize_t i, start = 0, end;
+    int kind = bytes ? PyUnicode_1BYTE_KIND : PyUnicode_KIND(fmt);
     const void *data =
         bytes ? (void *)PyBytes_AS_STRING(fmt) : PyUnicode_DATA(fmt);
-    f->nfields = f->npieces = 0;
+    bool unkeyed = false;
+    memset(f, 0, offsetof(format_t, p));
     for (i = 0; i < n; i++) {
-        Py_UCS4 c = PyUnicode_READ(kind, data, i), d;
-        if (c != '%')
+        le_pfield_t pf;
+        piece_t *q;
+        PyObject *head, *tail;
+        Py_ssize_t from;
+        if (PyUnicode_READ(kind, data, i) != '%')
             continue;
-        if (i + 1 == n)
-            return false;
-        d = PyUnicode_READ(kind, data, i + 1);
-        if (d == '%') {
+        if (i + 1 < n && PyUnicode_READ(kind, data, i + 1) == '%') {
             if (!format_text(f, fmt, start, i + 1, bytes))
                 return false;
             start = i + 2;
             i++;
             continue;
         }
-        if (!format_text(f, fmt, start, i, bytes))
+        if (!format_text(f, fmt, start, i, bytes) ||
+            !le_pfield_parse(kind, data, i + 1, n, bytes, &pf, &end) ||
+            (q = format_piece(f)) == NULL)
             return false;
-        if (d == 'i')
-            d = 'd';
-        if (bytes ? d == 'b' : (d == 'r' || d == 'a'))
-            ;
-        else if (d != 's' && d != 'd')
+        q->ps = pf.spec;
+        q->conv = pf.spec.type;
+        q->nstar = pf.star_width + pf.star_prec;
+        q->plain = !pf.spec.ljust && !pf.spec.alt && !pf.spec.zero &&
+                   !pf.spec.sign && pf.spec.width < 0 &&
+                   pf.spec.precision < 0 && q->nstar == 0;
+        /* the field alone, without its key: '%' and what follows it */
+        from = pf.key_start >= 0 ? pf.key_start + pf.key_len + 1 : i + 1;
+        head = slice_of(fmt, i, i + 1, bytes);
+        tail = slice_of(fmt, from, end, bytes);
+        if (head != NULL && tail != NULL) {
+            if (bytes) {
+                q->spec = head;
+                PyBytes_Concat(&q->spec, tail);
+                head = NULL;
+            }
+            else
+                q->spec = PyUnicode_Concat(head, tail);
+        }
+        Py_XDECREF(head);
+        Py_XDECREF(tail);
+        if (pf.key_start >= 0) {
+            q->key =
+                slice_of(fmt, pf.key_start, pf.key_start + pf.key_len, bytes);
+            q->arg = -1;
+            f->keys = true;
+        }
+        else {
+            q->arg = f->nargs;
+            f->nargs += 1 + q->nstar;
+            unkeyed = true;
+        }
+        if (q->spec != NULL)
+            Py_SETREF(
+                q->spec,
+                PyTuple_Pack(2, q->spec, q->key != NULL ? q->key : Py_None));
+        f->nfields++;
+        if (q->spec == NULL || (pf.key_start >= 0 && q->key == NULL)) {
+            PyErr_Clear();
             return false;
-        if (!format_field(f, f->nfields, bytes && d == 'b' ? 's' : (int)d))
-            return false;
-        start = i + 2;
-        i++;
+        }
+        start = end;
+        i = end - 1;
     }
-    return format_text(f, fmt, start, n, bytes);
+    /* CPython takes the one mapping for both kinds of field */
+    return !(unkeyed && f->keys) && format_text(f, fmt, start, n, bytes);
 }
 
-/* a str.format() format with only {}, {N}, their !s, !r and !a, {{ and
-   }}: false for anything else */
+static PyObject *formatter_parser, *field_name_split;
+
+/* a str.format() format, by _string.formatter_parser as CPython parses it
+   (with its own numbering of {} fields, kept in *next); fields by
+   keyword aren't taken. false for anything else (CPython's call). */
 static bool
-parse_braces(format_t *f, PyObject *fmt)
+parse_braces(format_t *f, PyObject *fmt, int *next, int depth)
 {
-    Py_ssize_t n = PyUnicode_GET_LENGTH(fmt), i, start = 0;
-    int kind = PyUnicode_KIND(fmt), autonum = -1, next = 0;
-    const void *data = PyUnicode_DATA(fmt);
-    f->nfields = f->npieces = 0;
-    for (i = 0; i < n; i++) {
-        Py_UCS4 c = PyUnicode_READ(kind, data, i);
-        int arg = 0, conv = 0, digits = 0;
-        if (c == '}') {
-            if (i + 1 == n || PyUnicode_READ(kind, data, i + 1) != '}')
-                return false;
-            if (!format_text(f, fmt, start, i + 1, false))
-                return false;
-            start = i + 2;
-            i++;
-            continue;
-        }
-        if (c != '{')
-            continue;
-        if (i + 1 < n && PyUnicode_READ(kind, data, i + 1) == '{') {
-            if (!format_text(f, fmt, start, i + 1, false))
-                return false;
-            start = i + 2;
-            i++;
-            continue;
-        }
-        if (!format_text(f, fmt, start, i, false))
-            return false;
-        for (i++; i < n; i++) {
-            c = PyUnicode_READ(kind, data, i);
-            if (c < '0' || c > '9' || digits > 6)
-                break;
-            arg = arg * 10 + (int)(c - '0');
-            digits++;
-        }
-        if (i < n && c == '!' && i + 2 < n) {
-            conv = PyUnicode_READ(kind, data, i + 1);
-            if (conv != 's' && conv != 'r' && conv != 'a')
-                return false;
-            i += 2;
-            c = PyUnicode_READ(kind, data, i);
-        }
-        if (i >= n || c != '}')
-            return false;
-        /* auto and manual numbering don't mix (CPython raises) */
-        if (autonum == -1)
-            autonum = digits == 0;
-        else if (autonum != (digits == 0))
-            return false;
-        if (digits == 0)
-            arg = next++;
-        if (!format_field(f, arg, conv))
-            return false;
-        start = i + 1;
+    PyObject *it, *t;
+    bool ok = true;
+    memset(f, 0, offsetof(format_t, p));
+    if (formatter_parser == NULL ||
+        (it = PyObject_CallFunctionObjArgs(formatter_parser, fmt, NULL)) ==
+            NULL) {
+        PyErr_Clear();
+        return false;
     }
-    return format_text(f, fmt, start, n, false);
+    while (ok && (t = PyIter_Next(it)) != NULL) {
+        PyObject *lit, *name, *spec, *conv, *split, *first, *rest;
+        piece_t *q;
+        if (!PyArg_ParseTuple(t, "OOOO", &lit, &name, &spec, &conv)) {
+            Py_DECREF(t);
+            ok = false;
+            break;
+        }
+        if (PyUnicode_GET_LENGTH(lit) > 0) {
+            if ((q = format_piece(f)) == NULL)
+                ok = false;
+            else {
+                Py_INCREF(lit);
+                q->text = lit;
+            }
+        }
+        if (!ok || name == Py_None) {
+            Py_DECREF(t);
+            continue;
+        }
+        if ((q = format_piece(f)) == NULL ||
+            (split = PyObject_CallFunctionObjArgs(field_name_split, name,
+                                                  NULL)) == NULL) {
+            Py_DECREF(t);
+            ok = false;
+            break;
+        }
+        f->nfields++;
+        first = PyTuple_GET_ITEM(split, 0);
+        rest = PySequence_Tuple(PyTuple_GET_ITEM(split, 1));
+        if (rest == NULL)
+            ok = false;
+        else if (PyTuple_GET_SIZE(rest) > 0) {
+            q->path = rest;
+            rest = NULL;
+        }
+        Py_XDECREF(rest);
+        /* '' numbers automatically, and the two don't mix */
+        if (PyUnicode_Check(first) && PyUnicode_GET_LENGTH(first) == 0) {
+            if (*next < 0)
+                ok = false;
+            q->arg = (*next)++;
+        }
+        else if (PyLong_CheckExact(first)) {
+            if (*next > 0)
+                ok = false;
+            *next = -1;
+            q->arg = (int)PyLong_AsLong(first);
+            if (q->arg < 0 || q->arg > 1000)
+                ok = false;
+        }
+        else
+            ok = false;
+        Py_DECREF(split);
+        if (conv != Py_None) {
+            q->conv = PyUnicode_READ_CHAR(conv, 0);
+            if (q->conv != 's' && q->conv != 'r' && q->conv != 'a')
+                ok = false;
+        }
+        if (ok && PyUnicode_FindChar(spec, '{', 0, PyUnicode_GET_LENGTH(spec),
+                                     1) >= 0) {
+            /* CPython allows two levels */
+            q->nested = PyMem_Malloc(sizeof(format_t));
+            if (depth > 0 || q->nested == NULL)
+                ok = false;
+            else {
+                q->nested->npieces = 0;
+                ok = parse_braces(q->nested, spec, next, depth + 1);
+                if (ok && q->nested->nargs > f->nargs)
+                    f->nargs = q->nested->nargs;
+            }
+        }
+        else if (ok && PyUnicode_GET_LENGTH(spec) > 0) {
+            Py_INCREF(spec);
+            q->spec = spec;
+        }
+        if (q->arg + 1 > f->nargs)
+            f->nargs = q->arg + 1;
+        Py_DECREF(t);
+    }
+    Py_DECREF(it);
+    if (PyErr_Occurred()) {
+        PyErr_Clear();
+        ok = false;
+    }
+    return ok;
 }
 
 /* how CPython's formats share a str a field writes (the writer's readonly
@@ -1928,20 +2397,229 @@ parse_braces(format_t *f, PyObject *fmt)
    written; keeps: empty strs written after it keep it so. */
 static bool shares[2], keeps[2];
 
-/* the format's string from the values: their conversions made now, in
-   order, as CPython makes them; NULL on an error, VINFO_OK for CPython's
-   way. A str format's result is _PyUnicodeWriter_Finish's: one written
-   whole by a format of one field (its str itself), or the cached
-   character or '' (unicode_result), or a field's str as above. */
+/* piece % values, one field of a format, made by CPython; info is
+   (piece, key or None). An error that names the value by its place
+   among values ("format argument 1: ...") is given CPython's name for it
+   in the whole format: its place there (values start after 'at' others),
+   no place where the format took one value that is no tuple (at -1), or
+   its key. */
+static PyObject *
+cimpl_percent_field(PyObject *info, PyObject *values, long at)
+{
+    PyObject *r = PyNumber_Remainder(PyTuple_GET_ITEM(info, 0), values);
+    PyObject *type, *value, *tb, *msg, *rest, *name;
+    PyObject *key = PyTuple_GET_ITEM(info, 1);
+    Py_ssize_t n, j;
+    long k = 0;
+    const char *prefix = "format argument ";
+    if (r != NULL)
+        return r;
+    PyErr_Fetch(&type, &value, &tb);
+    PyErr_NormalizeException(&type, &value, &tb);
+    if (type == NULL || value == NULL ||
+        Py_TYPE(value) != (PyTypeObject *)type ||
+        (type != PyExc_TypeError && type != PyExc_ValueError &&
+         type != PyExc_OverflowError) ||
+        (msg = PyObject_Str(value)) == NULL) {
+        PyErr_Clear();
+        PyErr_Restore(type, value, tb);
+        return NULL;
+    }
+    n = PyUnicode_GET_LENGTH(msg);
+    j = (Py_ssize_t)strlen(prefix);
+    rest = NULL;
+    {
+        PyObject *head = PyUnicode_Substring(msg, 0, j);
+        bool digits = false;
+        if (head != NULL &&
+            PyUnicode_CompareWithASCIIString(head, prefix) == 0) {
+            while (j < n && Py_UNICODE_ISDIGIT(PyUnicode_READ_CHAR(msg, j))) {
+                k = k * 10 + Py_UNICODE_TODECIMAL(PyUnicode_READ_CHAR(msg, j));
+                digits = true;
+                j++;
+            }
+            if (digits && j < n && PyUnicode_READ_CHAR(msg, j) == ':')
+                rest = PyUnicode_Substring(msg, j, n);
+        }
+        Py_XDECREF(head);
+    }
+    PyErr_Clear();
+    if (rest == NULL) {
+        Py_DECREF(msg);
+        PyErr_Restore(type, value, tb);
+        return NULL;
+    }
+    name = key != Py_None
+               ? PyUnicode_FromFormat("format argument %R%U", key, rest)
+           : at < 0
+               ? PyUnicode_FromFormat("format argument%U", rest)
+               : PyUnicode_FromFormat("format argument %ld%U", k + at, rest);
+    Py_DECREF(rest);
+    Py_DECREF(msg);
+    if (name == NULL) {
+        Py_XDECREF(type);
+        Py_XDECREF(value);
+        Py_XDECREF(tb);
+        return NULL;
+    }
+    PyErr_SetObject(type, name);
+    Py_DECREF(name);
+    Py_XDECREF(type);
+    Py_XDECREF(value);
+    Py_XDECREF(tb);
+    return NULL;
+}
+
+/* one % field CPython makes, as a str (bytes): q's values, which start
+   after 'at' others in the format's (-1: the format took one value) */
 static vinfo_t *
-format_build(PsycoObject *po, format_t *f, vinfo_t **args, bool braces,
-             PyTypeObject *tp)
+percent_one(PsycoObject *po, piece_t *q, vinfo_t **values, int n, int at,
+            PyTypeObject *tp)
+{
+    vinfo_t *t = PsycoTuple_New(n, values), *x, *r;
+    PyObject *info;
+    if (t == NULL)
+        return NULL;
+    info = q->spec;
+    Py_INCREF(info);
+    x = vinfo_new(CompileTime_NewSk(sk_new((long)info, SkFlagPyObj)));
+    r = psyco_generic_call(po, cimpl_percent_field, CfCommonNewRefPyObject,
+                           "vvl", x, t, (long)at);
+    vinfo_decref(x, po);
+    vinfo_decref(t, po);
+    if (r != NULL)
+        Psyco_AssertType(po, r, tp);
+    return r;
+}
+
+/* the str (bytes) of % field q of value v, or a field of one */
+static vinfo_t *
+percent_field(PsycoObject *po, piece_t *q, vinfo_t *v, vinfo_t **star, int at,
+              PyTypeObject *tp)
+{
+    bool bytes = tp == &PyBytes_Type;
+    PyTypeObject *vt = Psyco_KnownType(v);
+    int c = q->ps.type, vk = value_kind(vt, bytes);
+    vinfo_t *x, *r;
+    if (q->nstar > 0) {
+        vinfo_t *vals[3];
+        int k;
+        for (k = 0; k < q->nstar; k++) vals[k] = star[k];
+        vals[k] = v;
+        return percent_one(po, q, vals, q->nstar + 1, at, tp);
+    }
+    if (q->plain) {
+        if (bytes && c == 's' && vt == &PyBytes_Type) {
+            vinfo_incref(v);
+            return v;
+        }
+        if (!bytes && c == 's')
+            return str_of(po, v);
+        if (c == 'd' && vt == &PyLong_Type &&
+            PsycoUnicode_DecimalPart(po, v, &x) == 1)
+            return x;
+        if (!bytes && c == 'r')
+            return PsycoObject_Repr(po, v);
+    }
+    if (vk >= 0 && le_pfield_takes(&q->ps, vk)) {
+        r = field_new(po, v, &q->ps, vk, NULL);
+        if (r != VINFO_OK)
+            return r;
+    }
+    return percent_one(po, q, &v, 1, at, tp);
+}
+
+/* the value str.format field q names: args[q->arg], then its lookups */
+static vinfo_t *
+braces_value(PsycoObject *po, piece_t *q, vinfo_t **args)
+{
+    vinfo_t *v = args[q->arg];
+    Py_ssize_t i;
+    vinfo_incref(v);
+    for (i = 0; q->path != NULL && i < PyTuple_GET_SIZE(q->path); i++) {
+        PyObject *step = PyTuple_GET_ITEM(q->path, i);
+        PyObject *key = PyTuple_GET_ITEM(step, 1);
+        vinfo_t *k, *w;
+        Py_INCREF(key);
+        k = vinfo_new(CompileTime_NewSk(sk_new((long)key, SkFlagPyObj)));
+        w = PyTuple_GET_ITEM(step, 0) == Py_True
+                ? PsycoObject_GetAttr(po, v, k)
+                : PsycoObject_GetItem(po, v, k);
+        vinfo_decref(k, po);
+        vinfo_decref(v, po);
+        if (w == NULL)
+            return NULL;
+        v = w;
+    }
+    return v;
+}
+
+static vinfo_t *
+format_build(PsycoObject *po, format_t *f, vinfo_t **args, vinfo_t *map,
+             bool braces, PyTypeObject *tp, bool top);
+
+/* the str of str.format field q */
+static vinfo_t *
+braces_field(PsycoObject *po, piece_t *q, vinfo_t **args)
+{
+    vinfo_t *v = braces_value(po, q, args), *x, *spec = NULL;
+    if (v == NULL)
+        return NULL;
+    if (q->conv != 0) {
+        x = q->conv == 's' ? PsycoObject_Str(po, v)
+            : q->conv == 'r'
+                ? PsycoObject_Repr(po, v)
+                : psyco_generic_call(po, PyObject_ASCII,
+                                     CfCommonNewRefPyObject, "v", v);
+        vinfo_decref(v, po);
+        if (x == NULL)
+            return NULL;
+        v = x;
+    }
+    if (q->nested != NULL) {
+        spec = format_build(po, q->nested, args, NULL, true, &PyUnicode_Type,
+                            false);
+        if (spec == NULL) {
+            vinfo_decref(v, po);
+            return NULL;
+        }
+    }
+    else if (q->spec != NULL) {
+        Py_INCREF(q->spec);
+        spec =
+            vinfo_new(CompileTime_NewSk(sk_new((long)q->spec, SkFlagPyObj)));
+    }
+    else if (Psyco_KnownType(v) == &PyUnicode_Type)
+        return v;
+    if (spec == NULL && Psyco_KnownType(v) == &PyLong_Type)
+        x = str_of(po, v);
+    else
+        x = PsycoUnicode_FormatValue(po, v, spec);
+    vinfo_xdecref(spec, po);
+    vinfo_decref(v, po);
+    return x;
+}
+
+/* the format's string from the values (args by index; map, a mapping,
+   by key): their conversions made now, in order, as CPython makes them;
+   NULL on an error. A str format's result is _PyUnicodeWriter_Finish's:
+   one written whole by a format of one field (its str itself), or the
+   cached character or '' (unicode_result), or a field's str as above.
+   VINFO_OK for CPython's call for a whole format of one plain field. */
+static vinfo_t *
+format_build(PsycoObject *po, format_t *f, vinfo_t **args, vinfo_t *map,
+             bool braces, PyTypeObject *tp, bool top)
 {
     parts_t P = {.n = 0, .whole = 0};
     int i;
-    if (f->npieces == 1 && tp == &PyUnicode_Type) {
-        vinfo_t *v = args[f->p[0].arg];
-        if (f->p[0].conv == 's' || (braces && f->p[0].conv == 0)) {
+    bool text = false, unsure = false;
+    piece_t *q = &f->p[0];
+    vinfo_t *res;
+    if (top && f->npieces == 1 && tp == &PyUnicode_Type &&
+        (braces ? q->path == NULL && q->spec == NULL && q->nested == NULL
+                : q->plain && q->key == NULL)) {
+        vinfo_t *v = args[q->arg];
+        if (q->conv == 's' || (braces && q->conv == 0)) {
             if (Psyco_KnownType(v) == &PyUnicode_Type) {
                 vinfo_incref(v);
                 return v;
@@ -1949,60 +2627,56 @@ format_build(PsycoObject *po, format_t *f, vinfo_t **args, bool braces,
         }
         /* '%s' or '%r' alone: the str the conversion gives, written whole
            (an exact int's digits are written as they are made) */
-        if (!braces && shares[0] &&
-            (f->p[0].conv == 's' || f->p[0].conv == 'r') &&
+        if (!braces && shares[0] && (q->conv == 's' || q->conv == 'r') &&
             Psyco_KnownType(v) != NULL && Psyco_KnownType(v) != &PyLong_Type)
-            return f->p[0].conv == 's' ? PsycoObject_Str(po, v)
-                                       : PsycoObject_Repr(po, v);
-        return VINFO_OK;
+            return q->conv == 's' ? PsycoObject_Str(po, v)
+                                  : PsycoObject_Repr(po, v);
+        /* the others are laid out as below */
+        if (braces || q->conv == 's' || q->conv == 'r' || q->conv == 'a')
+            return VINFO_OK;
     }
     for (i = 0; i < f->npieces; i++) {
+        piece_t *q = &f->p[i];
         vinfo_t *x;
         int r;
-        if (f->p[i].text != NULL) {
-            Py_INCREF(f->p[i].text);
+        if (q->text != NULL) {
+            Py_INCREF(q->text);
             x = vinfo_new(
-                CompileTime_NewSk(sk_new((long)f->p[i].text, SkFlagPyObj)));
+                CompileTime_NewSk(sk_new((long)q->text, SkFlagPyObj)));
+            text = true;
         }
-        else {
-            vinfo_t *v = args[f->p[i].arg];
-            int c = f->p[i].conv;
-            if (tp == &PyBytes_Type) {
-                if (c == 'd' && PsycoUnicode_DecimalPart(po, v, &x) == 1)
-                    ;
-                else if (c == 'd') {
-                    /* too long for a decimal: CPython's own way */
-                    parts_clear(po, &P);
-                    return VINFO_OK;
-                }
-                else {
-                    vinfo_incref(v);
-                    x = v;
-                }
-            }
-            else if (c == 'd' || (c == 's' && !braces))
-                x = str_of(po, v);
-            else if (c != 0)
-                x = convert(po, v, c);
-            else
-                x = format_empty(po, v);
-            if (braces && c != 0 && x != NULL) {
-                vinfo_t *y = format_empty(po, x);
-                vinfo_decref(x, po);
-                x = y;
+        else if (braces)
+            x = braces_field(po, q, args);
+        else if (q->key != NULL) {
+            vinfo_t *k, *v;
+            Py_INCREF(q->key);
+            k = vinfo_new(
+                CompileTime_NewSk(sk_new((long)q->key, SkFlagPyObj)));
+            v = PsycoObject_GetItem(po, map, k);
+            vinfo_decref(k, po);
+            if (v == NULL)
+                x = NULL;
+            else {
+                x = percent_field(po, q, v, NULL, -1, tp);
+                vinfo_decref(v, po);
             }
         }
+        else
+            x = percent_field(po, q, args[q->arg + q->nstar], args + q->arg,
+                              f->single ? -1 : q->arg, tp);
         if (x == NULL) {
             parts_clear(po, &P);
             return NULL;
         }
-        /* a str or a decimal (bytes: an exact bytes or a decimal) */
-        if (is_decimal(x))
+        /* a str, a decimal or a field (bytes: the same as bytes) */
+        if (is_decimal(x) || is_field(x))
             r = parts_push(po, &P, x, false);
         else if (shares[braces] && (i == f->npieces - 1 || keeps[braces]) &&
-                 f->p[i].text == NULL && tp == &PyUnicode_Type &&
-                 !is_virtualtime(x->source) && !is_compiletime(x->source))
+                 q->text == NULL && tp == &PyUnicode_Type &&
+                 !is_virtualtime(x->source) && !is_compiletime(x->source)) {
+            unsure |= Psyco_KnownType(x) != &PyUnicode_Type;
             r = parts_push(po, &P, x, true);
+        }
         else
             r = parts_add(po, &P, x, MODE_FORMAT, tp);
         vinfo_decref(x, po);
@@ -2011,7 +2685,16 @@ format_build(PsycoObject *po, format_t *f, vinfo_t **args, bool braces,
             return NULL;
         }
     }
-    return parts_new(po, &P, MODE_FORMAT, tp);
+    res = parts_new(po, &P, MODE_FORMAT, tp);
+    if (unsure && !text && res != NULL && is_strparts(res)) {
+        /* the result may be a field's str subclass itself: made now, its
+           type not known */
+        vinfo_t *x =
+            parts_call(po, cimpl_str_build, CfCommonNewRefPyObject, res, NULL);
+        vinfo_decref(res, po);
+        res = x;
+    }
+    return res;
 }
 
 /* the values a %-format takes: a tuple's items, or the one value */
@@ -2030,121 +2713,129 @@ percent_args(PsycoObject *po, vinfo_t *w, vinfo_t ***args, vinfo_t **one)
     return 1;
 }
 
-/* the format's fields all take values of the kind they can: false for
-   CPython's way */
+/* the types of the values the fields take by index, found before
+   anything is compiled where the frame holds them (else a value of an
+   unknown type is CPython's to format): 0, or -1 on an error or a
+   promotion */
 static int
-percent_values_known(PsycoObject *po, format_t *f, vinfo_t **args, int n,
-                     bool bytes)
+values_typed(PsycoObject *po, vinfo_t **args, int n)
 {
     int i;
-    if (f->nfields != n)
-        return 0;
-    for (i = 0; i < f->npieces; i++) {
-        PyTypeObject *tp;
-        if (f->p[i].text != NULL)
-            continue;
-        if (f->p[i].conv != 'd' && !bytes)
-            continue;
-        tp = Psyco_NeedType(po, args[f->p[i].arg]);
-        if (tp == NULL)
+    for (i = 0; i < n; i++)
+        if (Psyco_KnownType(args[i]) == NULL &&
+            psyco_held_in(&po->vlocals, args[i]) &&
+            Psyco_NeedType(po, args[i]) == NULL)
             return -1;
-        if (tp != (f->p[i].conv == 'd' ? &PyLong_Type : &PyBytes_Type))
+    return 0;
+}
+
+/* the format of a % or a str.format: the constant one, or a run-time
+   exact str (bytes) promoted, up to the megamorphic limit: 1 with it in
+   *out, 0 for CPython's call, -1 on an error or a promotion */
+static int
+format_constant(PsycoObject *po, vinfo_t *v, PyTypeObject *tp, PyObject **out)
+{
+    if (!is_compiletime(v->source)) {
+        if (Psyco_KnownType(v) != tp || !psyco_held_in(&po->vlocals, v))
             return 0;
+        return psyco_pyobj_atcompiletime_mega(po, v, out);
     }
-    return 1;
+    *out = (PyObject *)CompileTime_Get(v->source)->value;
+    return Py_TYPE(*out) == tp;
 }
 
 static binaryfunc unicode_mod, bytes_mod;
 
-/* PyUnicode_Format (unicode_mod) of a constant format */
+/* fmt % w for a constant format: VINFO_OK for CPython's call */
 static vinfo_t *
-punicode_mod(PsycoObject *po, vinfo_t *v, vinfo_t *w)
+percent_build(PsycoObject *po, vinfo_t *v, vinfo_t *w, PyTypeObject *tp)
 {
     format_t f;
-    vinfo_t **args, *one, *r = VINFO_OK;
+    vinfo_t **args, *one, *map = NULL, *r = VINFO_OK;
     PyObject *fmt;
     int n;
-    if (!is_compiletime(v->source) ||
-        !PyUnicode_CheckExact(
-            fmt = (PyObject *)CompileTime_Get(v->source)->value))
-        goto generic;
+    switch (format_constant(po, v, tp, &fmt)) {
+        case 0:
+            return VINFO_OK;
+        case -1:
+            return NULL;
+    }
     n = percent_args(po, w, &args, &one);
     if (n == -2)
         return NULL;
-    if (n < 0 || !parse_percent(&f, fmt, false))
-        goto generic;
-    switch (f.nfields == 0 ? 0
-                           : percent_values_known(po, &f, args, n, false)) {
-        case 1:
-            r = format_build(po, &f, args, false, &PyUnicode_Type);
-            break;
-        case -1:
-            r = NULL;
-            break;
+    f.npieces = 0;
+    if (n < 0 || !parse_percent(&f, fmt, tp == &PyBytes_Type) ||
+        f.nfields == 0)
+        goto done;
+    if (f.keys) {
+        /* a mapping: an exact dict, so that nothing else is taken */
+        if (Psyco_KnownType(w) != &PyDict_Type)
+            goto done;
+        map = w;
     }
+    else if (f.nargs != n)
+        goto done;
+    else if (args == &one) {
+        f.single = true;
+    }
+    if (!f.keys && values_typed(po, args, n) < 0) {
+        r = NULL;
+        goto done;
+    }
+    r = format_build(po, &f, args, map, false, tp, true);
+done:
     format_clear(&f);
+    return r;
+}
+
+/* PyUnicode_Format (unicode_mod) */
+static vinfo_t *
+punicode_mod(PsycoObject *po, vinfo_t *v, vinfo_t *w)
+{
+    vinfo_t *r = percent_build(po, v, w, &PyUnicode_Type);
     if (r != VINFO_OK)
         return r;
-generic:
     return psyco_generic_call(po, unicode_mod, CfCommonCheckNotImplemented,
                               "vv", v, w);
 }
 
-/* bytes % values (bytes_mod) of a constant format */
+/* bytes % values (bytes_mod) */
 static vinfo_t *
 pbytes_mod(PsycoObject *po, vinfo_t *v, vinfo_t *w)
 {
-    format_t f;
-    vinfo_t **args, *one, *r = VINFO_OK;
-    PyObject *fmt;
-    int n;
-    if (!is_compiletime(v->source) ||
-        !PyBytes_CheckExact(fmt =
-                                (PyObject *)CompileTime_Get(v->source)->value))
-        goto generic;
-    n = percent_args(po, w, &args, &one);
-    if (n == -2)
-        return NULL;
-    if (n < 0 || !parse_percent(&f, fmt, true))
-        goto generic;
-    switch (f.nfields == 0 ? 0 : percent_values_known(po, &f, args, n, true)) {
-        case 1:
-            r = format_build(po, &f, args, false, &PyBytes_Type);
-            break;
-        case -1:
-            r = NULL;
-            break;
-    }
-    format_clear(&f);
+    vinfo_t *r = percent_build(po, v, w, &PyBytes_Type);
     if (r != VINFO_OK)
         return r;
-generic:
     return psyco_generic_call(po, bytes_mod, CfCommonCheckNotImplemented, "vv",
                               v, w);
 }
 
 static PyCFunction cfunc_unicode_format;
 
-/* str.format (do_string_format) of a constant format and positional
-   values */
+/* str.format (do_string_format) of positional values */
 static vinfo_t *
 punicode_format(PsycoObject *po, vinfo_t *self, vinfo_t *args, vinfo_t *kwargs)
 {
     format_t f;
     vinfo_t **items, *r = VINFO_OK;
     PyObject *fmt;
-    int n, i;
-    if (is_compiletime(self->source) &&
-        PyUnicode_CheckExact(
-            fmt = (PyObject *)CompileTime_Get(self->source)->value) &&
-        psyco_knowntobe(kwargs, 0) && (n = PsycoTuple_Load(args)) >= 0 &&
-        parse_braces(&f, fmt)) {
-        items = &PsycoTuple_GET_ITEM(args, 0);
-        for (i = 0; i < f.npieces; i++)
-            if (f.p[i].text == NULL && f.p[i].arg >= n)
-                break;
-        if (f.nfields > 0 && i == f.npieces)
-            r = format_build(po, &f, items, true, &PyUnicode_Type);
+    int n, next = 0;
+    f.npieces = 0;
+    if (psyco_knowntobe(kwargs, 0) && (n = PsycoTuple_Load(args)) >= 0) {
+        switch (format_constant(po, self, &PyUnicode_Type, &fmt)) {
+            case -1:
+                return NULL;
+            case 1:
+                if (!parse_braces(&f, fmt, &next, 0) || f.nfields == 0 ||
+                    f.nargs > n)
+                    break;
+                items = &PsycoTuple_GET_ITEM(args, 0);
+                if (values_typed(po, items, n) < 0)
+                    r = NULL;
+                else
+                    r = format_build(po, &f, items, NULL, true,
+                                     &PyUnicode_Type, true);
+        }
         format_clear(&f);
         if (r != VINFO_OK)
             return r;
@@ -2219,7 +2910,8 @@ pstandin_join(PsycoObject *po, vinfo_t *module, vinfo_t *args)
 static bool
 is_built_str(vinfo_t *v)
 {
-    return is_strparts(v) || is_strbuf(v) || is_decimal(v);
+    return is_strparts(v) || is_strbuf(v) || is_decimal(v) ||
+           (is_field(v) && Psyco_KnownType(v) == &PyUnicode_Type);
 }
 
 DEFINEFN
@@ -2227,7 +2919,8 @@ vinfo_t *
 PsycoUnicode_BuiltLength(PsycoObject *po, vinfo_t *v)
 {
     vinfo_t *len;
-    if (!is_built_str(v))
+    /* made, it is as fast to measure */
+    if (!is_built_str(v) || (is_field(v) && field_is_float_repr(v)))
         return VINFO_OK;
     len = vinfo_getitem(v, iUNICODE_LENGTH);
     if (len == NULL) {
@@ -2349,6 +3042,19 @@ psy_strbuild_init(void)
     int flags;
     if (iUNICODE_LENGTH != iFIX_SIZE)
         Py_FatalError("lejit: str and bytes keep their lengths apart");
+    empty_spec = PyUnicode_New(0, 0);
+    {
+        PyObject *m = PyImport_ImportModule("_string");
+        if (m != NULL) {
+            formatter_parser = PyObject_GetAttrString(m, "formatter_parser");
+            field_name_split =
+                PyObject_GetAttrString(m, "formatter_field_name_split");
+            Py_DECREF(m);
+        }
+        if (field_name_split == NULL)
+            Py_CLEAR(formatter_parser);
+        PyErr_Clear();
+    }
     if ((unicode_empty = PyUnicode_New(0, 0)) == NULL ||
         (bytes_empty = PyBytes_FromStringAndSize(NULL, 0)) == NULL)
         Py_FatalError("lejit: no empty str or bytes");
@@ -2411,5 +3117,9 @@ psy_strbuild_init(void)
                   1 << iBUF_OBJ, 4, NW_FORCE);
     psyco_vshare_kind(&psyco_shared_strbuf, &psyco_computed_strbuf, NULL,
                       iBUF_OBJ);
+    INIT_SVIRTUAL(psyco_computed_field, compute_field, direct_compute_field,
+                  1 << iFIELD_VALUE, 4, NW_FORCE);
+    psyco_vshare_kind(&psyco_shared_field, &psyco_computed_field, NULL,
+                      iFIELD_VALUE);
     strbuf_add_glue = psyco_aligned_call_glue(cimpl_strbuf_add_pair);
 }
