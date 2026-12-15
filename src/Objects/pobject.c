@@ -2871,6 +2871,7 @@ generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
     vinfo_t *v;
     condition_code_t cc;
     int r;
+    bool again = false; /* compiling the load a second time, below */
     /* hasattr's lookup: a miss is psyco_vi_Zero(), with no exception */
     bool lookup = generic == (void *)cimpl_lookup_attr;
     /* a method call's load (getattr_as) */
@@ -2894,6 +2895,7 @@ generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
                    tp->tp_getattro != PyObject_GenericGetAttr))
         goto generic;
 
+kind_now:
     enable_version_tag(tp);
     kind.descr =
         load_kind(tp, name, generic == (void *)PyObject_GenericGetAttr);
@@ -2916,7 +2918,7 @@ generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
     }
     /* before the guard is chosen: a respawn at the take back's test must
        compile the guard on from there */
-    if (PsycoInstance_IsCompact(obj) && !take_back_at(po, obj, name))
+    if (!again && PsycoInstance_IsCompact(obj) && !take_back_at(po, obj, name))
         return NULL;
     guard = replay_guard(po, tp, name, kind.descr, &respawn_guard);
 #if LE_CODESTATS
@@ -2927,6 +2929,22 @@ generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
     if (cc == CC_ERROR)
         return NULL;
     if (runtime_condition_f(po, cc)) {
+        /* the path where the class changed, compiled when first taken:
+           the load once more, for the kind the class gives then, if
+           another, as a path compiled for a kind the class has left (a
+           spot's respawn, made while the class was in another state)
+           would otherwise load through CPython for as long as it runs.
+           Its own changed path is the generic load. */
+        if (!again) {
+            PyObject *now = load_kind(
+                tp, name, generic == (void *)PyObject_GenericGetAttr);
+            LE_LOG_READ(po, now, type_witness(tp));
+            if (now != kind.descr) {
+                again = true;
+                getter = NULL;
+                goto kind_now;
+            }
+        }
 #if LE_CODESTATS
         if (!is_respawning(po)) {
             psyco_cs_load[3]++;
