@@ -8273,7 +8273,8 @@ psyco_item(PsycoObject *po, vinfo_t *holder, vinfo_t *i, const char *range)
     return PsycoBlock_GetItem(po, holder, l, i);
 }
 
-/* a compact slot no longer holds 'old', whose reference it held */
+/* a compact slot no longer holds 'old', whose reference it held: a call
+   that may run Python, as the reference may be the last */
 static void
 cimpl_compact_drop(uintptr_t old)
 {
@@ -8389,8 +8390,8 @@ compact_delete(PsycoObject *po, vinfo_t *obj, PyObject *name, int s)
     vinfo_decref(w, po);
     ok = ok && layout_put(po, obj, next);
     if (old != NULL) {
-        r = ok ? psyco_generic_call(po, cimpl_compact_drop,
-                                    CfNoReturnValue | CfNoPython, "v", old)
+        r = ok ? psyco_generic_call(po, cimpl_compact_drop, CfNoReturnValue,
+                                    "v", old)
                : NULL;
         vinfo_decref(old, po);
         ok = r != NULL;
@@ -8561,8 +8562,8 @@ PsycoBlock_SetSlot(PsycoObject *po, vinfo_t *holder, le_layout_t *l, int s,
     if (ok && to != kind)
         ok = layout_put(po, holder, next);
     if (old != NULL) {
-        r = ok ? psyco_generic_call(po, cimpl_compact_drop,
-                                    CfNoReturnValue | CfNoPython, "v", old)
+        r = ok ? psyco_generic_call(po, cimpl_compact_drop, CfNoReturnValue,
+                                    "v", old)
                : NULL;
         vinfo_decref(old, po);
         ok = r != NULL;
@@ -8642,9 +8643,8 @@ item_store(PsycoObject *po, vinfo_t *holder, le_layout_t *l, vinfo_t *i,
     if (ok && objects) {
         /* the item's reference, then the old one's let go */
         consume_reference(po, v);
-        ok =
-            psyco_generic_call(po, cimpl_compact_drop,
-                               CfNoReturnValue | CfNoPython, "v", old) != NULL;
+        ok = psyco_generic_call(po, cimpl_compact_drop, CfNoReturnValue, "v",
+                                old) != NULL;
     }
     vinfo_xdecref(old, po);
 #if ALL_CHECKS
