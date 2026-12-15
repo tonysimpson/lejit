@@ -157,6 +157,12 @@ Le_DECREF(uintptr_t w)
 }
 
 DEFINEFN void
+le_compact_word_freed(uintptr_t w)
+{
+    le_block_dealloc((le_compact_t *)(w - LE_COMPACT_TAG));
+}
+
+DEFINEFN void
 le_compact_drop(le_compact_t *c)
 {
     Le_DECREF((uintptr_t)c | LE_COMPACT_TAG);
