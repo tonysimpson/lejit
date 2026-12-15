@@ -2167,6 +2167,101 @@ shk_read_known(PsycoObject *po, vinfo_t *v, vinfo_t *key, long e, int kind,
     return PsycoCompact_KindValue(po, v, kind, w);
 }
 
+static bool
+same_word(PsycoObject *po, vinfo_t *a, vinfo_t *b, bool *error);
+
+/* d[key], d.get(key, dflt), key in d of compact dict v where
+   shk_megamorphic, by key a str constant: where v is a shared dict now,
+   its keys object's entry for key found in le_mega_keys, compiled, and
+   the value read in its format; VINFO_OK where the table has no entry
+   for the pair, or v is in another form, for le_dict_any_find, which
+   fills it; PSYCO_ITEM_REAL where C code made v real */
+static vinfo_t *
+shk_any_const(PsycoObject *po, vinfo_t *v, vinfo_t *key, int op, vinfo_t *dflt)
+{
+#ifdef Py_GIL_DISABLED
+    /* the table's words are written apart: free-threaded builds call */
+    return VINFO_OK;
+#else
+    PyObject *k = (PyObject *)CompileTime_Get(key->source)->value;
+    vinfo_t *head, *ks, *at, *x, *e, *n, *r = NULL;
+    vinfo_t *table = vinfo_new(CompileTime_New((long)le_mega_keys));
+    condition_code_t cc;
+    bool error = false;
+    switch (any_form(po, v, &head)) {
+        case -1:
+            vinfo_decref(table, po);
+            return NULL;
+        case ANY_REAL:
+            vinfo_decref(table, po);
+            return PSYCO_ITEM_REAL;
+        case ANY_SHARED:
+            break;
+        default:
+            vinfo_decref(table, po);
+            vinfo_decref(head, po);
+            return VINFO_OK;
+    }
+    ks = psyco_get_field_offset(po, head, LAYOUT_word,
+                                offsetof(le_layout_t, shared));
+    x = NULL;
+    if (ks != NULL) {
+        vinfo_t *salt = vinfo_new(CompileTime_New((long)le_mega_salt(k)));
+        x = integer_xor(po, ks, salt);
+        vinfo_decref(salt, po);
+    }
+    at = NULL;
+    if (x != NULL) {
+        vinfo_t *y = integer_urshift_i(po, x, 2);
+        vinfo_t *mask =
+            vinfo_new(CompileTime_New((long)(LE_MEGA_KEYS - 1) << 2));
+        at = y == NULL ? NULL : integer_and(po, y, mask);
+        vinfo_xdecref(y, po);
+        vinfo_decref(mask, po);
+        vinfo_decref(x, po);
+    }
+    if (at == NULL)
+        goto out;
+    /* the entry's keys object and key, then its entry number */
+    vinfo_incref(ks);
+    if (!same_word(po, psyco_get_field_array(po, table, LAYOUT_word, at), ks,
+                   &error) ||
+        !same_word(po,
+                   psyco_get_field_array(
+                       po, table, FMUT(DEF_ARRAY(long, sizeof(long))), at),
+                   vinfo_new(CompileTime_New((long)k)), &error)) {
+        r = error ? NULL : VINFO_OK;
+        goto out;
+    }
+    e = psyco_get_field_array(po, table,
+                              FMUT(DEF_ARRAY(long, 2 * sizeof(long))), at);
+    if (e == NULL)
+        goto out;
+    assert_nonneg(e);
+    /* its keys hold the key at e, once: v holds it where it holds e */
+    n = table_len(po, v);
+    cc = n == NULL ? CC_ERROR : integer_cmp(po, e, n, Py_LT);
+    vinfo_xdecref(n, po);
+    if (cc == CC_ERROR) {
+        vinfo_decref(e, po);
+        goto out;
+    }
+    if (op == TABLE_CONTAINS)
+        r = psyco_vinfo_condition(po, cc);
+    else if (!runtime_condition_t(po, cc))
+        r = shk_missing(po, key, op, dflt);
+    else
+        r = shk_value_at(po, v, head, e);
+    vinfo_decref(e, po);
+out:
+    vinfo_xdecref(at, po);
+    vinfo_xdecref(ks, po);
+    vinfo_decref(head, po);
+    vinfo_decref(table, po);
+    return r;
+#endif
+}
+
 /* d[key], d.get(key, dflt), key in d where d is in the shared-keys form
    and key an exact str: as table_read_in */
 static vinfo_t *
@@ -2185,6 +2280,11 @@ shk_read(PsycoObject *po, vinfo_t *v, vinfo_t *key, int op, vinfo_t *dflt)
     if (tk != &PyUnicode_Type)
         return PSYCO_ITEM_REAL;
     if (shk_megamorphic(v)) {
+        if (is_compiletime(key->source)) {
+            r = shk_any_const(po, v, key, op, dflt);
+            if (r != VINFO_OK)
+                return r;
+        }
         r = shk_any_find(po, v, key, op != TABLE_CONTAINS, &cc);
         if (r == NULL)
             return NULL;
