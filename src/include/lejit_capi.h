@@ -85,10 +85,13 @@ typedef struct {
 typedef long (*LeEntry)(LeCFunction fn, LeObject *self, const LeValue *args,
                         Py_ssize_t nargs, uintptr_t *out);
 
-/* The table LeJIT gives LeInit_<name>. The setters take a value word 'w'
-   of kind 'kind' (LE_VALUE_...), borrowed. The readers' results are
-   borrowed. */
-#define LE_CAPI_VERSION 2
+/* The table LeJIT gives LeInit_<name>: only what changes LeJIT's state
+   (making, storing, counting, making real, the key cache); the readers
+   are this header's own. The setters take a value word 'w' of kind 'kind'
+   (LE_VALUE_...), borrowed. The version covers the table and the block
+   layouts mirrored below: an extension built for another version runs as
+   without LeJIT until it is rebuilt. */
+#define LE_CAPI_VERSION 3
 typedef struct {
     int version;
     /* an empty dict, its keys learnt per 'site' */
@@ -104,14 +107,10 @@ typedef struct {
     void (*decref)(LeObject *o);
     /* o's real object, a new reference */
     PyObject *(*real)(LeObject *o);
-    /* the reads of a block, as the functions of the same name below */
-    LeObject *(*dict_get_bytes)(LeObject *d, const char *key, Py_ssize_t len);
-    LeObject *(*dict_get)(LeObject *d, LeObject *key);
-    int (*dict_next)(LeObject *d, Py_ssize_t *pos, LeObject **key,
-                     LeObject **value);
-    Py_ssize_t (*list_size)(LeObject *l);
-    LeObject *(*list_get)(LeObject *l, Py_ssize_t i);
-    PyTypeObject *(*type)(LeObject *o);
+    /* the str of the 'len' bytes of UTF-8 at 'key', a new reference, from
+       LeJIT's key cache: the same object as a compact dict's key while the
+       cache keeps it; NULL with an exception */
+    PyObject *(*key_str)(const char *key, Py_ssize_t len);
 } LeCapi;
 
 /* whether o is a compact block */
@@ -124,6 +123,92 @@ typedef struct {
 #define LE_IS_RAW(o) (((uintptr_t)(o) & 2) != 0)
 /* whether o is a real object */
 #define LE_IS_REAL(o) (((uintptr_t)(o) & LE_RAW_TAGS) == 0)
+
+/* The blocks the readers read, as LeJIT lays them out (compact.h), part
+   of the API: a change to anything here changes LE_CAPI_VERSION. LeJIT
+   checks these against its own when it is built (Modules/pcapi.c).
+
+   A block's word is its address with the low bit set. Its head is its
+   layout's address (below 4 GB, aligned to 16), or, once C code made it
+   real, its real object's address with the low bit set. Of a layout the
+   readers read its type, its 'order' (a list's kind), its slot formats
+   'kinds', 'ops' (not NULL: laid out by LeJIT's own code), and a dict's
+   'keys' (a shaped dict: a tuple of its keys, exact strs and ints, entry
+   i's value in slot i), 'shared' (not NULL: a shared-keys dict) and
+   'rkinds' (a shared-keys dict's entry formats, two an entry, the
+   value's second). */
+typedef struct {
+    uintptr_t head;
+    uintptr_t meta;
+    uintptr_t id;
+    uintptr_t slots[];
+} LeBlockLayout;
+/* a list: 'size' items in 'items', each in the list's kind, or, for a
+   repeat, the one value 'value' */
+typedef struct {
+    uintptr_t head;
+    uintptr_t meta;
+    uintptr_t id;
+    Py_ssize_t size;
+    Py_ssize_t allocated;
+    union {
+        uintptr_t *items;
+        uintptr_t value;
+    } u;
+} LeListLayout;
+/* a shared-keys or table dict's entries, at its slot 0: entry e's key and
+   value words entries[2 * e] and [2 * e + 1], 'nentries' used. A
+   shared-keys dict has no holes; a table's deleted entries are 0, and it
+   has CPython's index ('hashes', 'indices', 'mask'). */
+typedef struct {
+    Py_ssize_t used;
+    Py_ssize_t nentries;
+    Py_ssize_t usable;
+    size_t mask;
+    uintptr_t *entries;
+    Py_hash_t *hashes;
+    size_t words;
+    uintptr_t unicode;
+    uint64_t version;
+    int32_t indices[];
+} LeDictLayout;
+#define LE_LAYOUT_TP_AT 0
+#define LE_LAYOUT_ORDER_AT 16
+#define LE_LAYOUT_KINDS_AT 64
+#define LE_LAYOUT_OPS_AT 808
+#define LE_LAYOUT_KEYS_AT 816
+#define LE_LAYOUT_SHARED_AT 832
+#define LE_LAYOUT_RKINDS_AT 840
+/* what a word of each format holds: a real object or a tagged block; a C
+   long; a double; None, True or False (the word unused); 0 or 1; a block;
+   a block or 0 for None; nothing; an object or 0 for nothing */
+enum {
+    LE_FORMAT_OBJECT,
+    LE_FORMAT_INT,
+    LE_FORMAT_FLOAT,
+    LE_FORMAT_NONE,
+    LE_FORMAT_TRUE,
+    LE_FORMAT_FALSE,
+    LE_FORMAT_BOOL,
+    LE_FORMAT_LINK,
+    LE_FORMAT_LINK_OR_NONE,
+    LE_FORMAT_UNSET,
+    LE_FORMAT_MAYBE_UNSET
+};
+/* a list's kind: items of format object, int or float; none yet; or a
+   repeat, LE_LIST_OF_REPEATS + its value's format */
+enum {
+    LE_LIST_OF_OBJECTS,
+    LE_LIST_OF_INTS,
+    LE_LIST_OF_FLOATS,
+    LE_LIST_OF_NONE,
+    LE_LIST_OF_REPEATS
+};
+#define LE_HEAD_REAL 1
+#define LE_HEAD_LAYOUT_MASK ((uintptr_t)0xFFFFFFF0)
+#define LE_HEAD_REAL_MASK ((((uintptr_t)1 << 48) - 1) & ~(uintptr_t)15)
+#define LE_DICT_EMPTY_INDEX (-1)
+#define LE_DICT_PERTURB_SHIFT 5
 
 #ifndef LE_CAPI_TYPES_ONLY
 
@@ -195,14 +280,104 @@ LeObject_AsPyObject(LeObject *o)
     return PyFloat_FromDouble(le_raw_double(o));
 }
 
+/*** Blocks, read in place ***/
+
+static inline LeBlockLayout *
+le_block(LeObject *o)
+{
+    return (LeBlockLayout *)((uintptr_t)o - 1);
+}
+
+/* block o's layout, or NULL where C code made it real */
+static inline const char *
+le_layout(LeObject *o)
+{
+    uintptr_t head = le_block(o)->head;
+    return head & LE_HEAD_REAL ? NULL
+                               : (const char *)(head & LE_HEAD_LAYOUT_MASK);
+}
+
+#define LE_LAYOUT_FIELD(l, at, type) (*(type const *)((l) + (at)))
+
+/* what the readers read block o as: what it is of these, else other */
+enum {
+    LE_FORM_OTHER,
+    LE_FORM_LIST,
+    LE_FORM_SHAPED,
+    LE_FORM_SHARED,
+    LE_FORM_TABLE
+};
+static inline int
+le_form(const char *l)
+{
+    PyTypeObject *tp = LE_LAYOUT_FIELD(l, LE_LAYOUT_TP_AT, PyTypeObject *);
+    if (LE_LAYOUT_FIELD(l, LE_LAYOUT_OPS_AT, void *) != NULL)
+        return LE_FORM_OTHER;
+    if (tp == &PyList_Type)
+        return LE_FORM_LIST;
+    if (tp != &PyDict_Type)
+        return LE_FORM_OTHER;
+    if (LE_LAYOUT_FIELD(l, LE_LAYOUT_KEYS_AT, PyObject *) != NULL)
+        return LE_FORM_SHAPED;
+    if (LE_LAYOUT_FIELD(l, LE_LAYOUT_SHARED_AT, void *) != NULL)
+        return LE_FORM_SHARED;
+    return LE_FORM_TABLE;
+}
+
+/* the real object of block o, borrowed (the block keeps it): made real
+   now where C code hadn't; NULL with an exception */
+static inline PyObject *
+le_block_real(LeObject *o)
+{
+    uintptr_t head = le_block(o)->head;
+    PyObject *r;
+    if (head & LE_HEAD_REAL)
+        return (PyObject *)(head & LE_HEAD_REAL_MASK);
+    if ((r = Le_api->real(o)) != NULL)
+        Py_DECREF(r);
+    return r;
+}
+
+/* the LeObject * of the word at 'at', of format 'format': a real object
+   or block as it is, a number its word's address tagged, None and bools
+   their objects; NULL where it is unset */
+static inline LeObject *
+le_word_value(const uintptr_t *at, int format)
+{
+    switch (format) {
+        case LE_FORMAT_INT:
+            return (LeObject *)((uintptr_t)at | LE_RAW_INT64);
+        case LE_FORMAT_FLOAT:
+            return (LeObject *)((uintptr_t)at | LE_RAW_DOUBLE);
+        case LE_FORMAT_NONE:
+            return Py_None;
+        case LE_FORMAT_TRUE:
+            return Py_True;
+        case LE_FORMAT_FALSE:
+            return Py_False;
+        case LE_FORMAT_BOOL:
+            return *at ? Py_True : Py_False;
+        case LE_FORMAT_LINK_OR_NONE:
+            return *at != 0 ? (LeObject *)*at : Py_None;
+        case LE_FORMAT_UNSET:
+            return NULL;
+        default:
+            return (LeObject *)*at;
+    }
+}
+
 /* as Py_TYPE: o's type, borrowed (a raw value's is int or float) */
 static inline PyTypeObject *
 Le_TYPE(LeObject *o)
 {
+    const char *l;
     if (LE_IS_REAL(o))
         return Py_TYPE(o);
-    if (LE_IS_BLOCK(o))
-        return Le_api->type(o);
+    if (LE_IS_BLOCK(o)) {
+        if ((l = le_layout(o)) == NULL)
+            return Py_TYPE(le_block_real(o));
+        return LE_LAYOUT_FIELD(l, LE_LAYOUT_TP_AT, PyTypeObject *);
+    }
     if (((uintptr_t)o & LE_RAW_TAGS) == LE_RAW_INT64)
         return &PyLong_Type;
     return &PyFloat_Type;
@@ -581,19 +756,221 @@ LeDict_SetItemDouble(LeObject *d, const char *key, Py_ssize_t len, double x)
     return r;
 }
 
-/* d[key], key 'len' bytes of UTF-8, borrowed; NULL with KeyError where d
-   has no such key, or with another exception */
+/* whether str s is the 'len' bytes of UTF-8 at 'key' */
+static inline int
+le_str_is_bytes(PyObject *s, const char *key, Py_ssize_t len)
+{
+    const char *utf8;
+    Py_ssize_t n;
+    if (PyUnicode_IS_COMPACT_ASCII(s))
+        return PyUnicode_GET_LENGTH(s) == len &&
+               memcmp(PyUnicode_DATA(s), key, (size_t)len) == 0;
+    if ((utf8 = PyUnicode_AsUTF8AndSize(s, &n)) == NULL) {
+        PyErr_Clear();
+        return 0;
+    }
+    return n == len && memcmp(utf8, key, (size_t)len) == 0;
+}
+
+/* whether stored key s (a word) and 'key', an exact str or int, are the
+   same key: 1, 0, or -1 where only CPython's comparison may tell (s is
+   another kind of key) */
+static inline int
+le_key_same(uintptr_t s, PyObject *key)
+{
+    PyObject *k = (PyObject *)s;
+    int r;
+    if (k == key)
+        return 1;
+    if (!LE_IS_REAL(k) || (!PyUnicode_CheckExact(k) && !PyLong_CheckExact(k)))
+        return -1;
+    if (Py_TYPE(k) != Py_TYPE(key))
+        return 0;
+    r = PyUnicode_CheckExact(k) ? PyUnicode_Compare(k, key) == 0
+                                : PyObject_RichCompareBool(k, key, Py_EQ);
+    if (PyErr_Occurred()) {
+        PyErr_Clear();
+        return -1;
+    }
+    return r > 0;
+}
+
+/* the entry of key (an exact str or int, of hash 'hash') in table dict
+   t, as CPython's probe finds it; -1 where it has none; -2 where only
+   CPython's comparison may tell */
+static __attribute__((noinline, unused)) Py_ssize_t
+le_table_find(const LeDictLayout *t, PyObject *key, Py_hash_t hash)
+{
+    size_t perturb = (size_t)hash, i = (size_t)hash & t->mask;
+    for (;;) {
+        int32_t ix = t->indices[i];
+        int same;
+        if (ix == LE_DICT_EMPTY_INDEX)
+            return -1;
+        if (ix >= 0 && t->entries[2 * ix + 1] != 0 &&
+            ((PyObject *)t->entries[2 * ix] == key || t->hashes[ix] == hash)) {
+            same = le_key_same(t->entries[2 * ix], key);
+            if (same != 0)
+                return same > 0 ? ix : -2;
+        }
+        perturb >>= LE_DICT_PERTURB_SHIFT;
+        i = (i * 5 + perturb + 1) & t->mask;
+    }
+}
+
+/* d[key] of real dict d, borrowed; NULL with KeyError where it has none */
+static inline LeObject *
+le_real_dict_get(PyObject *d, PyObject *key)
+{
+    PyObject *v = PyDict_GetItemWithError(d, key), *args;
+    if (v == NULL && !PyErr_Occurred() &&
+        (args = PyTuple_Pack(1, key)) != NULL) {
+        PyErr_SetObject(PyExc_KeyError, args);
+        Py_DECREF(args);
+    }
+    return v;
+}
+
+/* the value of key (an exact str or int) in compact dict d of layout l
+   and form 'form', borrowed; NULL with KeyError where it has none, or
+   with no exception set where only CPython's lookup may tell */
+static __attribute__((noinline, unused)) LeObject *
+le_block_dict_get(LeObject *d, const char *l, int form, PyObject *key)
+{
+    const LeDictLayout *t = (const LeDictLayout *)le_block(d)->slots[0];
+    LeObject *v = NULL;
+    Py_ssize_t i, n;
+    Py_hash_t hash;
+    int same;
+    if (form == LE_FORM_SHAPED) {
+        PyObject *keys = LE_LAYOUT_FIELD(l, LE_LAYOUT_KEYS_AT, PyObject *);
+        const unsigned char *kinds =
+            (const unsigned char *)(l + LE_LAYOUT_KINDS_AT);
+        n = PyTuple_GET_SIZE(keys);
+        for (i = 0; i < n; i++)
+            if (PyTuple_GET_ITEM(keys, i) == key)
+                break;
+        if (i == n)
+            for (i = 0; i < n; i++) {
+                same = le_key_same((uintptr_t)PyTuple_GET_ITEM(keys, i), key);
+                if (same < 0)
+                    return NULL;
+                if (same > 0)
+                    break;
+            }
+        /* a maybe-unset slot's 0 is no value */
+        if (i < n)
+            v = le_word_value(&le_block(d)->slots[i], kinds[i]);
+    }
+    else if (form == LE_FORM_SHARED) {
+        const unsigned char *rkinds =
+            LE_LAYOUT_FIELD(l, LE_LAYOUT_RKINDS_AT, unsigned char *);
+        n = t->used;
+        /* its keys are exact strs, mostly the same objects as the key */
+        for (i = 0; i < n; i++)
+            if ((PyObject *)t->entries[2 * i] == key)
+                break;
+        if (i == n && PyUnicode_CheckExact(key))
+            for (i = 0; i < n; i++)
+                if (le_key_same(t->entries[2 * i], key) > 0)
+                    break;
+        if (i < n)
+            v = le_word_value(&t->entries[2 * i + 1], rkinds[2 * i + 1]);
+    }
+    else {
+        if ((hash = PyObject_Hash(key)) == -1)
+            return NULL;
+        i = le_table_find(t, key, hash);
+        if (i == -2)
+            return NULL;
+        if (i >= 0)
+            v = (LeObject *)t->entries[2 * i + 1];
+    }
+    if (v == NULL) {
+        PyObject *args = PyTuple_Pack(1, key);
+        if (args != NULL) {
+            PyErr_SetObject(PyExc_KeyError, args);
+            Py_DECREF(args);
+        }
+    }
+    return v;
+}
+
+/* d[key], key any object, borrowed; NULL with KeyError where d has no
+   such key, or with another exception */
+static inline LeObject *
+LeDict_GetItem(LeObject *d, LeObject *key)
+{
+    PyObject *real;
+    const char *l;
+    LeObject *v;
+    int form;
+    if (!LE_IS_REAL(key)) {
+        if ((real = LeObject_AsPyObject(key)) == NULL)
+            return NULL;
+        v = LeDict_GetItem(d, real);
+        Py_DECREF(real);
+        return v;
+    }
+    if (LE_IS_REAL(d))
+        return le_real_dict_get(d, key);
+    if ((l = le_layout(d)) != NULL &&
+        (PyUnicode_CheckExact(key) || PyLong_CheckExact(key)) &&
+        (form = le_form(l)) >= LE_FORM_SHAPED) {
+        v = le_block_dict_get(d, l, form, key);
+        if (v != NULL || PyErr_Occurred())
+            return v;
+    }
+    /* a key or a block only CPython's lookup reads */
+    if ((real = le_block_real(d)) == NULL)
+        return NULL;
+    return le_real_dict_get(real, key);
+}
+
+/* the same, key 'len' bytes of UTF-8 */
 static inline LeObject *
 LeDict_GetItemStringAndSize(LeObject *d, const char *key, Py_ssize_t len)
 {
     PyObject *k, *v;
-    if (!LE_IS_REAL(d))
-        return Le_api->dict_get_bytes(d, key, len);
-    if ((k = le_key_str(key, len)) == NULL)
+    const char *l;
+    int form;
+    if (LE_IS_BLOCK(d) && (l = le_layout(d)) != NULL &&
+        ((form = le_form(l)) == LE_FORM_SHARED || form == LE_FORM_SHAPED)) {
+        /* compared as bytes, with no str made */
+        Py_ssize_t e;
+        if (form == LE_FORM_SHARED) {
+            const LeDictLayout *t =
+                (const LeDictLayout *)le_block(d)->slots[0];
+            const unsigned char *rkinds =
+                LE_LAYOUT_FIELD(l, LE_LAYOUT_RKINDS_AT, unsigned char *);
+            for (e = 0; e < t->used; e++)
+                if (le_str_is_bytes((PyObject *)t->entries[2 * e], key, len))
+                    return le_word_value(&t->entries[2 * e + 1],
+                                         rkinds[2 * e + 1]);
+        }
+        else {
+            PyObject *keys = LE_LAYOUT_FIELD(l, LE_LAYOUT_KEYS_AT, PyObject *);
+            const unsigned char *kinds =
+                (const unsigned char *)(l + LE_LAYOUT_KINDS_AT);
+            for (e = 0; e < PyTuple_GET_SIZE(keys); e++)
+                if (PyUnicode_CheckExact(PyTuple_GET_ITEM(keys, e)) &&
+                    le_str_is_bytes(PyTuple_GET_ITEM(keys, e), key, len)) {
+                    v = le_word_value(&le_block(d)->slots[e], kinds[e]);
+                    if (v != NULL)
+                        return v;
+                    break;
+                }
+        }
+        if ((k = PyUnicode_DecodeUTF8(key, len, NULL)) != NULL) {
+            PyErr_SetObject(PyExc_KeyError, k);
+            Py_DECREF(k);
+        }
         return NULL;
-    v = PyDict_GetItemWithError(d, k);
-    if (v == NULL && !PyErr_Occurred())
-        PyErr_SetObject(PyExc_KeyError, k);
+    }
+    k = LE_IS_BLOCK(d) ? Le_api->key_str(key, len) : le_key_str(key, len);
+    if (k == NULL)
+        return NULL;
+    v = LeDict_GetItem(d, k);
     Py_DECREF(k);
     return v;
 }
@@ -605,32 +982,59 @@ LeDict_GetItemString(LeObject *d, const char *key)
     return LeDict_GetItemStringAndSize(d, key, (Py_ssize_t)strlen(key));
 }
 
-/* the same, key any object */
-static inline LeObject *
-LeDict_GetItem(LeObject *d, LeObject *key)
-{
-    PyObject *v;
-    if (!LE_IS_REAL(d) || !LE_IS_REAL(key))
-        return Le_api->dict_get(d, key);
-    v = PyDict_GetItemWithError(d, key);
-    if (v == NULL && !PyErr_Occurred()) {
-        PyObject *args = PyTuple_Pack(1, key);
-        if (args != NULL) {
-            PyErr_SetObject(PyExc_KeyError, args);
-            Py_DECREF(args);
-        }
-    }
-    return v;
-}
-
 /* as PyDict_Next: d's next key and value, borrowed, from *pos; 0 at the
    end */
 static inline int
 LeDict_Next(LeObject *d, Py_ssize_t *pos, LeObject **key, LeObject **value)
 {
-    if (!LE_IS_REAL(d))
-        return Le_api->dict_next(d, pos, key, value);
-    return PyDict_Next(d, pos, key, value);
+    const LeDictLayout *t;
+    const char *l;
+    PyObject *real;
+    Py_ssize_t i = *pos;
+    int form;
+    if (LE_IS_REAL(d))
+        return PyDict_Next(d, pos, key, value);
+    if ((l = le_layout(d)) == NULL || (form = le_form(l)) < LE_FORM_SHAPED) {
+        if ((real = le_block_real(d)) == NULL) {
+            PyErr_Clear();
+            return 0;
+        }
+        return PyDict_Next(real, pos, key, value);
+    }
+    if (form == LE_FORM_SHAPED) {
+        PyObject *keys = LE_LAYOUT_FIELD(l, LE_LAYOUT_KEYS_AT, PyObject *);
+        const unsigned char *kinds =
+            (const unsigned char *)(l + LE_LAYOUT_KINDS_AT);
+        for (; i < PyTuple_GET_SIZE(keys); i++) {
+            LeObject *v = le_word_value(&le_block(d)->slots[i], kinds[i]);
+            if (v == NULL)
+                continue;
+            *pos = i + 1;
+            if (key != NULL)
+                *key = PyTuple_GET_ITEM(keys, i);
+            if (value != NULL)
+                *value = v;
+            return 1;
+        }
+        return 0;
+    }
+    t = (const LeDictLayout *)le_block(d)->slots[0];
+    for (; i >= 0 && i < t->nentries; i++) {
+        if (t->entries[2 * i + 1] == 0 && form == LE_FORM_TABLE)
+            continue;
+        *pos = i + 1;
+        if (key != NULL)
+            *key = (LeObject *)t->entries[2 * i];
+        if (value != NULL)
+            *value = form == LE_FORM_TABLE
+                         ? (LeObject *)t->entries[2 * i + 1]
+                         : le_word_value(
+                               &t->entries[2 * i + 1],
+                               LE_LAYOUT_FIELD(l, LE_LAYOUT_RKINDS_AT,
+                                               unsigned char *)[2 * i + 1]);
+        return 1;
+    }
+    return 0;
 }
 
 /*** lists ***/
@@ -691,9 +1095,15 @@ LeList_AppendDouble(LeObject *l, double x)
 static inline Py_ssize_t
 LeList_Size(LeObject *l)
 {
-    if (!LE_IS_REAL(l))
-        return Le_api->list_size(l);
-    return PyList_Size(l);
+    const char *layout;
+    PyObject *real;
+    if (LE_IS_REAL(l))
+        return PyList_Size(l);
+    if ((layout = le_layout(l)) != NULL && le_form(layout) == LE_FORM_LIST)
+        return ((const LeListLayout *)le_block(l))->size;
+    if ((real = le_block_real(l)) == NULL)
+        return -1;
+    return PyList_Size(real);
 }
 
 /* as PyList_GetItem: item i, borrowed; NULL with IndexError where l has
@@ -701,9 +1111,25 @@ LeList_Size(LeObject *l)
 static inline LeObject *
 LeList_GetItem(LeObject *l, Py_ssize_t i)
 {
-    if (!LE_IS_REAL(l))
-        return Le_api->list_get(l, i);
-    return PyList_GetItem(l, i);
+    const LeListLayout *c = (const LeListLayout *)le_block(l);
+    const char *layout;
+    PyObject *real;
+    int kind;
+    if (LE_IS_REAL(l))
+        return PyList_GetItem(l, i);
+    if ((layout = le_layout(l)) != NULL && le_form(layout) == LE_FORM_LIST) {
+        if ((size_t)i >= (size_t)c->size) {
+            PyErr_SetString(PyExc_IndexError, "list index out of range");
+            return NULL;
+        }
+        kind = (int)LE_LAYOUT_FIELD(layout, LE_LAYOUT_ORDER_AT, uintptr_t);
+        if (kind < LE_LIST_OF_NONE)
+            return le_word_value(&c->u.items[i], kind);
+        return le_word_value(&c->u.value, kind - LE_LIST_OF_REPEATS);
+    }
+    if ((real = le_block_real(l)) == NULL)
+        return NULL;
+    return PyList_GetItem(real, i);
 }
 
 /*** Calls into Python ***/

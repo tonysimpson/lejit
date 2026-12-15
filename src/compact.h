@@ -953,21 +953,6 @@ le_dict_store_bytes(le_compact_t *c, const char *key, Py_ssize_t len,
                     uintptr_t w, long kind);
 EXTERNFN int
 le_list_append_word(le_compact_list_t *c, uintptr_t w, long kind);
-/* Reads for C code (Modules/pcapi.c), of blocks not made real, each value
-   given as the address of its word and its format (LE_SLOT_...), good
-   while the block is unchanged. le_dict_find_word: key looked up in dict
-   block c: 1, *pw and *pkind set; 0 where it is missing; -1 with an
-   exception; 2 where only CPython's lookup may compare it (the caller
-   makes c real). le_dict_next_word: dict block c's first entry from *pos
-   on: 1, its key's word in *pkey, *pos past it; 0 where there is none.
-   le_list_item_word: item i of list block c, which has it. */
-EXTERNFN int
-le_dict_find_word(le_compact_t *c, PyObject *key, uintptr_t **pw, int *pkind);
-EXTERNFN int
-le_dict_next_word(le_compact_t *c, Py_ssize_t *pos, uintptr_t *pkey,
-                  uintptr_t **pw, int *pkind);
-EXTERNFN uintptr_t *
-le_list_item_word(le_compact_list_t *c, Py_ssize_t i, int *pkind);
 /* the str of the n bytes of UTF-8 at s, a new reference: for a short
    ASCII key the key cache's, interned and hashed, the same object each
    time while the cache keeps it (as the keys objects' keys are); else a

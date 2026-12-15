@@ -22,8 +22,9 @@
  * result is, a raw int64 or double becomes a virtual int or float, and an
  * error raises the exception the function set.
  *
- * The reads of blocks give values as the header's LeObject *s: a real
- * object or block as it is, a raw number as its word's address, tagged.
+ * The header reads blocks in place, through its mirror of their layouts
+ * (checked against compact.h below); the table holds only what changes
+ * LeJIT's state.
  *
  * The dicts and lists the table builds are compact blocks (compact.h):
  * dicts in the shared-keys form, one root of keys for each place in C that
@@ -193,197 +194,60 @@ capi_real(LeObject *o)
     return le_compact_real(BLOCK_OF(o));
 }
 
-/* The reads of a block. A block made real, or of a type with no reads
-   here, is read through its real object by CPython's functions, which
-   raise their errors. */
-
-/* the LeObject * of the value word at 'at' of format 'kind': a real
-   object or block as it is, a raw number tagged, None and bools their
-   objects; NULL where it is unset */
-static LeObject *
-word_value(uintptr_t *at, int kind)
-{
-    switch (kind) {
-        case LE_SLOT_INT:
-            return (LeObject *)((uintptr_t)at | LE_RAW_INT64);
-        case LE_SLOT_FLOAT:
-            return (LeObject *)((uintptr_t)at | LE_RAW_DOUBLE);
-        case LE_SLOT_NONE:
-            return Py_None;
-        case LE_SLOT_TRUE:
-            return Py_True;
-        case LE_SLOT_FALSE:
-            return Py_False;
-        case LE_SLOT_BOOL:
-            return *at ? Py_True : Py_False;
-        case LE_SLOT_LINK_OR_NONE:
-            return *at != 0 ? (LeObject *)*at : Py_None;
-        case LE_SLOT_UNSET:
-            return NULL;
-        default:
-            return (LeObject *)*at;
-    }
-}
-
-/* block o's real object where C code made it real, borrowed, else NULL */
-static PyObject *
-made_real(LeObject *o)
-{
-    uintptr_t head = BLOCK_OF(o)->head;
-    return head & LE_COMPACT_TAG ? (PyObject *)LE_COMPACT_POINTER(head) : NULL;
-}
-
-/* o, a block, of type tp and not made real */
-static bool
-block_of_type(LeObject *o, PyTypeObject *tp)
-{
-    uintptr_t head = BLOCK_OF(o)->head;
-    return !(head & LE_COMPACT_TAG) &&
-           ((le_layout_t *)LE_COMPACT_POINTER(head))->tp == tp;
-}
-
-/* the real object of block o, borrowed: its block keeps it */
-static PyObject *
-real_of(LeObject *o)
-{
-    PyObject *r = le_compact_real(BLOCK_OF(o));
-    Py_XDECREF(r);
-    return r;
-}
-
-static void
-key_error(PyObject *key)
-{
-    PyObject *args = PyTuple_Pack(1, key);
-    if (args != NULL) {
-        PyErr_SetObject(PyExc_KeyError, args);
-        Py_DECREF(args);
-    }
-}
-
-/* d[key] of real dict d, borrowed */
-static LeObject *
-real_dict_get(PyObject *d, PyObject *key)
-{
-    PyObject *v = PyDict_GetItemWithError(d, key);
-    if (v == NULL && !PyErr_Occurred())
-        key_error(key);
-    return v;
-}
-
-static LeObject *
-capi_dict_get(LeObject *d, LeObject *key)
-{
-    PyObject *real, *k;
-    LeObject *v;
-    uintptr_t *at;
-    int kind, r;
-    if (!LE_IS_REAL(key)) {
-        if ((k = object_of(key)) == NULL)
-            return NULL;
-        v = capi_dict_get(d, k);
-        Py_DECREF(k);
-        return v;
-    }
-    if (LE_IS_REAL(d))
-        return real_dict_get(d, key);
-    if (!block_of_type(d, &PyDict_Type)) {
-        real = made_real(d);
-        if (real == NULL && (real = real_of(d)) == NULL)
-            return NULL;
-        return real_dict_get(real, key);
-    }
-    r = le_dict_find_word(BLOCK_OF(d), key, &at, &kind);
-    if (r == 1 && (v = word_value(at, kind)) != NULL)
-        return v;
-    if (r == 2)
-        return (real = real_of(d)) == NULL ? NULL : real_dict_get(real, key);
-    if (r >= 0)
-        key_error(key);
-    return NULL;
-}
-
-static LeObject *
-capi_dict_get_bytes(LeObject *d, const char *key, Py_ssize_t len)
-{
-    PyObject *k = le_key_utf8(key, len);
-    LeObject *v;
-    if (k == NULL)
-        return NULL;
-    v = capi_dict_get(d, k);
-    Py_DECREF(k);
-    return v;
-}
-
-static int
-capi_dict_next(LeObject *d, Py_ssize_t *pos, LeObject **key, LeObject **value)
-{
-    PyObject *real;
-    uintptr_t k, *at;
-    int kind;
-    if (LE_IS_REAL(d))
-        return PyDict_Next(d, pos, key, value);
-    if (!block_of_type(d, &PyDict_Type)) {
-        real = made_real(d);
-        if (real == NULL && (real = real_of(d)) == NULL) {
-            PyErr_Clear();
-            return 0;
-        }
-        return PyDict_Next(real, pos, key, value);
-    }
-    do {
-        if (!le_dict_next_word(BLOCK_OF(d), pos, &k, &at, &kind))
-            return 0;
-    } while (kind == LE_SLOT_UNSET);
-    if (key != NULL)
-        *key = (LeObject *)k;
-    if (value != NULL)
-        *value = word_value(at, kind);
-    return 1;
-}
-
-static Py_ssize_t
-capi_list_size(LeObject *l)
-{
-    PyObject *real;
-    if (LE_IS_REAL(l))
-        return PyList_Size(l);
-    if (block_of_type(l, &PyList_Type))
-        return ((le_compact_list_t *)BLOCK_OF(l))->size;
-    real = made_real(l);
-    if (real == NULL && (real = real_of(l)) == NULL)
-        return -1;
-    return PyList_Size(real);
-}
-
-static LeObject *
-capi_list_get(LeObject *l, Py_ssize_t i)
-{
-    le_compact_list_t *c = (le_compact_list_t *)BLOCK_OF(l);
-    PyObject *real;
-    uintptr_t *at;
-    int kind;
-    if (LE_IS_REAL(l))
-        return PyList_GetItem(l, i);
-    if (!block_of_type(l, &PyList_Type)) {
-        real = made_real(l);
-        if (real == NULL && (real = real_of(l)) == NULL)
-            return NULL;
-        return PyList_GetItem(real, i);
-    }
-    if ((size_t)i >= (size_t)c->size) {
-        PyErr_SetString(PyExc_IndexError, "list index out of range");
-        return NULL;
-    }
-    at = le_list_item_word(c, i, &kind);
-    return word_value(at, kind);
-}
-
-static PyTypeObject *
-capi_type(LeObject *o)
-{
-    return le_set_word_type((uintptr_t)o);
-}
+/* The block layouts the header reads in place, mirrored there: a
+   difference is a build error here, and a change to them changes
+   LE_CAPI_VERSION */
+#define SAME_AT(type, field, mirror, mfield)                              \
+    _Static_assert(offsetof(type, field) == offsetof(mirror, mfield),     \
+                   "lejit_capi.h's " #mirror "." #mfield " is not " #type \
+                   "." #field)
+SAME_AT(le_compact_t, head, LeBlockLayout, head);
+SAME_AT(le_compact_t, slots, LeBlockLayout, slots);
+SAME_AT(le_compact_list_t, size, LeListLayout, size);
+SAME_AT(le_compact_list_t, items, LeListLayout, u.items);
+SAME_AT(le_compact_list_t, value, LeListLayout, u.value);
+SAME_AT(le_dict_table_t, used, LeDictLayout, used);
+SAME_AT(le_dict_table_t, nentries, LeDictLayout, nentries);
+SAME_AT(le_dict_table_t, mask, LeDictLayout, mask);
+SAME_AT(le_dict_table_t, entries, LeDictLayout, entries);
+SAME_AT(le_dict_table_t, hashes, LeDictLayout, hashes);
+SAME_AT(le_dict_table_t, indices, LeDictLayout, indices);
+SAME_AT(le_dict_shared_t, used, LeDictLayout, used);
+SAME_AT(le_dict_shared_t, nentries, LeDictLayout, nentries);
+SAME_AT(le_dict_shared_t, entries, LeDictLayout, entries);
+_Static_assert(offsetof(le_layout_t, tp) == LE_LAYOUT_TP_AT, "layout tp");
+_Static_assert(offsetof(le_layout_t, order) == LE_LAYOUT_ORDER_AT,
+               "layout order");
+_Static_assert(offsetof(le_layout_t, kinds) == LE_LAYOUT_KINDS_AT,
+               "layout kinds");
+_Static_assert(offsetof(le_layout_t, ops) == LE_LAYOUT_OPS_AT, "layout ops");
+_Static_assert(offsetof(le_layout_t, keys) == LE_LAYOUT_KEYS_AT,
+               "layout keys");
+_Static_assert(offsetof(le_layout_t, shared) == LE_LAYOUT_SHARED_AT,
+               "layout shared");
+_Static_assert(offsetof(le_layout_t, rkinds) == LE_LAYOUT_RKINDS_AT,
+               "layout rkinds");
+_Static_assert((int)LE_FORMAT_OBJECT == (int)LE_SLOT_OBJECT &&
+                   (int)LE_FORMAT_INT == (int)LE_SLOT_INT &&
+                   (int)LE_FORMAT_FLOAT == (int)LE_SLOT_FLOAT &&
+                   (int)LE_FORMAT_NONE == (int)LE_SLOT_NONE &&
+                   (int)LE_FORMAT_TRUE == (int)LE_SLOT_TRUE &&
+                   (int)LE_FORMAT_FALSE == (int)LE_SLOT_FALSE &&
+                   (int)LE_FORMAT_BOOL == (int)LE_SLOT_BOOL &&
+                   (int)LE_FORMAT_LINK == (int)LE_SLOT_LINK &&
+                   (int)LE_FORMAT_LINK_OR_NONE == (int)LE_SLOT_LINK_OR_NONE &&
+                   (int)LE_FORMAT_UNSET == (int)LE_SLOT_UNSET &&
+                   (int)LE_FORMAT_MAYBE_UNSET == (int)LE_SLOT_MAYBE_UNSET,
+               "slot formats");
+_Static_assert((int)LE_LIST_OF_OBJECTS == (int)LE_LIST_OBJECT &&
+                   (int)LE_LIST_OF_INTS == (int)LE_LIST_INT &&
+                   (int)LE_LIST_OF_FLOATS == (int)LE_LIST_FLOAT &&
+                   (int)LE_LIST_OF_NONE == (int)LE_LIST_EMPTY &&
+                   (int)LE_LIST_OF_REPEATS == (int)LE_LIST_REPEAT,
+               "list kinds");
+_Static_assert((int)LE_HEAD_REAL == (int)LE_COMPACT_TAG &&
+                   (int)LE_DICT_EMPTY_INDEX == (int)LE_DKIX_EMPTY,
+               "tags");
 
 static const LeCapi capi_table = {
     .version = LE_CAPI_VERSION,
@@ -395,12 +259,7 @@ static const LeCapi capi_table = {
     .incref = capi_incref,
     .decref = capi_decref,
     .real = capi_real,
-    .dict_get_bytes = capi_dict_get_bytes,
-    .dict_get = capi_dict_get,
-    .dict_next = capi_dict_next,
-    .list_size = capi_list_size,
-    .list_get = capi_list_get,
-    .type = capi_type,
+    .key_str = le_key_utf8,
 };
 
 /*** Finding a module's LeValue functions ***/

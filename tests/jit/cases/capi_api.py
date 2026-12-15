@@ -172,6 +172,40 @@ def conversions():
     return out
 
 
+def forms(n):
+    # dicts and lists of each form the header reads in place: int keys, a
+    # deleted key, many str keys, repeats, empty
+    out = []
+    for r in range(n):
+        ints = {i: i * 2 for i in range(20)}
+        del ints[3]
+        wide = {}
+        for i in range(40):
+            wide['k%d' % i] = i * 0.5
+        mixed = {'a': 1, 2: 'b', (3, 4): 5.5}
+        rep = [0.5] * 4
+        reps = ['s'] * 3
+        out.append((capitest.get(ints, 7), capitest.get(ints, 19),
+                    capitest.items(ints)[:4], capitest.size(rep),
+                    capitest.nth(rep, 3), capitest.nth(reps, 2),
+                    capitest.get(wide, 'k39'), capitest.gets(wide, 'k0'),
+                    len(capitest.items(wide)), capitest.get(mixed, 2),
+                    capitest.get(mixed, (3, 4)), capitest.gets(mixed, 'a'),
+                    capitest.items(mixed), capitest.conv(rep, 0),
+                    capitest.copy(ints)[19], capitest.size([])))
+    errs = []
+    for f, args in ((capitest.get, ({1: 2, 3: 4}, 5)),
+                    (capitest.get, ({1: 2}, 1.0)),
+                    (capitest.get, ({1: 2}, True)),
+                    (capitest.gets, ({'a': 1, 'b': 2}, 'c')),
+                    (capitest.nth, ([0] * 3, 3))):
+        try:
+            errs.append(('ok', f(*args)))
+        except Exception as e:
+            errs.append((type(e).__name__, str(e)))
+    return out, errs
+
+
 def arg_changed(n):
     out = []
     for i in range(n):
@@ -229,6 +263,7 @@ CASES = [
     ('readers', [(1,), (30,)], {}),
     ('reader_errors', [()], {}),
     ('conversions', [()], {}),
+    ('forms', [(1,), (20,)], {}),
     ('arg_changed', [(1,), (20,)], {}),
     ('copies', [()], {}),
     ('calls', [(3,)], {}),
