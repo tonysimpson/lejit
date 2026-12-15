@@ -31,6 +31,7 @@
 #include "pmethodobject.h"
 #include "pformat.h"
 #include "pfloatobject.h"
+#include "pfloatdigits.h"
 #include "../pycodegen.h"
 #include "../psyfunc.h"
 #include "../Python/pycheader.h"
@@ -1343,14 +1344,37 @@ direct_compute_decimal(vinfo_t *v, char *data)
     return r;
 }
 
+/* a float's repr, which LeJIT's shortest digits make faster alone */
+static bool
+field_is_float_repr(vinfo_t *v)
+{
+    le_fspec_t spec;
+    int form = le_fspec_unpack(
+        CompileTime_Get(v->array->items[iFIELD_SPEC]->source)->value,
+        CompileTime_Get(v->array->items[iFIELD_SPEC + 1]->source)->value,
+        &spec);
+    return spec.plain && form == LE_FV_FLOAT && le_float_repr_short;
+}
+
 static bool
 compute_field(PsycoObject *po, vinfo_t *v)
 {
-    vinfo_t *r = parts_call(po,
-                            Psyco_KnownType(v) == &PyBytes_Type
-                                ? (void *)cimpl_bytes_build
-                                : (void *)cimpl_str_build,
-                            CfCommonNewRefPyObject, v, NULL);
+    vinfo_t *r, *x = v->array->items[iFIELD_VALUE];
+    if (field_is_float_repr(v)) {
+        /* a float's repr made alone: its digits are the str */
+        vinfo_t *d = PsycoFloat_AS_DOUBLE(po, x);
+        if (d == NULL)
+            return false;
+        r = psyco_generic_call(po, le_double_repr_str,
+                               CfCommonNewRefPyObject | CfNoPython | CfNoBlock,
+                               "d", d);
+    }
+    else
+        r = parts_call(po,
+                       Psyco_KnownType(v) == &PyBytes_Type
+                           ? (void *)cimpl_bytes_build
+                           : (void *)cimpl_str_build,
+                       CfCommonNewRefPyObject, v, NULL);
     if (r == NULL)
         return false;
     vinfo_array_shrink(po, v, iFIELD_VALUE);
@@ -2902,7 +2926,8 @@ vinfo_t *
 PsycoUnicode_BuiltLength(PsycoObject *po, vinfo_t *v)
 {
     vinfo_t *len;
-    if (!is_built_str(v))
+    /* made, it is as fast to measure */
+    if (!is_built_str(v) || (is_field(v) && field_is_float_repr(v)))
         return VINFO_OK;
     len = vinfo_getitem(v, iUNICODE_LENGTH);
     if (len == NULL) {
