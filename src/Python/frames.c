@@ -11217,6 +11217,11 @@ gen_ceval_run(PyObject *g, struct resume_s *st, bool running, bool *paused)
 #if LE_HAS_INTERPRETER_FRAME
     gen->gi_frame_state = FRAME_EXECUTING;
     frame->previous = le_frame_current(ts);
+    /* a running frame's caller is its previous; CPython sets f_back
+       without looking when the body ends and the frame object outlives it
+       (take_ownership), so a link made while it was compiled goes now */
+    if (f != NULL)
+        Py_CLEAR(f->f_back);
 #else
     {
         le_frame_t *cur = le_frame_current(ts);
