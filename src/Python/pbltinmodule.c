@@ -1200,6 +1200,11 @@ ptype_call(PsycoObject *po, vinfo_t *vtype, vinfo_t *varg, vinfo_t *vkw)
                 return x;
         }
     }
+    if (m != 0 && t == (PyObject *)&PyDict_Type) {
+        x = PsycoDict_Call(po, varg, vkw);
+        if (x != VINFO_OK)
+            return x;
+    }
     if (m != 0 && t == (PyObject *)&PyFrozenSet_Type &&
         psyco_knowntobe(vkw, 0) && PsycoTuple_Load(varg) == 1) {
         x = PsycoSet_Frozen(po, PsycoTuple_GET_ITEM(varg, 0));

@@ -937,6 +937,13 @@ EXTERNFN long
 le_dict_any_find(le_compact_t *c, PyObject *key, Py_hash_t hash, long take);
 EXTERNFN long
 le_dict_any_len(le_compact_t *c);
+/* dict(src) of an exact dict src, made at a site whose keys are 'root':
+   in the shared-keys form where src's keys are all exact str, as
+   dict_merge puts them; else, or where the site makes table dicts,
+   CPython's. The word, a new reference (a tagged block or a real dict),
+   or 0 with an exception. */
+EXTERNFN uintptr_t
+le_dict_build(le_dict_keys_t *root, PyObject *src);
 
 /* Items of a compact tuple or list c, read through its real object where
    C code made it real. le_compact_length: how many it has.

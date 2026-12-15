@@ -19,6 +19,16 @@ PsycoDict_SetItemC(PsycoObject *po, vinfo_t *vdict, PyObject *key,
    names and sets *values, or gives NULL for anything else. */
 EXTERNFN vinfo_t *
 PsycoDict_PendingKeywords(PyObject *names, vinfo_t **values);
+/* d[key] = value of exact dict d, as PyDict_SetItem: a shaped or compact
+   d kept so, where it can be; false on an error */
+EXTERNFN bool
+PsycoDict_SetItem(PsycoObject *po, vinfo_t *d, vinfo_t *key, vinfo_t *value);
+/* dict(...) of a call's positional tuple and keywords: a shaped dict for
+   keywords known while compiling; for dict(d) or dict(**d) of an exact
+   dict, one in the shared-keys form built in C (compact.h:le_dict_build);
+   VINFO_OK for CPython's call, NULL on an error */
+EXTERNFN vinfo_t *
+PsycoDict_Call(PsycoObject *po, vinfo_t *varg, vinfo_t *vkw);
 EXTERNFN PyObject *
 PsycoDict_PendingNames(vinfo_t *v, vinfo_t ***values);
 /* Shaped dicts (pdictobject.c): virtual dicts of exact str or int keys

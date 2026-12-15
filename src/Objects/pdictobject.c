@@ -1577,16 +1577,268 @@ shk_new(PsycoObject *po, vinfo_t *v)
     return 1;
 }
 
-/* d[key] = value into checked shared-keys dict v, key an exact str and
-   value in format 'kind', its word w: VINFO_OK, or NULL on an error */
+/* A str's state word masked to its kind, compact and ascii bits, and what
+   that is for a compact ASCII str, found from the struct, whose layout
+   differs between versions and builds */
+static uint64_t shk_state_mask, shk_state_ascii;
+
+static void
+shk_state_init(void)
+{
+    PyASCIIObject o;
+    size_t n = sizeof(o.state) < 8 ? sizeof(o.state) : 8;
+    memset(&o, 0, sizeof(o));
+    o.state.kind = 7;
+    o.state.compact = 1;
+    o.state.ascii = 1;
+    memcpy(&shk_state_mask, &o.state, n);
+    o.state.kind = PyUnicode_1BYTE_KIND;
+    memcpy(&shk_state_ascii, &o.state, n);
+}
+
+#define SHK_STATE FMUT(DEF_ARRAY(long, 0))
+#define SHK_BYTE FMUT(DEF_ARRAY(unsigned char, 1))
+
+/* whether cc holds at run time, false on an error (*error set) */
+static bool
+shk_holds(PsycoObject *po, condition_code_t cc, bool *error)
+{
+    if (cc == CC_ERROR) {
+        *error = true;
+        return false;
+    }
+    return runtime_condition_t(po, cc);
+}
+
+/* a word of the keys object k at 'offset', read at run time */
 static vinfo_t *
-shk_put(PsycoObject *po, vinfo_t *v, vinfo_t *key, vinfo_t *w, int kind)
+shk_keys_field(PsycoObject *po, le_dict_keys_t *k, long offset)
+{
+    vinfo_t *kv = vinfo_new(CompileTime_New((long)k));
+    vinfo_t *r = psyco_get_field_offset(po, kv, CDICT_word, offset);
+    vinfo_decref(kv, po);
+    return r;
+}
+
+/* whether str a, the key a store is given (run-time), equals the keys'
+   expected key b: the same object, else one length, both compact ASCII,
+   and memcmp. False on an error (*error set). */
+static bool
+shk_same_key(PsycoObject *po, vinfo_t *a, vinfo_t *b, bool *error)
+{
+    vinfo_t *la, *lb, *mask, *x, *pa, *pb;
+    condition_code_t cc = integer_cmp(po, a, b, Py_EQ);
+    int j;
+    if (shk_holds(po, cc, error) || *error)
+        return !*error;
+    la = psyco_get_field_offset(po, a, CDICT_word,
+                                offsetof(PyASCIIObject, length));
+    lb = la == NULL ? NULL
+                    : psyco_get_field_offset(po, b, CDICT_word,
+                                             offsetof(PyASCIIObject, length));
+    cc = lb == NULL ? CC_ERROR : integer_cmp(po, la, lb, Py_EQ);
+    vinfo_xdecref(lb, po);
+    if (!shk_holds(po, cc, error)) {
+        vinfo_xdecref(la, po);
+        return false;
+    }
+    mask = vinfo_new(CompileTime_New((long)shk_state_mask));
+    for (j = 0; j < 2; j++) {
+        vinfo_t *st = psyco_get_field_offset(po, j ? b : a, SHK_STATE,
+                                             offsetof(PyASCIIObject, state));
+        x = st == NULL ? NULL : integer_and(po, st, mask);
+        vinfo_xdecref(st, po);
+        cc = x == NULL ? CC_ERROR
+                       : integer_cmp_i(po, x, (long)shk_state_ascii, Py_EQ);
+        vinfo_xdecref(x, po);
+        if (!shk_holds(po, cc, error)) {
+            vinfo_decref(mask, po);
+            vinfo_decref(la, po);
+            return false;
+        }
+    }
+    vinfo_decref(mask, po);
+    pa = integer_add_i(po, a, sizeof(PyASCIIObject), false);
+    pb =
+        pa == NULL ? NULL : integer_add_i(po, b, sizeof(PyASCIIObject), false);
+    x = pb == NULL ? NULL
+                   : psyco_generic_call(
+                         po, memcmp,
+                         CfPure | CfReturnTypeInt | CfNoPython | CfNoBlock,
+                         "vvv", pa, pb, la);
+    vinfo_xdecref(pa, po);
+    vinfo_xdecref(pb, po);
+    vinfo_decref(la, po);
+    cc = x == NULL ? CC_ERROR : integer_cmp_i(po, x, 0, Py_EQ);
+    vinfo_xdecref(x, po);
+    return shk_holds(po, cc, error);
+}
+
+/* The store of shk_put compiled inline where it is the keys' expected key,
+   with no call into the keys: the dict at the keys' current layout l,
+   with room, its next entry the keys' with the value's format already.
+   1 where stored; 0 where the call is to do it; -1 on an error. Under
+   free threading another thread may grow the keys as they are read. */
+static int
+shk_put_inline(PsycoObject *po, vinfo_t *v, le_layout_t *l, vinfo_t *key,
+               vinfo_t *word, vinfo_t *w, int kind)
+{
+#ifdef Py_GIL_DISABLED
+    return 0;
+#else
+    le_dict_keys_t *k = l->shared;
+    vinfo_t *t, *n, *x, *two, *i2;
+    bool error = false, ok;
+    long at = -1;
+    if (!(kind == LE_SLOT_OBJECT || kind == LE_SLOT_INT ||
+          kind == LE_SLOT_FLOAT || kind == LE_SLOT_NONE ||
+          kind == LE_SLOT_TRUE || kind == LE_SLOT_FALSE) ||
+        PsycoInstance_IsCompact(key) || word != key)
+        return 0;
+    if (is_compiletime(key->source)) {
+        /* its keys grow: a replay reads what the compile read */
+        at = le_shared_keys_find(
+            k, (PyObject *)CompileTime_Get(key->source)->value);
+        LE_LOG_READ(po, at, 0);
+        if (at < 0)
+            return 0;
+    }
+    /* the dict at the keys' current layout, whose formats are l's */
+    x = shk_keys_field(po, k, offsetof(le_dict_keys_t, layout));
+    if (x == NULL)
+        return -1;
+    if (!shk_holds(po, integer_cmp_i(po, x, (long)l, Py_EQ), &error)) {
+        vinfo_decref(x, po);
+        return error ? -1 : 0;
+    }
+    vinfo_decref(x, po);
+    t = table_of(po, v);
+    if (t == NULL)
+        return -1;
+    n = psyco_get_field_offset(po, t, CDICT_word,
+                               offsetof(le_dict_shared_t, used));
+    if (n == NULL)
+        goto fail_t;
+    if (at >= 0) {
+        /* the keys' entry 'at' is next */
+        if (!shk_holds(po, integer_cmp_i(po, n, at, Py_EQ), &error))
+            goto out_n;
+    }
+    else {
+        vinfo_t *ks, *ek;
+        x = shk_keys_field(po, k, offsetof(le_dict_keys_t, nentries));
+        if (x == NULL)
+            goto fail_n;
+        ok = shk_holds(po, integer_cmp(po, n, x, Py_LT), &error);
+        vinfo_decref(x, po);
+        if (!ok)
+            goto out_n;
+        ks = shk_keys_field(po, k, offsetof(le_dict_keys_t, keys));
+        if (ks == NULL)
+            goto fail_n;
+        ek = psyco_get_field_array(po, ks, CDICT_word, n);
+        vinfo_decref(ks, po);
+        if (ek == NULL)
+            goto fail_n;
+        ok = shk_same_key(po, key, ek, &error);
+        vinfo_decref(ek, po);
+        if (!ok)
+            goto out_n;
+    }
+    /* room for it */
+    x = psyco_get_field_offset(po, t, CDICT_word,
+                               offsetof(le_dict_shared_t, room));
+    if (x == NULL)
+        goto fail_n;
+    ok = shk_holds(po, integer_cmp(po, n, x, Py_LT), &error);
+    vinfo_decref(x, po);
+    if (!ok)
+        goto out_n;
+    two = vinfo_new(CompileTime_New(2));
+    i2 = integer_mul(po, n, two, false);
+    vinfo_decref(two, po);
+    if (i2 == NULL)
+        goto fail_n;
+    /* the value's format, the entry's already */
+    {
+        vinfo_t *lv = vinfo_new(CompileTime_New((long)l));
+        x = psyco_get_field_offset(po, lv, CDICT_word,
+                                   offsetof(le_layout_t, rkinds));
+        vinfo_decref(lv, po);
+    }
+    {
+        vinfo_t *f =
+            x == NULL ? NULL : psyco_get_field_array(po, x, SHK_BYTE, i2);
+        vinfo_xdecref(x, po);
+        if (f == NULL) {
+            vinfo_decref(i2, po);
+            goto fail_n;
+        }
+        ok = shk_holds(po, integer_cmp_i(po, f, kind, Py_EQ), &error);
+        vinfo_decref(f, po);
+    }
+    if (ok) {
+        vinfo_t *entries = psyco_get_field_offset(
+            po, t, CDICT_word, offsetof(le_dict_shared_t, entries));
+        vinfo_t *val = w;
+        vinfo_t *n1 = integer_add_i(po, n, 1, false);
+        if (kind == LE_SLOT_NONE || kind == LE_SLOT_TRUE ||
+            kind == LE_SLOT_FALSE)
+            val = psyco_vi_Zero();
+        else
+            vinfo_incref(val);
+        ok = entries != NULL && n1 != NULL &&
+             psyco_put_field_array(po, entries, CDICT_word, i2, key) &&
+             psyco_put_field_array(po, entries, FMUT(DEF_ARRAY(long, 8)), i2,
+                                   val) &&
+             psyco_put_field_offset(po, t, CDICT_word,
+                                    offsetof(le_dict_shared_t, used), n1) &&
+             psyco_put_field_offset(po, t, CDICT_word,
+                                    offsetof(le_dict_shared_t, nentries), n1);
+        vinfo_decref(val, po);
+        vinfo_xdecref(n1, po);
+        vinfo_xdecref(entries, po);
+        if (ok) {
+            consume_reference(po, key);
+            if (kind == LE_SLOT_OBJECT)
+                consume_reference(po, w);
+        }
+        vinfo_decref(i2, po);
+        vinfo_decref(n, po);
+        vinfo_decref(t, po);
+        return ok ? 1 : -1;
+    }
+    vinfo_decref(i2, po);
+out_n:
+    vinfo_decref(n, po);
+    vinfo_decref(t, po);
+    return error ? -1 : 0;
+fail_n:
+    vinfo_decref(n, po);
+fail_t:
+    vinfo_decref(t, po);
+    return -1;
+#endif
+}
+
+/* d[key] = value into checked shared-keys dict v of layout l, key an
+   exact str and value in format 'kind', its word w: VINFO_OK, or NULL on
+   an error */
+static vinfo_t *
+shk_put(PsycoObject *po, vinfo_t *v, le_layout_t *l, vinfo_t *key, vinfo_t *w,
+        int kind)
 {
     vinfo_t *word = key_word(po, key), *old;
     condition_code_t cc;
     bool ok;
+    int r;
     if (word == NULL)
         return NULL;
+    r = shk_put_inline(po, v, l, key, word, w, kind);
+    if (r != 0) {
+        vinfo_decref(word, po);
+        return r > 0 ? VINFO_OK : NULL;
+    }
     old = psyco_generic_call(
         po, le_shared_store,
         CfReturnTypeLong | CfPyErrIfMinus1 | CfNoPython | CfNoBlock, "vvvl",
@@ -1680,7 +1932,9 @@ shk_store(PsycoObject *po, vinfo_t *v, vinfo_t *key, vinfo_t *value)
     k = is_shaped(v) ? shk_new(po, v) : 1;
     if (k > 0)
         k = shk_check(po, v, &l);
-    r = k < 0 ? NULL : k == 0 ? PSYCO_ITEM_REAL : shk_put(po, v, key, w, kind);
+    r = k < 0    ? NULL
+        : k == 0 ? PSYCO_ITEM_REAL
+                 : shk_put(po, v, l, key, w, kind);
     vinfo_decref(w, po);
     return r;
 }
@@ -1900,7 +2154,9 @@ shk_setdefault(PsycoObject *po, vinfo_t *v, vinfo_t *key, vinfo_t *dflt)
         return NULL;
     /* the default made ready may have made v real */
     k = shk_check(po, v, &l);
-    r = k < 0 ? NULL : k == 0 ? PSYCO_ITEM_REAL : shk_put(po, v, key, w, kind);
+    r = k < 0    ? NULL
+        : k == 0 ? PSYCO_ITEM_REAL
+                 : shk_put(po, v, l, key, w, kind);
     vinfo_decref(w, po);
     if (r == NULL || r == PSYCO_ITEM_REAL)
         return r;
@@ -4519,6 +4775,70 @@ pdict_contains(PsycoObject *po, vinfo_t *mp, vinfo_t *key)
 
 /* value NULL: del d[k] */
 static vinfo_t *
+pdict_ass_sub(PsycoObject *po, vinfo_t *mp, vinfo_t *key, vinfo_t *value);
+
+DEFINEFN
+vinfo_t *
+PsycoDict_Call(PsycoObject *po, vinfo_t *varg, vinfo_t *vkw)
+{
+    int n = PsycoTuple_Load(varg);
+    vinfo_t *src = NULL, *w, *r;
+    le_dict_keys_t *root;
+    if (!table_form_on())
+        return VINFO_OK;
+    if (n == 0 && !psyco_knowntobe(vkw, 0)) {
+        vinfo_t **values, *keys[PsycoDict_SHAPED_MAX];
+        PyObject *names = PsycoDict_PendingNames(vkw, &values);
+        Py_ssize_t i, m;
+        if (names != NULL && (m = PyTuple_GET_SIZE(names)) > 0 &&
+            m <= PsycoDict_SHAPED_MAX) {
+            /* dict(a=x, b=y): the display of those */
+            for (i = 0; i < m; i++)
+                keys[i] = vinfo_new(
+                    CompileTime_New((long)PyTuple_GET_ITEM(names, i)));
+            r = PsycoDict_ShapedDisplay(po, keys, values, (int)m);
+            for (i = 0; i < m; i++) vinfo_decref(keys[i], po);
+            if (r != NULL || PycException_Occurred(po))
+                return r;
+            return VINFO_OK;
+        }
+        if (names != NULL || Psyco_KnownType(vkw) != &PyDict_Type)
+            return VINFO_OK;
+        /* dict(**d): d's items */
+        src = vkw;
+    }
+    else if (n == 1 && psyco_knowntobe(vkw, 0)) {
+        /* dict(d) */
+        src = PsycoTuple_GET_ITEM(varg, 0);
+        if (Psyco_NeedType(po, src) == NULL)
+            return NULL;
+        if (Psyco_KnownType(src) != &PyDict_Type)
+            return VINFO_OK;
+    }
+    else
+        return VINFO_OK;
+    root = le_dict_root((PyObject *)po->pr.co, po->pr.next_instr);
+    if (root == NULL)
+        OUT_OF_MEMORY();
+    if (!PsycoCompact_OwnBorrowed(po, NULL))
+        return NULL;
+    w = psyco_generic_call(po, le_dict_build, CfReturnTypeLong | CfPyErrIfNull,
+                           "lv", (long)root, src);
+    if (w == NULL)
+        return NULL;
+    r = PsycoCompact_ValueTaken(po, w);
+    vinfo_decref(w, po);
+    return r;
+}
+
+DEFINEFN
+bool
+PsycoDict_SetItem(PsycoObject *po, vinfo_t *d, vinfo_t *key, vinfo_t *value)
+{
+    return pdict_ass_sub(po, d, key, value) != NULL;
+}
+
+static vinfo_t *
 pdict_ass_sub(PsycoObject *po, vinfo_t *mp, vinfo_t *key, vinfo_t *value)
 {
     /* a compact dict stores a constant tuple in its form */
@@ -4773,6 +5093,7 @@ psy_dictobject_init(void)
     if (dict_new_presized != NULL && !presized_ok(dict_new_presized))
         dict_new_presized = NULL;
     define_str_probes();
+    shk_state_init();
     dictiter_init();
     unhashable_wrapped = unhashable_wrap_found();
     dict_pop_flags = dict_method_flags("pop");
