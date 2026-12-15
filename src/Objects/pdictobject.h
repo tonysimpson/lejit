@@ -95,7 +95,8 @@ PsycoDict_TableFusing(PsycoObject *po, vinfo_t *d, int which);
 EXTERNFN vinfo_t *
 PsycoDict_StrGetItem(PsycoObject *po, vinfo_t *mp, vinfo_t *key, bool record);
 EXTERNFN vinfo_t *
-PsycoDict_StrGet(PsycoObject *po, vinfo_t *mp, vinfo_t *key, vinfo_t *dflt);
+PsycoDict_StrGet(PsycoObject *po, vinfo_t *mp, vinfo_t *key, vinfo_t *dflt,
+                 bool record);
 EXTERNFN bool
 PsycoDict_StrSetItem(PsycoObject *po, vinfo_t *mp, vinfo_t *key,
                      vinfo_t *value, bool fused);

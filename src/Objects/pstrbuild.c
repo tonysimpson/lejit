@@ -68,10 +68,10 @@ typedef struct {
     const unsigned char *digits;
     PyObject *made; /* an int's str, made for its digits */
     char buf[24];
-    /* PART_FIELD: its words, and its layout once measured */
-    long fw[5];
-    bool measured;
-    le_field_t f;
+    /* PART_FIELD: its words, and its layout once measured (kept out of
+       line: a free list, so that part arrays stay small) */
+    const long *fw;
+    le_field_t *f;
 } part_t;
 
 static PyObject *unicode_empty, *bytes_empty;
@@ -87,7 +87,7 @@ parts_parse(long n, const long *w, part_t *p)
         p->format = (tag & PART_FORMAT) != 0;
         p->made = NULL;
         p->start = 0;
-        p->measured = false;
+        p->f = NULL;
         switch (p->tag) {
             case PART_STR:
             case PART_INT:
@@ -114,9 +114,9 @@ parts_parse(long n, const long *w, part_t *p)
                 break;
             case PART_FIELD: {
                 int k, nw = LE_FV_WORDS((w[0] >> 48) & 15);
-                p->fw[0] = *w++;
-                p->fw[1] = *w++;
-                for (k = 0; k < nw; k++) p->fw[2 + k] = *w++;
+                p->fw = w;
+                w += 2;
+                for (k = 0; k < nw; k++) w++;
                 break;
             }
         }
@@ -125,16 +125,43 @@ parts_parse(long n, const long *w, part_t *p)
 
 /* a field's length and widest character: as a str or a view where it is
    one written as it is, so that it may be the result itself */
+static le_field_t *free_fields; /* chained by their 'heap' */
+
+static void
+field_free(le_field_t *f)
+{
+    le_field_release(f);
+    f->heap = (char *)free_fields;
+    free_fields = f;
+}
+
+/* the field's layout in p->f, and its length: -1 on an error */
+static int
+field_measure(part_t *p)
+{
+    le_field_t *f = free_fields;
+    if (f != NULL)
+        free_fields = (le_field_t *)f->heap;
+    else if ((f = PyMem_Malloc(sizeof(le_field_t))) == NULL) {
+        PyErr_NoMemory();
+        return -1;
+    }
+    if (le_field_measure(f, p->fw[0], p->fw[1], p->fw + 2) < 0) {
+        field_free(f);
+        return -1;
+    }
+    p->f = f;
+    p->len = f->total;
+    return 0;
+}
+
 static int
 field_load(part_t *p)
 {
-    le_field_t *f = &p->f;
-    if (le_field_measure(f, p->fw[0], p->fw[1], p->fw + 2) < 0) {
-        le_field_release(f);
+    le_field_t *f;
+    if (field_measure(p) < 0)
         return -1;
-    }
-    p->measured = true;
-    p->len = f->total;
+    f = p->f;
     if (le_field_is_plain_text(f) && PyUnicode_Check(f->src)) {
         p->tag = PART_STR;
         p->obj = f->src;
@@ -154,8 +181,8 @@ parts_release(part_t *p, long n)
     long i;
     for (i = 0; i < n; i++) {
         Py_XDECREF(p[i].made);
-        if (p[i].measured)
-            le_field_release(&p[i].f);
+        if (p[i].f != NULL)
+            field_free(p[i].f);
     }
 }
 
@@ -254,8 +281,8 @@ str_parts_load(part_t *p, long n, Py_ssize_t *total, Py_UCS4 *maxchar,
             case PART_FIELD:
                 if (field_load(q) < 0)
                     return -1;
-                if (maxchar != NULL && q->f.maxchar > m)
-                    m = q->f.maxchar;
+                if (maxchar != NULL && q->f->maxchar > m)
+                    m = q->f->maxchar;
                 break;
             case PART_VIEW:
             case PART_BUF:
@@ -311,7 +338,7 @@ str_parts_write(PyObject *res, Py_ssize_t pos, part_t *p, long n)
                 PyUnicode_WRITE(kind, data, pos + j, q->digits[j]);
         }
         else if (q->tag == PART_FIELD)
-            le_field_write(&q->f, kind, data, pos);
+            le_field_write(q->f, kind, data, pos);
         else if (q->len > 0)
             range_write(res, pos, q->obj, q->start, q->len);
         pos += q->len;
@@ -325,6 +352,71 @@ str_parts_write(PyObject *res, Py_ssize_t pos, part_t *p, long n)
 /* cimpl_str_build where every part is a str or an int that fits a word
    (the most often): 1 with the result or NULL on an error, 0 for the
    general way. Two whole strs are PyUnicode_Concat's. */
+/* n bytes from src to dst, by overlapping words up to 16 bytes, where a
+   memcpy call costs more than the copy */
+static inline void
+bytes_copy(char *dst, const char *src, Py_ssize_t n)
+{
+    uint64_t a, b;
+    uint32_t c, d;
+    if (n > 16)
+        memcpy(dst, src, n);
+    else if (n >= 8) {
+        memcpy(&a, src, 8);
+        memcpy(&b, src + n - 8, 8);
+        memcpy(dst, &a, 8);
+        memcpy(dst + n - 8, &b, 8);
+    }
+    else if (n >= 4) {
+        memcpy(&c, src, 4);
+        memcpy(&d, src + n - 4, 4);
+        memcpy(dst, &c, 4);
+        memcpy(dst + n - 4, &d, 4);
+    }
+    else if (n > 0) {
+        char e = src[0], f = src[n >> 1], g = src[n - 1];
+        dst[0] = e;
+        dst[n >> 1] = f;
+        dst[n - 1] = g;
+    }
+}
+
+/* cimpl_str_build of two to four ASCII str parts, none empty (the most
+   often: a str between two separators), which is a new str: 1 with it or
+   NULL on an error, 0 for the other ways */
+static int
+str_build_ascii(long n, const long *w, PyObject **res)
+{
+    Py_ssize_t sz = 0, len;
+    long i;
+    PyObject *o, *r;
+    char *data;
+    if (n < 2 || n > 4)
+        return 0;
+    for (i = 0; i < n; i++) {
+        if ((w[2 * i] & PART_KIND) != PART_STR)
+            return 0;
+        o = (PyObject *)w[2 * i + 1];
+        if (!PyUnicode_IS_COMPACT_ASCII(o) ||
+            (len = PyUnicode_GET_LENGTH(o)) == 0)
+            return 0;
+        sz += len;
+    }
+    if ((r = PyUnicode_New(sz, 127)) == NULL) {
+        *res = NULL;
+        return 1;
+    }
+    data = (char *)PyUnicode_1BYTE_DATA(r);
+    for (i = 0; i < n; i++) {
+        o = (PyObject *)w[2 * i + 1];
+        len = PyUnicode_GET_LENGTH(o);
+        bytes_copy(data, (const char *)PyUnicode_1BYTE_DATA(o), len);
+        data += len;
+    }
+    *res = r;
+    return 1;
+}
+
 static int
 str_build_simple(long n, const long *w, PyObject **res)
 {
@@ -445,7 +537,7 @@ cimpl_str_build(long n, const long *w)
     Py_ssize_t sz;
     Py_UCS4 maxchar;
     PyObject *res = NULL;
-    if (str_build_simple(n, w, &res))
+    if (str_build_ascii(n, w, &res) || str_build_simple(n, w, &res))
         return res;
     parts_parse(n, w, p);
     if (str_parts_load(p, n, &sz, &maxchar, &sole) < 0)
@@ -489,7 +581,7 @@ str_parts_match(part_t *p, long n, PyObject *t, Py_ssize_t count)
         part_t *q = &p[i];
         len = q->len < count - pos ? q->len : count - pos;
         if (q->tag == PART_FIELD) {
-            PyObject *t2 = PyUnicode_New(q->len, q->f.maxchar);
+            PyObject *t2 = PyUnicode_New(q->len, q->f->maxchar);
             int k2;
             const void *d2;
             if (t2 == NULL) {
@@ -498,7 +590,7 @@ str_parts_match(part_t *p, long n, PyObject *t, Py_ssize_t count)
             }
             k2 = PyUnicode_KIND(t2);
             d2 = PyUnicode_DATA(t2);
-            le_field_write(&q->f, k2, (void *)d2, 0);
+            le_field_write(q->f, k2, (void *)d2, 0);
             for (j = 0; j < len; j++)
                 if (PyUnicode_READ(tkind, tdata, pos + j) !=
                     PyUnicode_READ(k2, d2, j))
@@ -576,11 +668,8 @@ cimpl_bytes_build(long n, const long *w)
         if (p[i].tag == PART_STR)
             p[i].len = PyBytes_GET_SIZE(p[i].obj);
         else if (p[i].tag == PART_FIELD) {
-            if (le_field_measure(&p[i].f, p[i].fw[0], p[i].fw[1],
-                                 p[i].fw + 2) < 0)
+            if (field_measure(&p[i]) < 0)
                 goto done;
-            p[i].measured = true;
-            p[i].len = p[i].f.total;
         }
         else if (int_digits(&p[i]) < 0)
             goto done;
@@ -601,7 +690,7 @@ cimpl_bytes_build(long n, const long *w)
     d = PyBytes_AS_STRING(res);
     for (i = 0; i < n; i++) {
         if (p[i].tag == PART_FIELD)
-            le_field_write(&p[i].f, PyUnicode_1BYTE_KIND, d, 0);
+            le_field_write(p[i].f, PyUnicode_1BYTE_KIND, d, 0);
         else
             memcpy(d,
                    p[i].tag == PART_STR ? PyBytes_AS_STRING(p[i].obj)
@@ -629,13 +718,10 @@ cimpl_bytes_parts_len(long n, const long *w)
         if (p[i].tag == PART_STR)
             p[i].len = PyBytes_GET_SIZE(p[i].obj);
         else if (p[i].tag == PART_FIELD) {
-            if (le_field_measure(&p[i].f, p[i].fw[0], p[i].fw[1],
-                                 p[i].fw + 2) < 0) {
+            if (field_measure(&p[i]) < 0) {
                 sz = -1;
                 break;
             }
-            p[i].measured = true;
-            p[i].len = p[i].f.total;
         }
         else if (int_digits(&p[i]) < 0) {
             sz = -1;
@@ -1033,6 +1119,13 @@ is_strbuf(vinfo_t *v)
            v->source == VirtualTime_New(&psyco_shared_strbuf);
 }
 
+DEFINEFN
+bool
+PsycoUnicode_IsGrown(vinfo_t *v)
+{
+    return is_strbuf(v);
+}
+
 static bool
 is_view(vinfo_t *v)
 {
@@ -1086,9 +1179,11 @@ part_words(vinfo_t *p, bool whole, long format, vinfo_array_t **a, int *nw)
     }
     else if (is_field(p)) {
         vinfo_t *x = p->array->items[iFIELD_VALUE];
-        PyTypeObject *tp = Psyco_KnownType(x);
         long a = CompileTime_Get(p->array->items[iFIELD_SPEC]->source)->value;
-        int form;
+        /* the value's form as an object, from its type where the field was
+           made (here it may no longer be known) */
+        int form = (int)((a >> 48) & 15);
+        a &= ~(15L << 48);
         tag = PART_FIELD | (whole ? PART_WHOLE : 0);
         if (PsycoLong_IsVirtual(x)) {
             form = LE_FV_WORD;
@@ -1098,14 +1193,6 @@ part_words(vinfo_t *p, bool whole, long format, vinfo_array_t **a, int *nw)
             form = LE_FV_DOUBLE;
             x = x->array->items[iFLOAT_OB_FVAL];
         }
-        else if (tp == &PyFloat_Type)
-            form = LE_FV_FLOAT;
-        else if (tp == &PyUnicode_Type)
-            form = LE_FV_STR;
-        else if (tp == &PyBytes_Type)
-            form = LE_FV_BYTES;
-        else
-            form = LE_FV_INT;
         if (form == LE_FV_STR &&
             PsycoUnicode_KeyParts(x, &root, &start, &len, &map)) {
             form = LE_FV_VIEW;
@@ -1286,7 +1373,8 @@ direct_compute_field(vinfo_t *v, char *data)
            : tp == &PyBytes_Type   ? LE_FV_BYTES
                                    : LE_FV_INT;
     w[0] = PART_FIELD | PART_WHOLE | PART_FORMAT;
-    w[1] = CompileTime_Get(vinfo_getitem(v, iFIELD_SPEC)->source)->value |
+    w[1] = (CompileTime_Get(vinfo_getitem(v, iFIELD_SPEC)->source)->value &
+            ~(15L << 48)) |
            ((long)form << 48);
     w[2] = CompileTime_Get(vinfo_getitem(v, iFIELD_SPEC + 1)->source)->value;
     w[3] = (long)x;
@@ -1938,7 +2026,12 @@ field_new(PsycoObject *po, vinfo_t *v, const le_fspec_t *s, int vk,
     }
     if (!is_virtualtime(x->source))
         need_reference(po, x);
-    le_fspec_pack(s, 0, &a, &b);
+    le_fspec_pack(s,
+                  vk == LE_VK_INT     ? LE_FV_INT
+                  : vk == LE_VK_FLOAT ? LE_FV_FLOAT
+                  : s->bytes          ? LE_FV_BYTES
+                                      : LE_FV_STR,
+                  &a, &b);
     f = vinfo_new(VirtualTime_New(&psyco_computed_field));
     f->array = array_new(FIELD_TOTAL);
     f->array->items[iOB_TYPE] = vinfo_new(

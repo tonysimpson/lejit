@@ -38,6 +38,8 @@ psy_dictobject_init(void); /* Objects/pdictobject.c */
 EXTERNFN void
 psy_floatobject_init(void); /* Objects/pfloatobject.c */
 EXTERNFN void
+psy_floatdigits_init(void); /* Objects/pfloatdigits.c */
+EXTERNFN void
 psy_funcobject_init(void); /* Objects/pfuncobject.c */
 EXTERNFN void
 psy_iterobject_init(void); /* Objects/piterobject.c */

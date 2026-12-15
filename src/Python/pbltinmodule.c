@@ -1258,7 +1258,8 @@ ptype_call(PsycoObject *po, vinfo_t *vtype, vinfo_t *varg, vinfo_t *vkw)
             return NULL;
         return PsycoBool_FromCondition(po, cc);
     }
-    /* str(x): an exact str itself, an exact int's decimal, not made yet */
+    /* str(x): an exact str itself, an exact int's decimal, not made yet,
+       an exact float's repr */
     if (m != 0 && t == (PyObject *)&PyUnicode_Type &&
         psyco_knowntobe(vkw, 0) && PsycoTuple_Load(varg) == 1) {
         v = PsycoTuple_GET_ITEM(varg, 0);
@@ -1276,6 +1277,11 @@ ptype_call(PsycoObject *po, vinfo_t *vtype, vinfo_t *varg, vinfo_t *vkw)
                 case -1:
                     return NULL;
             }
+        if (tp == &PyFloat_Type) {
+            x = PsycoFloat_Repr(po, v);
+            if (x != VINFO_OK)
+                return x;
+        }
     }
     /* an instance's __str__, __int__, __float__ or __complex__ */
     if (m != 0 && psyco_knowntobe(vkw, 0) && PsycoTuple_Load(varg) == 1) {

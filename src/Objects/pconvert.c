@@ -434,6 +434,9 @@ PsycoObject_Format(PsycoObject *po, vinfo_t *v, vinfo_t *spec)
     PyTypeObject *tp = heap_type(po, v);
     PyObject *descr;
     vinfo_t *r, *zero;
+    /* float.__format__ with no spec is str() */
+    if (Psyco_KnownType(v) == &PyFloat_Type && empty_spec(spec))
+        return PsycoObject_Str(po, v);
     if (tp == NULL)
         goto generic;
     switch (lookup(po, tp, (char *)&tp->tp_str + 1, method_names[CONV_FORMAT],

@@ -35,6 +35,7 @@ initialize_all_files(void)
     psy_classobject_init();
     psy_descrobject_init();
     psy_dictobject_init();
+    psy_floatdigits_init();
     psy_floatobject_init();
     psy_funcobject_init();
     psy_iterobject_init();

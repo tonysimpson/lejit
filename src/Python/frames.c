@@ -2053,7 +2053,8 @@ psyco_build_pyframe(PyCodeObject *co, PyObject *globals,
    to outlive a request, the values written in a level (level_write) and
    the hand-off to ceval they cause, the frame objects ceval goes on with
    (resume_begin_at), and a coroutine of a body run as a call made
-   real (coro_realise). Found by frame base on the list of every record;
+   real (coro_realise). Found by frame base (recs_by_base), or by a level's
+   frame object (levels_by_frame), on the list of every record;
    a body's goes as the body ends (le_frame_body_ended), any other once
    empty (rec_tidy). A level's object finds its level through the note
    in its empty value stack. */
@@ -2089,6 +2090,8 @@ typedef struct {
     int resumed;
     /* the level's code, where it has values written (level_write) */
     PyCodeObject *code;
+    /* the next level in its bucket of levels_by_frame */
+    void *same_frame;
 } frame_level_t;
 
 struct le_frame_rec_s {
@@ -2097,6 +2100,8 @@ struct le_frame_rec_s {
        or NULL */
     long *root;
     le_frame_rec_t *prev, *next;
+    /* the next record in its bucket of recs_by_base */
+    void *same_bucket;
     frame_level_t level[LE_INLINE_DEPTH + 1];
     /* taken (rec_take_ownership): no longer on the list, and only its
        frame objects that don't outlive the frame are left, to go
@@ -2156,8 +2161,119 @@ static int nrecs_spare = 0;
 static char frame_obj_note;
 #define FRAME_OBJ_NOTE ((PyObject *)&frame_obj_note)
 
+/* An index of entries by a pointer they hold, chained in buckets through
+   a link in each entry: at least as many buckets as entries, a power of
+   2. Many entries cost nothing per lookup (a paused body handed off keeps
+   a record, and thousands may wait for the collector). */
+typedef struct {
+    void **bucket;
+    size_t size, n;
+    size_t key_at, link_at; /* where an entry holds its key and its link */
+} ptr_index_t;
+
+#define INDEX_KEY(ix, e) (*(void **)((char *)(e) + (ix)->key_at))
+#define INDEX_LINK(ix, e) (*(void **)((char *)(e) + (ix)->link_at))
+
+static void **
+index_bucket(ptr_index_t *ix, void *key)
+{
+    return &ix->bucket[((uintptr_t)key >> 4) * 0x9E3779B97F4A7C15u >> 17 &
+                       (ix->size - 1)];
+}
+
+/* 'e' goes in; false if there is no memory for the buckets */
+static bool
+index_add(ptr_index_t *ix, void *e)
+{
+    void **b;
+    if (ix->n >= ix->size) {
+        size_t i, was = ix->size, size = was ? 2 * was : 64;
+        void **old = ix->bucket, *o, *next;
+        void **table = PyMem_Calloc(size, sizeof(void *));
+        if (table == NULL) {
+            if (old == NULL)
+                return false;
+        }
+        else {
+            ix->bucket = table;
+            ix->size = size;
+            for (i = 0; i < was; i++)
+                for (o = old[i]; o != NULL; o = next) {
+                    next = INDEX_LINK(ix, o);
+                    b = index_bucket(ix, INDEX_KEY(ix, o));
+                    INDEX_LINK(ix, o) = *b;
+                    *b = o;
+                }
+            PyMem_Free(old);
+        }
+    }
+    b = index_bucket(ix, INDEX_KEY(ix, e));
+    INDEX_LINK(ix, e) = *b;
+    *b = e;
+    ix->n++;
+    return true;
+}
+
+/* 'e' goes out, if it is in */
+static void
+index_remove(ptr_index_t *ix, void *e)
+{
+    void **b;
+    if (ix->n == 0)
+        return;
+    for (b = index_bucket(ix, INDEX_KEY(ix, e)); *b != NULL;
+         b = &INDEX_LINK(ix, *b))
+        if (*b == e) {
+            *b = INDEX_LINK(ix, e);
+            ix->n--;
+            return;
+        }
+}
+
+/* the newest entry of key 'key' after 'e' (NULL: the first), or NULL */
+static void *
+index_next(ptr_index_t *ix, void *key, void *e)
+{
+    if (ix->n == 0)
+        return NULL;
+    for (e = e != NULL ? INDEX_LINK(ix, e) : *index_bucket(ix, key); e != NULL;
+         e = INDEX_LINK(ix, e))
+        if (INDEX_KEY(ix, e) == key)
+            return e;
+    return NULL;
+}
+
+/* the listed records by frame base */
+static ptr_index_t recs_by_base = {NULL, 0, 0, offsetof(le_frame_rec_t, base),
+                                   offsetof(le_frame_rec_t, same_bucket)};
+/* the levels of the listed records that have a frame object, by it */
+static ptr_index_t levels_by_frame = {NULL, 0, 0,
+                                      offsetof(frame_level_t, frame),
+                                      offsetof(frame_level_t, same_frame)};
+
+/* level 'lv' has a frame object now (level_listed), or has none from now
+   on (level_unlisted) */
+static void
+level_listed(frame_level_t *lv)
+{
+    if (!lv->rec->taken && !index_add(&levels_by_frame, lv))
+        OUT_OF_MEMORY();
+}
+
+static void
+level_unlisted(frame_level_t *lv)
+{
+    index_remove(&levels_by_frame, lv);
+}
+
+/* the record of that frame, or NULL if none is made */
 static le_frame_rec_t *
-rec_at(char *base);
+rec_at(char *base)
+{
+    if (base == NULL)
+        return NULL;
+    return index_next(&recs_by_base, base, NULL);
+}
 
 /* the machine frame whose frame base was 'old' is now at 'base' (a
    body's tiny stack moved, or a coroutine's frame carried onto one) */
@@ -2167,21 +2283,10 @@ le_frame_moved(char *old, char *base)
     le_frame_rec_t *r = rec_at(old);
     if (r == NULL)
         return;
+    index_remove(&recs_by_base, r);
     r->base = base;
     r->body = on_tiny_stack(base);
-}
-
-/* the record of that frame, or NULL if none is made */
-static le_frame_rec_t *
-rec_at(char *base)
-{
-    le_frame_rec_t *r;
-    if (base == NULL)
-        return NULL;
-    for (r = le_frame_records; r != NULL; r = r->next)
-        if (r->base == base)
-            return r;
-    return NULL;
+    index_add(&recs_by_base, r); /* the buckets have room for it */
 }
 
 /* the key of a snapshot made of the visited frame, a body on its tiny
@@ -2239,6 +2344,10 @@ rec_make(char *base)
         return NULL;
     r->base = base;
     r->body = on_tiny_stack(base);
+    if (!index_add(&recs_by_base, r)) {
+        PyMem_Free(r);
+        return NULL;
+    }
     for (k = 0; k <= LE_INLINE_DEPTH; k++) {
         r->level[k].rec = r;
         r->level[k].level = k;
@@ -2254,6 +2363,7 @@ rec_make(char *base)
 static void
 rec_unlist(le_frame_rec_t *r)
 {
+    int k;
     if (r->taken)
         return;
     r->taken = 1;
@@ -2261,6 +2371,10 @@ rec_unlist(le_frame_rec_t *r)
         r->proxies = 0;
         le_proxy_body_ended(r);
     }
+    index_remove(&recs_by_base, r);
+    for (k = 0; k <= LE_INLINE_DEPTH; k++)
+        if (r->level[k].frame != NULL)
+            level_unlisted(&r->level[k]);
     if (r->prev != NULL)
         r->prev->next = r->next;
     else
@@ -2355,6 +2469,7 @@ static void
 level_set(frame_level_t *lv, PyFrameObject *f)
 {
     lv->frame = f;
+    level_listed(lv);
     if (le_pyframe_code(f)->co_stacksize >= NOTE_WORDS) {
         le_pyframe_stack(f)[NOTE_KIND] = FRAME_OBJ_NOTE;
         le_pyframe_stack(f)[NOTE_KEY] = (PyObject *)lv;
@@ -2371,6 +2486,7 @@ level_take(frame_level_t *lv)
         le_pyframe_stack(f)[NOTE_KIND] == FRAME_OBJ_NOTE)
         le_pyframe_stack(f)[NOTE_KIND] = le_pyframe_stack(f)[NOTE_KEY] = NULL;
     written_free(level_written_take(lv), n_locals_plus(le_pyframe_code(f)));
+    level_unlisted(lv);
     lv->frame = NULL;
     lv->resumed = 0;
     return f;
@@ -2393,9 +2509,7 @@ level_resume(frame_level_t *lv)
 static frame_level_t *
 level_of(PyFrameObject *f)
 {
-    le_frame_rec_t *r;
     frame_level_t *lv;
-    int k;
     if (le_frame_records == NULL)
         return NULL;
     /* a generator's frame holds its own stack, and no note */
@@ -2407,17 +2521,8 @@ level_of(PyFrameObject *f)
         if (lv->frame != f)
             return NULL;
     }
-    else {
-        for (r = le_frame_records, lv = NULL; r != NULL && lv == NULL;
-             r = r->next)
-            for (k = 0; k <= LE_INLINE_DEPTH; k++)
-                if (r->level[k].frame == f) {
-                    lv = &r->level[k];
-                    break;
-                }
-        if (lv == NULL)
-            return NULL;
-    }
+    else
+        lv = index_next(&levels_by_frame, f, NULL);
     return lv;
 }
 
@@ -3593,6 +3698,7 @@ level_carried(frame_level_t *lv, PyFrameObject *f, char *base)
         return false;
     r->body = 1;
     r->level[0].frame = f;
+    level_listed(&r->level[0]);
     r->level[0].resumed = 1;
     if (lv == NULL) {
         Py_INCREF(f);
@@ -3600,6 +3706,7 @@ level_carried(frame_level_t *lv, PyFrameObject *f, char *base)
     }
     r->level[0].written = lv->written;
     r->level[0].code = lv->code;
+    level_unlisted(lv);
     lv->frame = NULL;
     lv->written = NULL;
     lv->resumed = 0;
@@ -4826,12 +4933,14 @@ line_object(int line)
 static le_frame_rec_t *
 handed_paused(PyFrameObject *f)
 {
-    le_frame_rec_t *r;
-    for (r = le_frame_records; r != NULL; r = r->next)
-        if (r->gen != NULL && r->in_ceval && r->level[0].frame == f &&
+    frame_level_t *lv = NULL;
+    while ((lv = index_next(&levels_by_frame, f, lv)) != NULL) {
+        le_frame_rec_t *r = lv->rec;
+        if (lv->level == 0 && r->gen != NULL && r->in_ceval &&
             le_gen_is_ours(r->gen) &&
             le_gen_real_words(r->gen)->call == le_gen_handoff_stub)
             return r;
+    }
     return NULL;
 }
 #endif
@@ -5599,9 +5708,14 @@ getframe_at(int depth)
         PyFrameObject *cur = linked_frame(0, NULL, true);
         int err = PySys_Audit("sys._getframe", "O",
                               cur != NULL ? (PyObject *)cur : Py_None);
-        Py_XDECREF(cur);
-        if (err < 0)
+        if (err < 0) {
+            Py_XDECREF(cur);
             return NULL;
+        }
+        /* the frame named is the one returned, as in CPython */
+        if (depth == 0 && cur != NULL)
+            return (PyObject *)cur;
+        Py_XDECREF(cur);
     }
 #endif
     top = linked_frame(depth, NULL, true);
@@ -8735,13 +8849,13 @@ class_set(PyObject *self, PyObject *value, void *closure)
    once and relies on it until the path ends, across calls and frees
    (pobject.c:type_changed). Where CPython has type watchers, a change to a
    class it watches while the class has a valid version tag, from Python or
-   from C (PyType_Modified, a base's change reaching it), tells LeJIT, which
-   hands every compiled frame and paused body to ceval as a __class__
-   assignment does. A class with no valid tag tells no one, but then no
-   path relies on it: its first check fails. Each path's first check of
-   the class is a spot (pobject.c:class_spot_or_check), made a jump here
-   to where the path goes on with the class changed, so code entered later
-   never relies on the old state. */
+   from C (PyType_Modified, a base's change reaching it), tells LeJIT. Each
+   path's first check of the class is a spot (pobject.c:
+   class_spot_or_check), made a jump here to where the path goes on with
+   the class changed, so code entered later never relies on the old state;
+   where a spot trips, every compiled frame and paused body goes to ceval
+   as a __class__ assignment sends them. A class with no valid tag tells no
+   one, but then no path relies on it: its first check fails. */
 #if LE_HAS_TYPE_WATCHERS
 DEFINEVAR int le_class_watcher = -1;
 
@@ -8813,7 +8927,16 @@ class_changed(PyTypeObject *tp)
         return 0;
 #endif
 #if LE_CLASS_SPOTS
-    le_class_spots_trip(tp);
+    /* a path relies on the class only past a spot of it, listed until it
+       trips: with none listed, no frame relies on the old state, as those
+       past a spot were handed off when it tripped and later ones take its
+       jump. A class that changed too often gets no spots again
+       (pobject.c:class_watched), and needs watching no more */
+    if (!le_class_spots_trip(tp)) {
+        if (le_class_spot_trips(tp) >= LE_GLOBAL_SPOT_TRIPS)
+            PyType_Unwatch(le_class_watcher, (PyObject *)tp);
+        return 0;
+    }
 #endif
     if (hand_off_everything() < 0)
         OUT_OF_MEMORY();

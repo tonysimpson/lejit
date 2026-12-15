@@ -2,6 +2,7 @@
 # floats (raw and not), strs and their views, every spec field, in
 # f-strings, format() and str.format, alone and among other parts, in +=
 # and join. Each must give CPython's string, or CPython's error.
+import math
 
 SPECS = ['', '5', '<5', '>5', '^7', '*^9', '=+8', '+', ' ', '-', '#x',
          '#o', '#b', 'X', '08', '0=+10', ',', '_', ',d', '_x', '_b',
@@ -116,7 +117,29 @@ def errors(n):
     return out
 
 
+def _pow(a, b):
+    return a ** b
+
+
+def _shown(f, a, b):
+    try:
+        r = f(a, b)
+    except ArithmeticError as e:
+        return type(e).__name__
+    if isinstance(r, float):
+        # the field outlives what the call after it knows of r's type
+        return repr(r) + ('-' if math.copysign(1.0, r) < 0 else '+')
+    return repr(r)
+
+
+def type_forgotten(n):
+    vals = [0.0, -0.0, 1.0, 3, 2 ** 60, float('nan'), -0.5]
+    return [_shown(_pow, a, b) for _ in range(n) for a in vals for b in vals
+            if not (isinstance(a, int) and isinstance(b, int))]
+
+
 CASES = [
+    ('type_forgotten', [(3,)], {}),
     ('walk', [(2,)], {}),
     ('constant_specs', [(60,)], {}),
     ('big_ints', [(40,)], {}),

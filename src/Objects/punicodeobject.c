@@ -748,6 +748,12 @@ str_form(PsycoObject *po, vinfo_t *v, int *kind, long *data)
     return form_decode(form, kind, data);
 }
 
+DEFINEFN int
+PsycoUnicode_Form(PsycoObject *po, vinfo_t *v, int *kind, long *data)
+{
+    return str_form(po, v, kind, data);
+}
+
 /* the code point at index i (in bounds) of a str of that kind and data */
 static vinfo_t *
 read_char(PsycoObject *po, vinfo_t *s, int kind, long data, vinfo_t *i)
@@ -827,6 +833,12 @@ static vinfo_t *
 char_code(vinfo_t *v)
 {
     return v->array->items[iCHAR_CODE];
+}
+
+DEFINEFN vinfo_t *
+PsycoUnicode_CharCode(vinfo_t *v)
+{
+    return PsycoUnicode_IsChar(v) ? char_code(v) : NULL;
 }
 
 DEFINEFN vinfo_t *
@@ -2062,6 +2074,50 @@ PsycoUnicode_KeyParts(vinfo_t *v, vinfo_t **root, vinfo_t **start,
     return true;
 }
 
+DEFINEFN
+bool
+PsycoUnicode_DictKeyParts(vinfo_t *v, vinfo_t **root, vinfo_t **start,
+                          vinfo_t **len, long *map)
+{
+    if (PsycoUnicode_KeyParts(v, root, start, len, map))
+        return true;
+    if (!PsycoUnicode_IsChar(v) || PsycoUnicode_SmallCharCode(v) != NULL)
+        return false;
+    *root = char_code(v);
+    *start = *len = v->array->items[iUNICODE_LENGTH];
+    *map = LE_KEY_CHAR;
+    return true;
+}
+
+/* A character's code point is written into 'buf' in the kind of the
+   string it makes, whose hash is that of those bytes; below 256 the hash
+   is the cached string's. */
+static void
+char_key(le_strkey_t *k, Py_hash_t *hash, char *buf, Py_UCS4 ch)
+{
+    k->data = (const Py_UCS1 *)buf;
+    k->length = 1;
+    if (ch < 256) {
+        PyObject *o = latin1[ch];
+        buf[0] = (char)ch;
+        k->kind = PyUnicode_1BYTE_KIND;
+        *hash = ((PyASCIIObject *)o)->hash;
+        if (*hash == -1)
+            *hash = PyObject_Hash(o);
+        return;
+    }
+    if (ch < 0x10000) {
+        Py_UCS2 u = (Py_UCS2)ch;
+        memcpy(buf, &u, sizeof(u));
+        k->kind = PyUnicode_2BYTE_KIND;
+    }
+    else {
+        memcpy(buf, &ch, sizeof(ch));
+        k->kind = PyUnicode_4BYTE_KIND;
+    }
+    *hash = le_hash_bytes(buf, k->kind);
+}
+
 /* A view's characters are its root's, of the canonical kind where the
    root is ASCII; a case map's are mapped into 'buf' as cimpl_casemap
    writes them. The empty str's hash is 0, as
@@ -2072,10 +2128,16 @@ PsycoUnicode_KeyChars(le_strkey_t *k, Py_hash_t *hash, char *buf,
                       PyObject *root, Py_ssize_t start, Py_ssize_t len,
                       long map)
 {
-    const char *src = (const char *)((PyASCIIObject *)root + 1) + start;
+    const char *src;
+    if (map == LE_KEY_CHAR) {
+        char_key(k, hash, buf, (Py_UCS4)(uintptr_t)root);
+        return 1;
+    }
+    src = (const char *)((PyASCIIObject *)root + 1) + start;
     if (!PyUnicode_IS_COMPACT_ASCII(root))
         return 0;
     k->length = len;
+    k->kind = PyUnicode_1BYTE_KIND;
     if (map < 0) {
         k->data = (const Py_UCS1 *)src;
         *hash = le_hash_bytes(src, len);
@@ -2570,6 +2632,185 @@ done:
     return r;
 }
 
+/* ---- isascii, isdigit, isalpha, isspace and isprintable ----
+
+   On a character, a test of its code point: below 256 a byte of a table
+   filled at start-up from CPython's own tests, from 256 up a call to
+   them. On an exact str or a view, one call to a helper that tests every
+   character and returns a word, no bool object: a table per byte for one
+   byte a character, CPython's tests for wider ones. isascii on an exact
+   str reads the state's ascii bit. A subclass, a case map or a str built
+   from parts calls the method. */
+enum { IS_ASCII, IS_DIGIT, IS_ALPHA, IS_SPACE, IS_PRINTABLE, IS_METHODS };
+static const char *const is_names[IS_METHODS] = {
+    "isascii", "isdigit", "isalpha", "isspace", "isprintable"};
+static PyCFunction is_cfuncs[IS_METHODS];
+/* each test's result for each code point below 256 */
+static unsigned char latin1_is[IS_METHODS][256];
+
+static int
+code_is(Py_UCS4 ch, long which)
+{
+    switch (which) {
+        case IS_ASCII:
+            return ch < 128;
+        case IS_DIGIT:
+            return Py_UNICODE_ISDIGIT(ch);
+        case IS_ALPHA:
+            return Py_UNICODE_ISALPHA(ch);
+        case IS_SPACE:
+            return Py_UNICODE_ISSPACE(ch);
+    }
+    return Py_UNICODE_ISPRINTABLE(ch);
+}
+
+static int
+cimpl_code_is(Py_UCS4 ch, long which)
+{
+    return code_is(ch, which);
+}
+
+/* whether every character of s[off:off+n] (n -1: all of s) passes the
+   test 'which'; an empty string is ASCII and printable, and nothing else,
+   as the methods say. -1 on an error. */
+static int
+cimpl_str_is(PyObject *s, Py_ssize_t off, Py_ssize_t n, long which)
+{
+    const void *data;
+    int kind;
+    Py_ssize_t i;
+    if (PyUnicode_READY(s) == -1)
+        return -1;
+    if (n < 0)
+        n = PyUnicode_GET_LENGTH(s);
+    if (n == 0)
+        return which == IS_ASCII || which == IS_PRINTABLE;
+    kind = PyUnicode_KIND(s);
+    data = (const char *)PyUnicode_DATA(s) + off * kind;
+    if (kind == PyUnicode_1BYTE_KIND) {
+        const unsigned char *p = data, *table = latin1_is[which];
+        for (i = 0; i < n; i++)
+            if (!table[p[i]])
+                return 0;
+        return 1;
+    }
+    for (i = 0; i < n; i++)
+        if (!code_is(PyUnicode_READ(kind, data, i), which))
+            return 0;
+    return 1;
+}
+
+#define IS_HELPER                                                           \
+    (CfPure | CfReturnTypeInt | CfNotNegative | CfPyErrIfNeg | CfNoPython | \
+     CfNoBlock)
+
+/* a 0 or 1 word as a bool, consumed */
+static vinfo_t *
+bool_of(PsycoObject *po, vinfo_t *r)
+{
+    vinfo_t *b;
+    if (r == NULL)
+        return NULL;
+    b = PsycoBool_FromZeroOrOne(po, r);
+    vinfo_decref(r, po);
+    return b;
+}
+
+static vinfo_t *
+char_is(PsycoObject *po, vinfo_t *ch, int which)
+{
+    vinfo_t *code = char_code(ch), *table, *r;
+    condition_code_t cc;
+    if (is_compiletime(code->source))
+        return PsycoBool_FromCondition(
+            po, code_is((Py_UCS4)CompileTime_Get(code->source)->value, which)
+                    ? CC_ALWAYS_TRUE
+                    : CC_ALWAYS_FALSE);
+    if (which == IS_ASCII) {
+        cc = integer_cmp_i(po, code, 128, Py_LT | COMPARE_UNSIGNED);
+        return cc == CC_ERROR ? NULL : PsycoBool_FromCondition(po, cc);
+    }
+    if (vinfo_getitem(ch, iCHAR_NARROW) == NULL) {
+        cc = integer_cmp_i(po, code, 256, Py_LT | COMPARE_UNSIGNED);
+        if (cc == CC_ERROR)
+            return NULL;
+        if (!runtime_condition_t(po, cc))
+            return bool_of(po, psyco_generic_call(po, cimpl_code_is, IS_HELPER,
+                                                  "vl", code, (long)which));
+    }
+    table = vinfo_new(CompileTime_New((long)latin1_is[which]));
+    r = psyco_get_field_array(po, table, DEF_ARRAY(uint8_t, 0), code);
+    vinfo_decref(table, po);
+    return bool_of(po, r);
+}
+
+static vinfo_t *
+str_is(PsycoObject *po, vinfo_t *self, int which)
+{
+    vinfo_t *root, *off, *n, *r;
+    condition_code_t cc;
+    if (PsycoUnicode_IsChar(self))
+        return char_is(po, self, which);
+    if (is_view(self)) {
+        root = self->array->items[iVIEW_ROOT];
+        off = self->array->items[iVIEW_START];
+        n = self->array->items[iUNICODE_LENGTH];
+        return bool_of(
+            po, psyco_generic_call(po, cimpl_str_is, IS_HELPER, "vvvl", root,
+                                   off, n, (long)which));
+    }
+    if (Psyco_KnownType(self) != &PyUnicode_Type ||
+        is_virtualtime(self->source))
+        return psyco_generic_call(po, is_cfuncs[which], CfCommonNewRefPyObject,
+                                  "vl", self, 0L);
+    if (which == IS_ASCII && is_runtime(self->source)) {
+        /* a str not ready has no ascii bit yet */
+        cc = state_has(po, self, str_ready_bit);
+        if (cc == CC_ERROR)
+            return NULL;
+        if (runtime_condition_t(po, cc)) {
+            cc = state_has(po, self, LE_BIT_PyASCIIObject__state__ascii);
+            return cc == CC_ERROR ? NULL : PsycoBool_FromCondition(po, cc);
+        }
+    }
+    r = psyco_generic_call(po, cimpl_str_is, IS_HELPER, "vlll", self, 0L, -1L,
+                           (long)which);
+    return bool_of(po, r);
+}
+
+#define IS_META(meta, which)                                             \
+    static vinfo_t *meta(PsycoObject *po, vinfo_t *self, vinfo_t *noarg) \
+    {                                                                    \
+        return str_is(po, self, which);                                  \
+    }
+IS_META(punicode_isascii, IS_ASCII)
+IS_META(punicode_isdigit, IS_DIGIT)
+IS_META(punicode_isalpha, IS_ALPHA)
+IS_META(punicode_isspace, IS_SPACE)
+IS_META(punicode_isprintable, IS_PRINTABLE)
+#undef IS_META
+
+static void
+define_is_methods(void)
+{
+    static void *const metas[IS_METHODS] = {punicode_isascii, punicode_isdigit,
+                                            punicode_isalpha, punicode_isspace,
+                                            punicode_isprintable};
+    int which, c;
+    PyObject *d;
+    for (which = 0; which < IS_METHODS; which++) {
+        for (c = 0; c < 256; c++)
+            latin1_is[which][c] = code_is((Py_UCS4)c, which) != 0;
+        d = PyDict_GetItemString(le_type_dict(&PyUnicode_Type),
+                                 is_names[which]);
+        if (d != NULL && Py_TYPE(d) == &PyMethodDescr_Type &&
+            ((PyMethodDescrObject *)d)->d_method->ml_flags == METH_NOARGS)
+            is_cfuncs[which] =
+                Psyco_DefineMethodFn(&PyUnicode_Type, (char *)is_names[which],
+                                     METH_NOARGS, metas[which]);
+    }
+}
+
 static unsigned char
 state_byte(PyObject *s)
 {
@@ -2674,6 +2915,7 @@ psy_unicodeobject_init(void)
     cfunc_unicode_upper = Psyco_DefineMethodFn(&PyUnicode_Type, "upper",
                                                METH_NOARGS, punicode_upper);
     check_case_map();
+    define_is_methods();
     cfunc_unicode_join = Psyco_DefineMethodFn(&PyUnicode_Type, "join", METH_O,
                                               PsycoUnicode_Join);
     cfunc_unicode_partition = Psyco_DefineMethodFn(

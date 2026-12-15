@@ -14,6 +14,7 @@
  * value per feature.
  */
 #include "pformat.h"
+#include "pfloatdigits.h"
 #include "../initialize.h"
 #include <math.h>
 
@@ -637,13 +638,18 @@ int_layout(le_field_t *f, bool is_word, long word, PyObject *obj)
     return 0;
 }
 
-/* the digits of a double as PyOS_double_to_string gives them: in
-   f->heap, -1 on an error */
-static int
+/* the digits of a double as PyOS_double_to_string gives them, NUL
+   terminated, with room for one more character: repr's shortest digits
+   in f->buf where LeJIT makes them, else in f->heap; NULL on an error */
+static char *
 double_text(le_field_t *f, double x, char type, int precision, int flags)
 {
+    if (type == 'r' && flags == Py_DTSF_ADD_DOT_0 && le_float_repr_short) {
+        f->buf[le_double_repr(x, f->buf)] = '\0';
+        return f->buf;
+    }
     f->heap = PyOS_double_to_string(x, type, precision, flags, NULL);
-    return f->heap == NULL ? -1 : 0;
+    return f->heap;
 }
 
 /* format() of a double (format_float_internal) */
@@ -677,12 +683,13 @@ float_layout(le_field_t *f, double x)
         precision = defprec;
     else if (type == 'r')
         type = 'g';
-    if (double_text(f, x, type, precision, flags) < 0)
+    char *t = double_text(f, x, type, precision, flags);
+    if (t == NULL)
         return -1;
-    n = (Py_ssize_t)strlen(f->heap);
+    n = (Py_ssize_t)strlen(t);
     if (pct)
-        f->heap[n++] = '%'; /* over the trailing zero, as CPython does */
-    p = f->heap;
+        t[n++] = '%'; /* over the trailing zero, as CPython does */
+    p = t;
     neg = p[0] == '-';
     if (neg) {
         p++;
@@ -842,9 +849,8 @@ number_text(le_field_t *f, bool is_double, double x, bool is_word, long word,
     Py_ssize_t n;
     bool neg;
     if (is_double) {
-        if (double_text(f, x, 'r', 0, Py_DTSF_ADD_DOT_0) < 0)
+        if ((d = double_text(f, x, 'r', 0, Py_DTSF_ADD_DOT_0)) == NULL)
             return -1;
-        d = f->heap;
         n = (Py_ssize_t)strlen(d);
     }
     else {
@@ -897,11 +903,12 @@ percent_number(le_field_t *f, bool is_double, double x, bool is_word,
             else if ((x = PyLong_AsDouble(obj)) == -1.0 && PyErr_Occurred())
                 return -1;
         }
-        if (double_text(f, x, s->type,
-                        s->precision < 0 ? 6 : (int)s->precision,
-                        s->alt ? Py_DTSF_ALT : 0) < 0)
+        const char *t = double_text(f, x, s->type,
+                                    s->precision < 0 ? 6 : (int)s->precision,
+                                    s->alt ? Py_DTSF_ALT : 0);
+        if (t == NULL)
             return -1;
-        ascii_text(f, f->heap, (Py_ssize_t)strlen(f->heap));
+        ascii_text(f, t, (Py_ssize_t)strlen(t));
         return 0;
     }
     if (int_digits(f, is_word, word, obj, base_of(s->type), s->type == 'X', &d,

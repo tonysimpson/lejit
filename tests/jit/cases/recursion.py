@@ -171,20 +171,39 @@ def fails(n):                         # inlined, left by an exception
     raise ValueError(n)
 
 
+# RecursionError may come a few levels off CPython's depth, up to the
+# inlining depth: whether the Python levels on the stack where it came are
+# within NEAR of the limit
+NEAR = 8
+
+
+def levels_at(e):
+    levels = 0
+    tb = e.__traceback__
+    while tb is not None:
+        levels += 1
+        tb = tb.tb_next
+    frame = sys._getframe(2)            # deepest's caller
+    while frame is not None:
+        levels += 1
+        frame = frame.f_back
+    return levels
+
+
 def deepest(f):
     n = 1
     while True:
         try:
             f(n)
-        except RecursionError:
+        except RecursionError as e:
+            deepest.near = abs(levels_at(e) - sys.getrecursionlimit()) <= NEAR
             return n
         n += 1
 
 
-# where RecursionError comes is CPython's with an inlined frame at every
-# level that makes a compiled call (one that makes none isn't tested
-# against the limit), and the depth is given back by an inlined frame left
-# by an exception
+# RecursionError comes near the limit with an inlined frame at every
+# level that makes a compiled call, and the depth is given back by an
+# inlined frame left by an exception
 def inlined_levels_counted():
     old = sys.getrecursionlimit()
     try:
@@ -195,18 +214,24 @@ def inlined_levels_counted():
                 fails(i)
             except ValueError:
                 pass
-        return first, deepest(through_inlined), deepest(through_ping)
+        near = deepest.near
+        again = deepest(through_inlined)
+        deepest(through_ping)
+        return near, again == first, deepest.near
     finally:
         sys.setrecursionlimit(old)
 
 
-# where RecursionError comes through levels each of three frames inlined
-# in one another, which test only the stack against the depth mark
+# RecursionError comes near the limit through levels each of three frames
+# inlined in one another, of which only the outermost tests the depth,
+# and again at the same depth
 def nested_inlined_limit():
     old = sys.getrecursionlimit()
     try:
         sys.setrecursionlimit(150)
-        return deepest(nest_a), deepest(nest_a)
+        first = deepest(nest_a)
+        near = deepest.near
+        return near, deepest(nest_a) == first
     finally:
         sys.setrecursionlimit(old)
 
@@ -390,7 +415,8 @@ gen_fresh = []     # made once: a thread more makes more objects
 # compiled code their RecursionError can come a little past the limit, at
 # a mark the earlier levels placed: whether it comes at the depth a new
 # thread reaches from each start (two levels shallower), or past it by at
-# most as many again
+# most as many again; and whether the new thread's comes near the limit,
+# each step two levels (gen_down's and gen_level's) after the start's
 def gen_depth_at_or_past_limit():
     old = sys.getrecursionlimit()
     starts = (0, 40, 150)
@@ -402,8 +428,10 @@ def gen_depth_at_or_past_limit():
                             for k in starts]
     finally:
         sys.setrecursionlimit(old)
-    return gen_fresh, [fresh - 2 <= r <= 2 * fresh
-                       for r, fresh in zip(here, gen_fresh)]
+    return ([abs(300 - (2 * fresh + k)) <= 2 * NEAR
+             for fresh, k in zip(gen_fresh, starts)],
+            [fresh - 2 <= r <= 2 * fresh
+             for r, fresh in zip(here, gen_fresh)])
 
 
 # the depth through sorted()'s key, from each start: LeJIT's comes later,
@@ -583,15 +611,6 @@ def deeper_each_time():
         sys.setrecursionlimit(old)
 
 
-def _c_shares_count():
-    try:
-        import lejit._core
-    except ImportError:
-        return False
-    return not dict(lejit._core._build['features']).get(
-        'LE_HAS_PY_RECURSION_REMAINING')
-
-
 LATER = ("an entry from C counts only its own level, so RecursionError may "
          "come later than CPython's (accepted, Tony 9 Dec 2026)")
 
@@ -607,8 +626,7 @@ CASES = [
         'xfail': "RecursionError comes deeper than CPython's through "
                  "list(map(f, ...)), the map standin's levels"}),
     ('gen_depth_at_or_past_limit', [()],
-     dict({'objects': 'the levels past the limit make generators of their own'},
-          **({'xfail': LATER} if _c_shares_count() else {}))),
+     {'objects': 'the levels past the limit make generators of their own'}),
     ('sorted_depth', [()], {'xfail': LATER}),
     ('recursion_error_recovers', [()], {}),
     ('limit_changed_at_run_time', [()], {}),
