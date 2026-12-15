@@ -1830,7 +1830,10 @@ gen_traverse(PyObject *g, visitproc visit, void *arg)
             return err;
     }
 #endif
-    if (state == LE_GEN_SUSPENDED || state == LE_GEN_RUNNING) {
+    /* running, without interpreter frames, its frame object holds what its
+       body does */
+    if (state == LE_GEN_SUSPENDED ||
+        (state == LE_GEN_RUNNING && LE_HAS_INTERPRETER_FRAME)) {
         traverse_visit = visit;
         traverse_arg = arg;
         traverse_err = 0;
