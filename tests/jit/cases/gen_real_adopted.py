@@ -152,5 +152,8 @@ CASES = [
     ('closed_and_freed', [(2,)], {}),
     ('thrown_first', [(2,)], {}),
     ('coroutines', [(2,)], {}),
-    ('async_generators', [(2,)], {}),
+    ('async_generators', [(2,)],
+     {'leaks': "plain CPython's own count after the rounds moves by up to "
+               "about 110 blocks with where the environment and stack lie, "
+               "which leaves no object alive"}),
 ]
