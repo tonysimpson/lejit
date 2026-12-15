@@ -94,6 +94,29 @@ def keys_of_any_type():
             capitest.keyed((1, 2), None), capitest.keyed('n', 2))
 
 
+def _stat(name):
+    lejit = sys.modules.get('lejit')
+    if lejit is None or not lejit._started:
+        return None
+    return lejit._core._stats()[name]
+
+
+def stays_compact(n):
+    # under LeJIT the dicts and lists are blocks read in compiled code,
+    # none made real; counted in the second round, once compiled
+    for rounds in range(2):
+        made, real = _stat('blocks_made'), _stat('blocks_real')
+        t = 0.0
+        for i in range(n):
+            p = capitest.point(i, 0.5)
+            t += p['x'] + capitest.norm2(p['y'], 1.0)
+            for r in capitest.rows(2):
+                t += r['id'] + r['tags'][1]
+        counts = [True, 0] if made is None else [
+            _stat('blocks_made') - made >= 3 * n, _stat('blocks_real') - real]
+    return t, counts
+
+
 def called_from_c(n):
     return list(map(capitest.incr, range(n))), list(map(capitest.rows, [1, 2]))
 
@@ -110,4 +133,5 @@ CASES = [
     ('errors', [(3,)], {}),
     ('keys_of_any_type', [()], {}),
     ('called_from_c', [(4,)], {}),
+    ('stays_compact', [(20,)], {'checked': 'reads lejit._core._stats'}),
 ]

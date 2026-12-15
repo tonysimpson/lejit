@@ -2,7 +2,8 @@
 # experimental C API: its results against json.loads on the json_loads
 # benchmark's data, edge cases, many objects of a site with keys in
 # different orders and more keys than a site's shared keys take, and bad
-# inputs (the same exception, message and position). The plain run takes
+# inputs (the same exception, message and position, from loads and from
+# scan, which builds nothing). The plain run takes
 # lejson's CPython path, the LeJIT run its compact one, read by compiled
 # code.
 import json
@@ -113,7 +114,12 @@ def errors():
             json.loads(t)
         except Exception as e:
             want = (type(e).__name__, str(e))
-        out.append((got == want, got))
+        try:
+            lejson.scan(t)
+            scanned = None
+        except Exception as e:
+            scanned = (type(e).__name__, str(e))
+        out.append((got == want == scanned, got))
     return out
 
 
