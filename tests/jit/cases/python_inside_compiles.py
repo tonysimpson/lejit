@@ -22,7 +22,13 @@ def _fresh(k):
     return ns['f%d' % k]
 
 
-class Compiles:
+class Compiles(list):
+    # a builtin's subclass, never compact: the cycle is CPython's to collect
+    def __del__(self):
+        self.out.append(_fresh(self.k)(10))
+
+
+class CompilesCompact:
     def __del__(self):
         self.out.append(_fresh(self.k)(10))
 
@@ -57,16 +63,22 @@ def _collected(make, out, call, *args):
         gc.set_threshold(*old)
 
 
-def finaliser_compiles(n):
+def finaliser_compiles(n, cls=Compiles):
     res, out = [], []
     for k in range(n):
         def make(k=k):
-            c = Compiles()
+            c = cls()
             c.k = 1000 + k
             return c
         res.append(_collected(make, out, _fresh(k), 10))
     gc.collect()
     return res, out
+
+
+def finaliser_compiles_compact(n):
+    # the cycle compact, found by LeJIT's cycle finder, made real for
+    # CPython's collector
+    return finaliser_compiles(n, CompilesCompact)
 
 
 class Point:
@@ -140,6 +152,11 @@ CASES = [
     ('finaliser_compiles', [(4,)],
      {'compiles_each_call': 'it makes new functions on every call',
       'objects': 'when the finaliser runs depends on the compiles'}),
+    ('finaliser_compiles_compact', [(4,)],
+     {'compiles_each_call': 'it makes new functions on every call',
+      'objects': 'when the finaliser runs depends on the compiles',
+      'leaks': 'a block every 10 rounds on 3.15, not looked into '
+               '(KNOWN_BUGS)'}),
     ('finaliser_walks', [(4,)],
      {'compiles_each_call': 'it makes new classes on every call',
       'objects': 'when the finaliser runs depends on the compiles',

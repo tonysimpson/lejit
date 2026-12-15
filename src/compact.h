@@ -421,6 +421,9 @@ le_block_current(le_compact_t *c);
 /* blocks moved to a wider layout (le_block_move), blocks made real
    (le_compact_real), and blocks C code made (LeBlock_New), for tests */
 EXTERNVAR long le_stat_block_moves, le_stat_blocks_real, le_stat_blocks_made;
+/* finalisers run on a dying block, and on the real object made of one
+   (compact.c:final_free) */
+EXTERNVAR long le_stat_dels_on_block, le_stat_dels_made_real;
 /* shared-keys dicts made, moved to the table form, and branches made */
 EXTERNVAR long le_stat_shared_dicts[3];
 #endif

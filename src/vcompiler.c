@@ -199,6 +199,10 @@ DEFINEFN
 void
 vinfo_release(vinfo_t *vi, PsycoObject *po)
 {
+    /* a virtual instance whose class has a finaliser is made compact as
+       it dies, and let go of as a block, whose free runs it */
+    if (po != NULL && is_virtualtime(vi->source))
+        PsycoInstance_Dying(po, vi);
     switch (gettime(vi->source)) {
         case RunTime:
             if (po != NULL) {
@@ -1883,6 +1887,20 @@ PsycoObject_FromCode(PyCodeObject *co, PyObject *globals, PyObject *builtins,
     po->stack_depth += 2 * sizeof(long);
     rsrc = RunTime_NewStack(po->stack_depth, false, false);
     LOC_CONTINUATION = vinfo_new(rsrc);
+    return po;
+}
+
+DEFINEFN
+PsycoObject *
+PsycoObject_FromDel(PyCodeObject *co, PyObject *globals, PyObject *builtins,
+                    co_report_t *merge_points, int recursion, void *layout)
+{
+    PsycoObject *po =
+        PsycoObject_FromCode(co, globals, builtins, merge_points, recursion);
+    vinfo_t *block = LOC_LOCALS_PLUS[0];
+    vinfo_t *self = PsycoCompact_New(po, block, (le_layout_t *)layout);
+    PsycoCompact_Lend(self, NULL);
+    LOC_LOCALS_PLUS[0] = self;
     return po;
 }
 

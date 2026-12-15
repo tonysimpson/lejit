@@ -1953,6 +1953,8 @@ FRAMES = [
                                   lambda s: _first_body_has(s, [('Objects/genobject.c', '_PyGen_Finalize'), ('Objects/genobject.c', 'gen_finalize')], '"closing generator %R"'))),
     ('GEN_CLOSE_UNSTARTED_CLEARS', D('closing a generator not started yet releases its frame, and with it the call\'s arguments (gen_close)',
                                      _gen_close_unstarted_clears)),
+    ('DEL_ERROR_MESSAGE', D('a heap class\'s finaliser writes an error from __del__ as "Exception ignored while calling deallocator ..." (slot_tp_finalize: PyErr_FormatUnraisable)',
+                            lambda s: _body_has(s, 'Objects/typeobject.c', 'slot_tp_finalize', '"calling deallocator %R"'))),
     ('GEN_CLOSE_LOCALS_ONLY', D('that close releases only the frame\'s locals, and the rest of the frame when the generator goes (gen_close: _PyFrame_ClearLocals)',
                                 lambda s: _body_has(s, 'Objects/genobject.c', 'gen_close', '_PyFrame_ClearLocals', missing=False))),
     ('LASTI_IN_INSTRUCTIONS', lasti_in_instructions),

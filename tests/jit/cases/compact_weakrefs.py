@@ -82,11 +82,13 @@ def callbacks_newest_first(n):
 
 # the callbacks run before what the target held goes
 def callbacks_before_parts(n):
+    # the parts die together, finalised in no promised order
     for i in range(n):
         o = Pair(Logged('a%d' % i), Logged('b%d' % i))
         r = weakref.ref(o, logged('r%d' % i))
         LOG.append('drop')
         o = None
+        LOG[-2:] = sorted(LOG[-2:])
         LOG.append('dropped')
     return taken_log()
 

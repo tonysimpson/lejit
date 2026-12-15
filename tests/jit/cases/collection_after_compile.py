@@ -5,7 +5,13 @@
 import gc
 
 
-class Logs:
+class Logs(list):
+    # a builtin's subclass, never compact: the cycle is CPython's to collect
+    def __del__(self):
+        self.log.append('del')
+
+
+class LogsCompact:
     def __del__(self):
         self.log.append('del')
 
@@ -38,7 +44,7 @@ def _object(name):
     return type(name, (), {'m': _method()})()
 
 
-def finaliser_at_next_allocation(n):
+def finaliser_at_next_allocation(n, cls=Logs):
     # each function is compiled by a first call, then called with an
     # object of a new class, whose method call compiles while a cycle with a
     # finaliser waits and the next allocation starts a collection
@@ -52,7 +58,7 @@ def finaliser_at_next_allocation(n):
             log, keep = [], []
             gc.collect()
             gc.disable()
-            s = Logs()
+            s = cls()
             s.log = log
             s.cycle = s
             del s
@@ -67,7 +73,19 @@ def finaliser_at_next_allocation(n):
     return out
 
 
+def compact_finaliser_at_next_allocation(n):
+    # the cycle compact, found by LeJIT's cycle finder at its own pace,
+    # made real for CPython's collector: finalised by gc.collect() at last
+    out = finaliser_at_next_allocation(n, LogsCompact)
+    gc.collect()
+    return [sorted(log) for log in out]
+
+
 CASES = [
     ('finaliser_at_next_allocation', [(5,)],
      {'compiles_each_call': 'it makes new functions on every call'}),
+    ('compact_finaliser_at_next_allocation', [(5,)],
+     {'compiles_each_call': 'it makes new functions on every call',
+      'leaks': 'its one run of rounds keeps code compiled late, about 200 '
+               'blocks, which further runs give back'}),
 ]

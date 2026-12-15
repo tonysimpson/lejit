@@ -295,11 +295,14 @@ def _freed(log):
 
 
 def compact_freed_in_order(n):
+    # what dies with the dict is finalised in no promised order
     log = []
     for i in range(n):
         k = _freed(log)
         log.append('held')
+        at = len(log)
         del k
+        log[at:] = sorted(log[at:])
     return log
 
 
