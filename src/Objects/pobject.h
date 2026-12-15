@@ -1065,6 +1065,11 @@ PsycoStr_Face(PsycoObject *po, vinfo_t *v);
    too; false on an error */
 EXTERNFN bool
 PsycoCompact_ReadyKey(PsycoObject *po, vinfo_t *v);
+/* PsycoCompact_WordReturned: the value of word w (borrowed), a new reference
+   a C function returned: a real object, or a block, taken as
+   PsycoCompact_Returned takes one */
+EXTERNFN vinfo_t *
+PsycoCompact_WordReturned(PsycoObject *po, vinfo_t *w);
 /* PsycoCompact_OfBlock: the compact instance of run-time 'block' (consumed),
    a block's address, not made real, borrowed from a weak cell, given a
    count, and so a new reference, its layout read at run time */

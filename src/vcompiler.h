@@ -1003,6 +1003,9 @@ struct PsycoObject_s {
     /* the next compiled call's callee is a coroutine's body started by its
        await (Python/frames.h:le_call_record_s) */
     char call_coro;
+    /* the second word of a C call's CfReturnPair result, which the
+       caller takes */
+    vinfo_t *call_second;
 
     /* compiler private variables for producing and optimizing code */
     PROCESSOR_PSYCOOBJECT_FIELDS /* processor state                       */

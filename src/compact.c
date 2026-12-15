@@ -7608,6 +7608,113 @@ le_dict_any_len(le_compact_t *c)
     return (long)LE_DICT_TABLE(c)->used;
 }
 
+/* whether the n bytes at a and b are the same: a word at a time, as
+   keys are short */
+static inline bool
+bytes_same(const char *a, const char *b, Py_ssize_t n)
+{
+    uint64_t x, y;
+    for (; n >= 8; n -= 8, a += 8, b += 8) {
+        memcpy(&x, a, 8);
+        memcpy(&y, b, 8);
+        if (x != y)
+            return false;
+    }
+    while (n-- > 0)
+        if (*a++ != *b++)
+            return false;
+    return true;
+}
+
+/* whether str s, a keys object's, is the 'len' bytes of UTF-8 at 'key' */
+static inline bool
+str_is_bytes(PyObject *s, const char *key, Py_ssize_t len)
+{
+    const char *utf8;
+    Py_ssize_t n;
+    if (PyUnicode_IS_COMPACT_ASCII(s))
+        return PyUnicode_GET_LENGTH(s) == len &&
+               bytes_same(PyUnicode_DATA(s), key, len);
+    if ((utf8 = PyUnicode_AsUTF8AndSize(s, &n)) == NULL) {
+        PyErr_Clear();
+        return false;
+    }
+    return n == len && memcmp(utf8, key, len) == 0;
+}
+
+DEFINEFN int
+le_dict_store_bytes(le_compact_t *c, const char *key, Py_ssize_t len,
+                    uintptr_t w, long kind)
+{
+    PyObject *k;
+    long r;
+    if (!(c->head & LE_COMPACT_TAG) && LAYOUT_OF(c)->shared != NULL &&
+        !LAYOUT_OF(c)->deprecated) {
+        le_dict_keys_t *keys;
+        Py_ssize_t n;
+        SHARED_LOCK();
+        keys = LAYOUT_OF(c)->shared;
+        n = LE_DICT_SHARED(c)->used;
+        /* the key its keys expect next, compared as bytes: no str made */
+        if (n < keys->nentries && str_is_bytes(keys->keys[n], key, len)) {
+            le_dict_shared_t *d = LE_DICT_SHARED(c);
+            /* where the entry has room and already holds values of this
+               format, stored in place */
+            if (n < d->room && LAYOUT_OF(c)->rkinds[2 * n + 1] == kind) {
+                Py_INCREF(keys->keys[n]);
+                if (LE_SLOT_HOLDS(kind))
+                    word_ref(w);
+                d->entries[2 * n] = (uintptr_t)keys->keys[n];
+                d->entries[2 * n + 1] = w;
+                d->used = d->nentries = n + 1;
+                SHARED_UNLOCK();
+                return 0;
+            }
+            r = shared_put(c, n, keys->keys[n], w, (int)kind);
+            SHARED_UNLOCK();
+            return (int)r;
+        }
+        SHARED_UNLOCK();
+    }
+    if ((k = PyUnicode_DecodeUTF8(key, len, NULL)) == NULL)
+        return -1;
+    r = le_dict_any_store(c, k, w, kind);
+    Py_DECREF(k);
+    return (int)r;
+}
+
+DEFINEFN int
+le_list_append_word(le_compact_list_t *c, uintptr_t w, long kind)
+{
+    int had = LE_LIST_KIND(LAYOUT_OF(c)), item = (int)kind, to;
+    PyObject *box = NULL;
+    double d;
+    LE_VERIFY(le_verify_block((le_compact_t *)c, "list append"));
+    if (kind == LE_SLOT_FLOAT) {
+        memcpy(&d, &w, sizeof(d));
+        /* a list's raw floats are never NaNs */
+        if (d != d)
+            item = LE_LIST_OBJECT;
+    }
+    to = had == LE_LIST_EMPTY || had == item ? item : LE_LIST_OBJECT;
+    if (to != had && le_list_widen(c, le_list_layouts[to]) < 0)
+        return -1;
+    if (to == LE_LIST_OBJECT && kind != LE_SLOT_OBJECT) {
+        if ((box = slot_value((int)kind, w, NULL)) == NULL)
+            return -1;
+        w = (uintptr_t)box;
+    }
+    if (le_list_resize(c, c->size + 1) < 0) {
+        Py_XDECREF(box);
+        return -1;
+    }
+    /* the box's reference is the item's */
+    if (to == LE_LIST_OBJECT && box == NULL)
+        word_ref(w);
+    c->items[c->size++] = w;
+    return 0;
+}
+
 DEFINEFN uintptr_t
 le_dict_build(le_dict_keys_t *root, PyObject *src)
 {

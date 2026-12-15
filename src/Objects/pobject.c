@@ -7861,6 +7861,16 @@ PsycoCompact_BecomeWord(PsycoObject *po, vinfo_t *v, vinfo_t *w,
 }
 
 DEFINEFN
+vinfo_t *
+PsycoCompact_WordReturned(PsycoObject *po, vinfo_t *w)
+{
+    vinfo_t *v = compact_value_of(po, w, NULL, true, false);
+    if (v != NULL && is_virtualtime(v->source))
+        taken_mark(po, v);
+    return v;
+}
+
+DEFINEFN
 void
 PsycoCompact_Become(PsycoObject *po, vinfo_t *v, vinfo_t *block,
                     le_layout_t *layout)
