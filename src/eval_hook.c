@@ -1309,9 +1309,29 @@ le_eval_hook(void)
 static PyCodeObject *del_last_code;
 static le_code_extra_t *del_last_x;
 
+/* What a layout's blocks last ran (le_del_layout_call), found again
+   while its class's version tag is the same, so its __del__ is too (its
+   dict holds the function), and no record's entries were let go since
+   ('epoch'). The function and entry are borrowed: the class holds one,
+   the record the other. */
+typedef struct {
+    le_layout_t *layout;
+    unsigned int tag;
+    unsigned long epoch;
+    PyFunctionObject *func;
+    PyCodeObject *co;
+    PyObject *builtins;
+    le_code_extra_t *x;
+    PyObject *entry;
+} del_cached_t;
+#define DEL_CACHED 16
+static del_cached_t del_cached[DEL_CACHED];
+static unsigned long del_epoch = 1;
+
 DEFINEFN void
 le_del_entries_clear(le_code_extra_t *x)
 {
+    del_epoch++;
     if (x == del_last_x)
         del_last_code = NULL, del_last_x = NULL;
     Py_CLEAR(x->del_entries);
@@ -1397,6 +1417,88 @@ del_entry(PyCodeObject *co, le_code_extra_t *x, PyObject *globals,
     return entry;
 }
 
+/* whether a run of 'co' with no frame can start now */
+static inline bool
+del_can_run(PyThreadState *tstate, PyCodeObject *co)
+{
+    return get_eval_frame() == LeEval_EvalFrame &&
+           !le_tracing_now(tstate, co) &&
+#if LE_HAS_EX_CALL_SKIPS_RECURSION_TEST
+           le_ex_callee == NULL &&
+#endif
+           /* the handler sees the frame as Python's innermost, which a run
+              with no frame has none of until its code runs */
+           !le_eval_breaker_due_at_entry(tstate, co, 0);
+}
+
+static inline PyObject *
+func_builtins(PyFunctionObject *func)
+{
+#if LE_HAS_FRAME_BUILTINS_OF_FUNCTION
+    return func->func_builtins;
+#else
+    return psy_get_builtins(func->func_globals);
+#endif
+}
+
+static PyObject *del_name;
+
+DEFINEFN int
+le_del_layout_call(le_layout_t *layout, le_compact_t *block, PyObject **del,
+                   PyObject **result)
+{
+    del_cached_t *d =
+        &del_cached[((uintptr_t)layout / sizeof(le_layout_t)) % DEL_CACHED];
+    PyTypeObject *tp = layout->tp;
+    PyThreadState *tstate;
+    PyFunctionObject *func;
+    long word = (long)block;
+    if (d->layout == layout && d->epoch == del_epoch &&
+        d->tag == tp->tp_version_tag && d->tag != 0 &&
+        d->func->func_code == (PyObject *)d->co &&
+        d->builtins == func_builtins(d->func)) {
+        tstate = PyThreadState_GET();
+        if (!del_can_run(tstate, d->co))
+            return 0;
+        func = d->func;
+        Py_INCREF(func);
+        *del = (PyObject *)func;
+        LE_CODE_ENTERED(d->x);
+        *result =
+            frameless_run(tstate, (CodeBufferObject *)d->entry, d->x, func,
+                          (PyObject *const *)&word, 1, false, false, false);
+        return 1;
+    }
+    if (del_name == NULL &&
+        (del_name = PyUnicode_InternFromString("__del__")) == NULL) {
+        PyErr_Clear();
+        return 0;
+    }
+    func = (PyFunctionObject *)_PyType_Lookup(tp, del_name);
+    if (func == NULL || !PyFunction_Check(func))
+        return 0;
+    Py_INCREF(func);
+    *del = (PyObject *)func;
+    if (!le_del_call(func, block, layout, result)) {
+        Py_DECREF(func);
+        return 0;
+    }
+    /* found again from here while nothing changed */
+    if (del_last_x != NULL &&
+        del_last_code == (PyCodeObject *)func->func_code &&
+        del_last_x->del_last_layout == layout) {
+        d->layout = layout;
+        d->tag = tp->tp_version_tag;
+        d->epoch = del_epoch;
+        d->func = func;
+        d->co = del_last_code;
+        d->builtins = func_builtins(func);
+        d->x = del_last_x;
+        d->entry = del_last_x->del_last_entry;
+    }
+    return 1;
+}
+
 DEFINEFN int
 le_del_call(PyFunctionObject *func, le_compact_t *block, le_layout_t *layout,
             PyObject **result)
@@ -1406,20 +1508,9 @@ le_del_call(PyFunctionObject *func, le_compact_t *block, le_layout_t *layout,
     PyObject *globals = func->func_globals, *builtins, *entry;
     le_code_extra_t *x;
     long word = (long)block;
-    if (get_eval_frame() != LeEval_EvalFrame || !del_suits(co) ||
-        le_tracing_now(tstate, co) ||
-#if LE_HAS_EX_CALL_SKIPS_RECURSION_TEST
-        le_ex_callee != NULL ||
-#endif
-        /* the handler sees the frame as Python's innermost, which a run
-           with no frame has none of until its code runs */
-        le_eval_breaker_due_at_entry(tstate, co, 0))
+    if (!del_suits(co) || !del_can_run(tstate, co))
         return 0;
-#if LE_HAS_FRAME_BUILTINS_OF_FUNCTION
-    builtins = func->func_builtins;
-#else
-    builtins = psy_get_builtins(globals);
-#endif
+    builtins = func_builtins(func);
     if (co == del_last_code)
         x = del_last_x;
     else if ((x = le_code_extra(co)) == NULL) {

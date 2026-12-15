@@ -205,7 +205,10 @@ typedef struct {
     bool objects;    /* whether a slot of the fixed part holds a reference */
     uint32_t refs;   /* the fixed part's object slots, bit s for slot s */
     bool var_refs;   /* whether its variable part's words are objects' */
-    int32_t nset;    /* how many of the fixed part's slots are set */
+    /* whether a block's death may do more than let go of what it holds:
+       'ops', or a class that has or may gain a finaliser (a heap type) */
+    bool closes;
+    int32_t nset; /* how many of the fixed part's slots are set */
     uint32_t next[LE_LAYOUT_SLOTS_MAX][LE_SLOT_KINDS];
     const le_storage_t *storage;
     const le_block_ops_t *ops;

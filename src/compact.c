@@ -674,12 +674,12 @@ dict_shared_tracked(le_compact_t *c);
 
 /* whether a block of layout l has a finaliser to run as it dies: only
    classes with no tp_del have blocks (pobject.c:PsycoInstance_TemplateOk) */
-#define BLOCK_FINALISES(l) ((l)->tp->tp_finalize != NULL)
+#define BLOCK_FINALISES(l) ((l)->closes && (l)->tp->tp_finalize != NULL)
 
 /* how many objects CPython's collector would count for dead block c had
    it been made real: those of its real objects it tracks, as made now (an
    instance's dict is made at its first attribute) */
-static Py_ssize_t
+static inline __attribute__((always_inline)) Py_ssize_t
 dead_counted(le_compact_t *c)
 {
     le_layout_t *l = LAYOUT_OF(c);
@@ -729,7 +729,7 @@ dead_drop(uintptr_t w)
 static void
 weakref_unlink(le_compact_t *w);
 
-static void
+static inline __attribute__((always_inline)) void
 dead_clear_all(le_compact_t *c, bool tuples)
 {
     le_layout_t *l = LAYOUT_OF(c);
@@ -770,6 +770,29 @@ dead_clear(le_compact_t *c)
     dead_clear_all(c, false);
 }
 
+static void
+free_holding(le_compact_t *c, bool finalised);
+static inline void
+block_release(le_compact_t *c, le_layout_t *l);
+
+/* dead block c, of a group no finaliser sees die, let go of by dead_free,
+   which held it: freed where that was its last reference, as
+   le_block_dealloc frees, with no finaliser to look for */
+static inline void
+dead_drop_last(le_compact_t *c)
+{
+    le_layout_t *l;
+    if (--c->meta != 0)
+        return;
+    l = LAYOUT_OF(c);
+    if (l->raw == 0 || weak_listed(c))
+        free_holding(c, true);
+    else {
+        LE_VERIFY(le_verify_free(c, "free"));
+        block_release(c, l);
+    }
+}
+
 /* The n dead blocks 'dead' found: those whose death nothing can see freed
    directly, and counted (freed_counted); the rest left at the front of
    'dead', to be made real; how many those are. In 'finals', with room for
@@ -805,14 +828,16 @@ dead_free(le_compact_t **dead, size_t n, le_compact_t **finals, size_t *nfinal)
     for (i = 0; i < n; i++) {
         dead[i]->meta = d[i].meta;
         dead[i]->head &= ~LOOKED;
-        if (d[i].real)
-            d[dead_root(d, i)].real = true;
-        if (d[i].final)
-            d[dead_root(d, i)].final = true;
+        if (d[i].real || d[i].final) {
+            size_t r = dead_root(d, i);
+            d[r].real |= d[i].real;
+            d[r].final |= d[i].final;
+        }
     }
     for (i = 0; i < n; i++) {
-        d[i].real = d[dead_root(d, i)].real;
-        d[i].final = !d[i].real && d[dead_root(d, i)].final;
+        size_t r = dead_root(d, i);
+        d[i].real = d[r].real;
+        d[i].final = !d[i].real && d[r].final;
         if (!d[i].real && !d[i].final)
             freed_counted += dead_counted(dead[i]);
     }
@@ -824,7 +849,7 @@ dead_free(le_compact_t **dead, size_t n, le_compact_t **finals, size_t *nfinal)
             continue;
         c->meta++;
         dead_clear(c);
-        le_compact_drop(c);
+        dead_drop_last(c);
     }
     for (i = 0; i < n; i++)
         if (d[i].real)
@@ -1616,6 +1641,8 @@ layout_of(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
                  : 0;
     memset(l->next, 0, sizeof(l->next));
     l->ops = NULL;
+    l->closes = tp->tp_finalize != NULL || tp->tp_del != NULL ||
+                (tp->tp_flags & Py_TPFLAGS_HEAPTYPE);
     l->keys = keys;
     l->formats = k;
     l->deprecated = layout_behind(l);
@@ -1881,6 +1908,7 @@ le_layout_words(PyTypeObject *tp, Py_ssize_t nwords, const le_block_ops_t *ops)
     l->nslots = nwords;
     l->raw = 0;
     l->ops = ops;
+    l->closes = true;
     l->rsize = l->presize = 0;
     if ((l->cls = le_block_class(block_size(l) * sizeof(uintptr_t))) == NULL)
         return NULL;
@@ -3113,7 +3141,7 @@ let_go(uintptr_t w)
    blocks still to look at are chained through their count words, as no
    Python runs until the free is done, and each count is 0 again before
    its block is looked at. Where 'finalised', c's finaliser has run
-   (final_free). */
+   (final_free), or it has none. */
 static void
 free_block(le_compact_t *c, bool finalised)
 {
@@ -3123,7 +3151,8 @@ free_block(le_compact_t *c, bool finalised)
         le_layout_t *l = LAYOUT_OF(b);
         const le_storage_t *st = l->storage;
         uint32_t left = l->refs;
-        if (l->ops != NULL || (BLOCK_FINALISES(l) && !(finalised && b == c))) {
+        if (l->closes && (l->ops != NULL || (!(finalised && b == c) &&
+                                             l->tp->tp_finalize != NULL))) {
             /* closed as its last reference goes, then freed; one whose
                class has a finaliser has it run first (final_free) */
             close_later(b);
@@ -3195,9 +3224,6 @@ close_own(le_compact_t *c, le_layout_t *l)
 static void
 free_holding(le_compact_t *c, bool finalised);
 
-/* the name CPython's finaliser looks up (typeobject.c:slot_tp_finalize) */
-static PyObject *del_name;
-
 /* a finaliser that does nothing, put in a class's place while one of its
    objects is marked (finalised) */
 static void
@@ -3244,33 +3270,24 @@ del_unraisable(PyObject *del)
 static bool
 del_run(le_compact_t *c)
 {
-    le_layout_t *l = LAYOUT_OF(c);
     PyObject *del, *res, *t, *v, *tb;
-    int ran;
-    if (del_name == NULL &&
-        (del_name = PyUnicode_InternFromString("__del__")) == NULL) {
-        PyErr_Clear();
-        return false;
-    }
-    del = _PyType_Lookup(l->tp, del_name);
-    if (del == NULL || !PyFunction_Check(del))
-        return false;
-    Py_INCREF(del);
     t = PyErr_Occurred();
     if (t != NULL)
         PyErr_Fetch(&t, &v, &tb);
-    ran = le_del_call((PyFunctionObject *)del, c, l, &res);
-    if (ran) {
-        LE_STAT(le_stat_dels_on_block++);
-        if (res == NULL)
-            del_unraisable(del);
-        else
-            Py_DECREF(res);
+    if (!le_del_layout_call(LAYOUT_OF(c), c, &del, &res)) {
+        if (t != NULL)
+            PyErr_Restore(t, v, tb);
+        return false;
     }
+    LE_STAT(le_stat_dels_on_block++);
+    if (res == NULL)
+        del_unraisable(del);
+    else
+        Py_DECREF(res);
     if (t != NULL)
         PyErr_Restore(t, v, tb);
     Py_DECREF(del);
-    return ran;
+    return true;
 }
 
 /* Block c, not made real, held by the free as it died (close_later), its
@@ -3443,7 +3460,8 @@ early_drop(size_t base)
 
 /* le_block_dealloc of block c, which holds something, has weakrefs or a
    finaliser: what it alone held freed with it, then the references kept
-   let go. Where 'finalised', c's finaliser has run (final_free). */
+   let go. Where 'finalised', c's finaliser has run (final_free), or it
+   has none. */
 static void __attribute__((noinline))
 free_holding(le_compact_t *c, bool finalised)
 {
@@ -3493,7 +3511,7 @@ le_block_dealloc(le_compact_t *c)
         return;
     }
     l = LAYOUT_OF(c);
-    if (BLOCK_FINALISES(l) && l->ops == NULL) {
+    if (l->closes && l->ops == NULL && l->tp->tp_finalize != NULL) {
         /* its finaliser first, held meanwhile, as close_later holds it */
         size_t base = early_nrefs;
         c->meta = 1;
@@ -3502,7 +3520,8 @@ le_block_dealloc(le_compact_t *c)
         return;
     }
     if (l->raw == 0 || weak_listed(c)) {
-        free_holding(c, false);
+        /* c has no finaliser to run */
+        free_holding(c, true);
         return;
     }
     /* holding nothing: no walk, nothing to let go */
