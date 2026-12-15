@@ -152,7 +152,17 @@ def store_and_end(n):
     # each read while it runs: code not run for a few full collections
     # goes cold and is freed
     fns = (stores, deletes, ends_returning, ends_raising, ends_stopping)
-    return [(f.__name__, both(f, n), compiled(f)) for f in fns]
+    return [(f.__name__, any_order(f, both(f, n)), compiled(f))
+            for f in fns]
+
+
+def any_order(f, out):
+    # where the body ends by raising, a local may die from its last use on
+    # and those left die together, so only which ran is compared
+    if f not in (ends_raising, ends_stopping):
+        return out
+    return [(x[0], sorted(x[1])) if isinstance(x, tuple) else sorted(x)
+            for x in out]
 
 
 # A local bound in one generator's frame and unbound in another's at the
