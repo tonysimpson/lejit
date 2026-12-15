@@ -6,7 +6,11 @@
 # returned, dicts and lists read in compiled code, made real when
 # returned to the caller or for C code, refcounts of what they hold,
 # errors raised, keys of any type, and a call from C (map), which runs
-# the CPython path under LeJIT too.
+# the CPython path under LeJIT too. The readers read dicts and lists
+# passed in (blocks under LeJIT, not made real) and results of the
+# builders, raw numbers as they are; a dict passed in and changed by C is
+# seen changed; LeObject_Call calls Python in real mode and puts the mode
+# back.
 import sys
 from capi_lib import capitest
 
@@ -121,6 +125,94 @@ def called_from_c(n):
     return list(map(capitest.incr, range(n))), list(map(capitest.rows, [1, 2]))
 
 
+def readers(n):
+    out = []
+    for i in range(n):
+        p = capitest.point(i, 0.5)
+        out.append((capitest.sumxy(p), capitest.get(p, 'x'),
+                    capitest.gets(p, 'y')))
+    d = {'x': 1, 'y': 2.5, 's': 'str', 'n': None, 'b': True, 'l': [1, 2]}
+    rows = capitest.rows(3)
+    out.append((capitest.sumxy(d), capitest.items(d), capitest.get(d, 'l'),
+                capitest.items(capitest.point(3, 4)), capitest.size(rows),
+                capitest.items(capitest.nth(rows, 1)),
+                capitest.get(capitest.nth(rows, 2), 'tags'),
+                capitest.size([]), capitest.items({}), d))
+    return out
+
+
+def reader_errors():
+    out = []
+    for f, args in ((capitest.get, ({'a': 1}, 'z')),
+                    (capitest.get, (capitest.point(1, 2), 'z')),
+                    (capitest.get, ({'a': 1}, [])),
+                    (capitest.get, ({'a': 1}, (1, 2))),
+                    (capitest.gets, (capitest.point(1, 2), 'zz')),
+                    (capitest.nth, ([1, 2], 2)),
+                    (capitest.nth, (capitest.rows(1), -1)),
+                    (capitest.sumxy, ({'x': 1},)),
+                    (capitest.sumxy, ({'x': 'a', 'y': 1},)),
+                    (capitest.missing, ({'a': 1},)),
+                    (capitest.missing, (capitest.point(1, 2),)),
+                    (capitest.size, ({'a': 1},))):
+        try:
+            out.append(('ok', f(*args)))
+        except Exception as e:
+            out.append((type(e).__name__, str(e)))
+    return out
+
+
+def conversions():
+    lists = [[7, 8], [0.5], ['\xe9t\xe9'], [None], [{'a': 1}], [2 ** 70],
+             [True], [-3, 'x'], [[1.5]]]
+    out = [capitest.conv(l, 0) for l in lists]
+    a, b = capitest.mixed()
+    out += [capitest.conv(a, i) for i in range(4)]
+    out += [capitest.conv(b, i) for i in range(2)]
+    return out
+
+
+def arg_changed(n):
+    out = []
+    for i in range(n):
+        d = {'a': i}
+        e = capitest.add(d, i * 2)
+        out.append((d['a'], d['added'], len(d), e is d, list(d)))
+    p = capitest.point(1, 2)
+    capitest.add(p, 9)
+    return out, p
+
+
+def copies():
+    return (capitest.copy({'a': 1, 'b': 'x', 'c': 2.5}),
+            capitest.copy(capitest.point(1, 2)),
+            capitest.copy(capitest.rows(1)[0]))
+
+
+def _callback(x):
+    p = capitest.point(x, 1)
+    return p['x'] + len(capitest.rows(2))
+
+
+def calls(n):
+    return ([capitest.call(_callback, i) for i in range(n)],
+            capitest.call(capitest.incr, 4), capitest.call(len, [1, 2]))
+
+
+def readers_stay_compact(n):
+    # the reads make nothing real: counted in the second round
+    for rounds in range(2):
+        real = _stat('blocks_real')
+        t = 0.0
+        for i in range(n):
+            p = capitest.point(i, 0.5)
+            t += capitest.sumxy(p) + capitest.get(p, 'y')
+            rows = capitest.rows(2)
+            t += capitest.size(rows) + capitest.get(capitest.nth(rows, 1), 'id')
+        counts = 0 if real is None else _stat('blocks_real') - real
+    return t, counts
+
+
 CASES = [
     ('raw_numbers', [(10,), (200,)], {}),
     ('args_of_each_kind', [()], {}),
@@ -134,4 +226,11 @@ CASES = [
     ('keys_of_any_type', [()], {}),
     ('called_from_c', [(4,)], {}),
     ('stays_compact', [(20,)], {'checked': 'reads lejit._core._stats'}),
+    ('readers', [(1,), (30,)], {}),
+    ('reader_errors', [()], {}),
+    ('conversions', [()], {}),
+    ('arg_changed', [(1,), (20,)], {}),
+    ('copies', [()], {}),
+    ('calls', [(3,)], {}),
+    ('readers_stay_compact', [(20,)], {'checked': 'reads lejit._core._stats'}),
 ]

@@ -123,9 +123,49 @@ def errors():
     return out
 
 
+def walk(o):
+    t = type(o)
+    if t is dict:
+        return sum(walk(o[k]) for k in o)
+    if t is list:
+        return sum(walk(x) for x in o)
+    if t is str:
+        return len(o)
+    if t is int:
+        return o
+    return {float: 1, bool: 2}.get(t, 0)
+
+
+def walks(n):
+    # lejson.walk reads loads' results (blocks under LeJIT), json.loads'
+    # (real) and values made in Python through the block readers
+    texts = [json.dumps(DICT), json.dumps(TUPLE),
+             json.dumps([dict(DICT, id=i, theme=i * 0.5) for i in range(3)])]
+    texts += [json.dumps(o) for o in EDGE if o != 10 ** 30]
+    out = []
+    for i in range(n):
+        for t in texts:
+            want = walk(json.loads(t))
+            out.append(lejson.walk(lejson.loads(t)) == want ==
+                       lejson.walk(json.loads(t)))
+    made = {'a': [1, 2.5, 'xy', None, True], 'b': {'c': -4}}
+    out.append(lejson.walk(made) == walk(made))
+    try:
+        lejson.walk({'a': (1,)})
+    except TypeError as e:
+        out.append(str(e))
+    try:
+        lejson.walk([10 ** 30])
+    except OverflowError:
+        out.append('overflow')
+    return all(x is True for x in out[:-2]), out[-2:], lejson.walk(3), \
+        lejson.walk(2.5)
+
+
 CASES = [
     ('benchmark_data', [(1,), (20,)], {}),
     ('edges', [()], {}),
     ('shapes', [(40,)], {}),
     ('errors', [()], {}),
+    ('walks', [(1,), (10,)], {}),
 ]

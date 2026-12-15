@@ -11,13 +11,19 @@
  * compiled code looks a builtin up by its PyMethodDef's address. A
  * function found neither way is called as CPython calls it.
  *
- * Compiled code calls such a function with an array of LeValues in its
+ * Compiled code calls such a function through its module's LeJIT entry
+ * (which sets compact mode for the call) with an array of LeValues in its
  * frame: a virtual int (not a bool) is passed as a raw int64, a virtual
- * float as a raw double, anything else as an object, made real as for any
- * C call. The result's kind is tested at run time: an object or a block
- * (a new reference) is taken as a compiled callee's result is, a raw int64
- * or double becomes a virtual int or float, and an error raises the
- * exception the function set.
+ * float as a raw double, a virtual or compact value that has a compact
+ * form as its block, anything else as a real object. The call is one that
+ * may run Python, so a block it changed or made real is checked after it,
+ * as after any such call. The result's kind is tested at run time: an
+ * object or a block (a new reference) is taken as a compiled callee's
+ * result is, a raw int64 or double becomes a virtual int or float, and an
+ * error raises the exception the function set.
+ *
+ * The reads of blocks give values as the header's LeObject *s: a real
+ * object or block as it is, a raw number as its word's address, tagged.
  *
  * The dicts and lists the table builds are compact blocks (compact.h):
  * dicts in the shared-keys form, one root of keys for each place in C that
@@ -66,6 +72,20 @@ value_object(uintptr_t w, int kind)
     return (PyObject *)w;
 }
 
+/* o as a real object, a new reference: a raw value boxed, a block made
+   real; NULL with an exception */
+static PyObject *
+object_of(LeObject *o)
+{
+    uintptr_t w = (uintptr_t)o;
+    if (LE_IS_RAW(o))
+        return value_object(*(uintptr_t *)(w & ~(uintptr_t)LE_RAW_TAGS),
+                            (w & LE_RAW_TAGS) == LE_RAW_INT64
+                                ? LE_VALUE_INT64
+                                : LE_VALUE_DOUBLE);
+    return value_object(w, LE_VALUE_OBJECT);
+}
+
 static LeObject *
 capi_dict_new(void *site)
 {
@@ -105,10 +125,19 @@ capi_dict_set_bytes(LeObject *d, const char *key, Py_ssize_t len, uintptr_t w,
 }
 
 static int
-capi_dict_set(LeObject *d, PyObject *key, uintptr_t w, int kind)
+capi_dict_set(LeObject *d, LeObject *key, uintptr_t w, int kind)
 {
     le_compact_t *c;
-    PyObject *real;
+    PyObject *real, *k;
+    int r;
+    if (!LE_IS_REAL(key)) {
+        /* a block or raw key: its real object */
+        if ((k = object_of(key)) == NULL)
+            return -1;
+        r = capi_dict_set(d, k, w, kind);
+        Py_DECREF(k);
+        return r;
+    }
     if (!LE_IS_BLOCK(d))
         return real_dict_set(d, key, w, kind);
     c = BLOCK_OF(d);
@@ -164,6 +193,198 @@ capi_real(LeObject *o)
     return le_compact_real(BLOCK_OF(o));
 }
 
+/* The reads of a block. A block made real, or of a type with no reads
+   here, is read through its real object by CPython's functions, which
+   raise their errors. */
+
+/* the LeObject * of the value word at 'at' of format 'kind': a real
+   object or block as it is, a raw number tagged, None and bools their
+   objects; NULL where it is unset */
+static LeObject *
+word_value(uintptr_t *at, int kind)
+{
+    switch (kind) {
+        case LE_SLOT_INT:
+            return (LeObject *)((uintptr_t)at | LE_RAW_INT64);
+        case LE_SLOT_FLOAT:
+            return (LeObject *)((uintptr_t)at | LE_RAW_DOUBLE);
+        case LE_SLOT_NONE:
+            return Py_None;
+        case LE_SLOT_TRUE:
+            return Py_True;
+        case LE_SLOT_FALSE:
+            return Py_False;
+        case LE_SLOT_BOOL:
+            return *at ? Py_True : Py_False;
+        case LE_SLOT_LINK_OR_NONE:
+            return *at != 0 ? (LeObject *)*at : Py_None;
+        case LE_SLOT_UNSET:
+            return NULL;
+        default:
+            return (LeObject *)*at;
+    }
+}
+
+/* block o's real object where C code made it real, borrowed, else NULL */
+static PyObject *
+made_real(LeObject *o)
+{
+    uintptr_t head = BLOCK_OF(o)->head;
+    return head & LE_COMPACT_TAG ? (PyObject *)LE_COMPACT_POINTER(head) : NULL;
+}
+
+/* o, a block, of type tp and not made real */
+static bool
+block_of_type(LeObject *o, PyTypeObject *tp)
+{
+    uintptr_t head = BLOCK_OF(o)->head;
+    return !(head & LE_COMPACT_TAG) &&
+           ((le_layout_t *)LE_COMPACT_POINTER(head))->tp == tp;
+}
+
+/* the real object of block o, borrowed: its block keeps it */
+static PyObject *
+real_of(LeObject *o)
+{
+    PyObject *r = le_compact_real(BLOCK_OF(o));
+    Py_XDECREF(r);
+    return r;
+}
+
+static void
+key_error(PyObject *key)
+{
+    PyObject *args = PyTuple_Pack(1, key);
+    if (args != NULL) {
+        PyErr_SetObject(PyExc_KeyError, args);
+        Py_DECREF(args);
+    }
+}
+
+/* d[key] of real dict d, borrowed */
+static LeObject *
+real_dict_get(PyObject *d, PyObject *key)
+{
+    PyObject *v = PyDict_GetItemWithError(d, key);
+    if (v == NULL && !PyErr_Occurred())
+        key_error(key);
+    return v;
+}
+
+static LeObject *
+capi_dict_get(LeObject *d, LeObject *key)
+{
+    PyObject *real, *k;
+    LeObject *v;
+    uintptr_t *at;
+    int kind, r;
+    if (!LE_IS_REAL(key)) {
+        if ((k = object_of(key)) == NULL)
+            return NULL;
+        v = capi_dict_get(d, k);
+        Py_DECREF(k);
+        return v;
+    }
+    if (LE_IS_REAL(d))
+        return real_dict_get(d, key);
+    if (!block_of_type(d, &PyDict_Type)) {
+        real = made_real(d);
+        if (real == NULL && (real = real_of(d)) == NULL)
+            return NULL;
+        return real_dict_get(real, key);
+    }
+    r = le_dict_find_word(BLOCK_OF(d), key, &at, &kind);
+    if (r == 1 && (v = word_value(at, kind)) != NULL)
+        return v;
+    if (r == 2)
+        return (real = real_of(d)) == NULL ? NULL : real_dict_get(real, key);
+    if (r >= 0)
+        key_error(key);
+    return NULL;
+}
+
+static LeObject *
+capi_dict_get_bytes(LeObject *d, const char *key, Py_ssize_t len)
+{
+    PyObject *k = le_key_utf8(key, len);
+    LeObject *v;
+    if (k == NULL)
+        return NULL;
+    v = capi_dict_get(d, k);
+    Py_DECREF(k);
+    return v;
+}
+
+static int
+capi_dict_next(LeObject *d, Py_ssize_t *pos, LeObject **key, LeObject **value)
+{
+    PyObject *real;
+    uintptr_t k, *at;
+    int kind;
+    if (LE_IS_REAL(d))
+        return PyDict_Next(d, pos, key, value);
+    if (!block_of_type(d, &PyDict_Type)) {
+        real = made_real(d);
+        if (real == NULL && (real = real_of(d)) == NULL) {
+            PyErr_Clear();
+            return 0;
+        }
+        return PyDict_Next(real, pos, key, value);
+    }
+    do {
+        if (!le_dict_next_word(BLOCK_OF(d), pos, &k, &at, &kind))
+            return 0;
+    } while (kind == LE_SLOT_UNSET);
+    if (key != NULL)
+        *key = (LeObject *)k;
+    if (value != NULL)
+        *value = word_value(at, kind);
+    return 1;
+}
+
+static Py_ssize_t
+capi_list_size(LeObject *l)
+{
+    PyObject *real;
+    if (LE_IS_REAL(l))
+        return PyList_Size(l);
+    if (block_of_type(l, &PyList_Type))
+        return ((le_compact_list_t *)BLOCK_OF(l))->size;
+    real = made_real(l);
+    if (real == NULL && (real = real_of(l)) == NULL)
+        return -1;
+    return PyList_Size(real);
+}
+
+static LeObject *
+capi_list_get(LeObject *l, Py_ssize_t i)
+{
+    le_compact_list_t *c = (le_compact_list_t *)BLOCK_OF(l);
+    PyObject *real;
+    uintptr_t *at;
+    int kind;
+    if (LE_IS_REAL(l))
+        return PyList_GetItem(l, i);
+    if (!block_of_type(l, &PyList_Type)) {
+        real = made_real(l);
+        if (real == NULL && (real = real_of(l)) == NULL)
+            return NULL;
+        return PyList_GetItem(real, i);
+    }
+    if ((size_t)i >= (size_t)c->size) {
+        PyErr_SetString(PyExc_IndexError, "list index out of range");
+        return NULL;
+    }
+    at = le_list_item_word(c, i, &kind);
+    return word_value(at, kind);
+}
+
+static PyTypeObject *
+capi_type(LeObject *o)
+{
+    return le_set_word_type((uintptr_t)o);
+}
+
 static const LeCapi capi_table = {
     .version = LE_CAPI_VERSION,
     .dict_new = capi_dict_new,
@@ -174,6 +395,12 @@ static const LeCapi capi_table = {
     .incref = capi_incref,
     .decref = capi_decref,
     .real = capi_real,
+    .dict_get_bytes = capi_dict_get_bytes,
+    .dict_get = capi_dict_get,
+    .dict_next = capi_dict_next,
+    .list_size = capi_list_size,
+    .list_get = capi_list_get,
+    .type = capi_type,
 };
 
 /*** Finding a module's LeValue functions ***/
@@ -183,6 +410,7 @@ static const LeCapi capi_table = {
 typedef struct {
     PyMethodDef *ml;
     LeCFunction fn;
+    LeEntry entry;
 } known_t;
 static known_t *known;
 static size_t known_mask, nknown;
@@ -195,9 +423,10 @@ known_slot(PyMethodDef *ml)
     return &known[i];
 }
 
-/* ml's entry, its function fn; false with no memory */
+/* ml's entry, its function fn, called through its module's LeJIT entry;
+   false with no memory */
 static bool
-known_add(PyMethodDef *ml, LeCFunction fn)
+known_add(PyMethodDef *ml, LeCFunction fn, LeEntry entry)
 {
     known_t *k;
     if (2 * (nknown + 1) > known_mask + 1) {
@@ -219,6 +448,7 @@ known_add(PyMethodDef *ml, LeCFunction fn)
         nknown++;
     k->ml = ml;
     k->fn = fn;
+    k->entry = entry;
     return true;
 }
 
@@ -241,8 +471,9 @@ learn(PyObject *spec)
     char symbol[256], local[4096];
     size_t n;
     void *handle;
-    const LeMethodDef *(*init)(const LeCapi *);
+    const LeMethodDef *(*init)(const LeCapi *, LeEntry *);
     const LeMethodDef *defs;
+    LeEntry entry = NULL;
     if (path == NULL || (last = PyUnicode_AsUTF8(name)) == NULL)
         goto done;
     last = strrchr(last, '.') != NULL ? strrchr(last, '.') + 1 : last;
@@ -271,9 +502,9 @@ learn(PyObject *spec)
     dlclose(handle);
     if (init == NULL)
         dlerror();
-    else if ((defs = init(&capi_table)) != NULL)
+    else if ((defs = init(&capi_table, &entry)) != NULL && entry != NULL)
         for (; defs->ml != NULL; defs++)
-            if (defs->fn != NULL && !known_add(defs->ml, defs->fn))
+            if (defs->fn != NULL && !known_add(defs->ml, defs->fn, entry))
                 break;
 done:
     PyErr_Clear();
@@ -369,28 +600,17 @@ PsycoCapi_Start(void)
         scan_modules();
 }
 
-/* ml's LeValue function, or NULL */
-static LeCFunction
+/* ml's record, or NULL */
+static known_t *
 capi_function(PyMethodDef *ml)
 {
     known_t *k;
     if (known != NULL && (k = known_slot(ml))->ml == ml)
-        return k->fn;
+        return k;
     return NULL;
 }
 
 /*** Calls from compiled code ***/
-
-/* fn(self, args, nargs), its result's word in out[0] and its kind
-   returned */
-static long
-cimpl_capi_call(LeCFunction fn, PyObject *self, const LeValue *args,
-                long nargs, uintptr_t *out)
-{
-    LeValue r = fn(self, args, nargs);
-    out[0] = r.u.w;
-    return (long)r.kind;
-}
 
 /* the exception an LeValue function failed with: SystemError where it set
    none, as CPython checks a C function's NULL result */
@@ -403,8 +623,10 @@ cimpl_capi_error(void)
 }
 
 /* the LeValue kind and word compiled code passes for argument v, new
-   references */
-static void
+   references: a virtual or compact value that has a compact form as its
+   block, borrowed from the frame, which keeps it for the call; false on an
+   error */
+static bool
 arg_value(PsycoObject *po, vinfo_t *v, vinfo_t **pkind, vinfo_t **pword)
 {
     int kind = LE_VALUE_OBJECT;
@@ -417,12 +639,11 @@ arg_value(PsycoObject *po, vinfo_t *v, vinfo_t **pkind, vinfo_t **pword)
         vinfo_incref(w);
         kind = LE_VALUE_DOUBLE;
     }
-    else {
-        w = v;
-        vinfo_incref(w);
-    }
+    else if ((w = PsycoCompact_Word(po, v)) == NULL)
+        return false;
     *pkind = vinfo_new(CompileTime_New(kind));
     *pword = w;
+    return true;
 }
 
 DEFINEFN
@@ -430,20 +651,24 @@ vinfo_t *
 PsycoCapi_Call(PsycoObject *po, PyMethodDef *ml, vinfo_t *vself,
                vinfo_t *vargs)
 {
-    LeCFunction fn = capi_function(ml);
+    known_t *k = capi_function(ml);
     vinfo_array_t *in, *out;
     vinfo_t *vkind, *w, *r = NULL;
     condition_code_t cc;
     int i, n;
-    if (fn == NULL || (n = PsycoTuple_Load(vargs)) < 0)
+    if (k == NULL || (n = PsycoTuple_Load(vargs)) < 0)
         return NULL;
     in = array_new(2 * n);
     for (i = 0; i < n; i++)
-        arg_value(po, PsycoTuple_GET_ITEM(vargs, i), &in->items[2 * i],
-                  &in->items[2 * i + 1]);
+        if (!arg_value(po, PsycoTuple_GET_ITEM(vargs, i), &in->items[2 * i],
+                       &in->items[2 * i + 1])) {
+            array_delete(in, po);
+            return NULL;
+        }
     out = array_new(1);
-    vkind = psyco_generic_call(po, cimpl_capi_call, CfReturnTypeLong, "lvila",
-                               (long)fn, vself, in, (long)n, out);
+    /* the module's LeJIT entry, which sets compact mode for the call */
+    vkind = psyco_generic_call(po, (void *)k->entry, CfReturnTypeLong, "lvila",
+                               (long)k->fn, vself, in, (long)n, out);
     array_delete(in, po);
     if (vkind == NULL) {
         array_delete(out, po);

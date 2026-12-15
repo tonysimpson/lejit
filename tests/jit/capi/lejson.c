@@ -644,20 +644,92 @@ scan_le(LeObject *self, const LeValue *args, Py_ssize_t nargs)
     return run(args, nargs, 0);
 }
 
+/* the sum walk_le gives o, a value of a loads result, in *total; -1 with
+   an exception */
+static int
+walk_value(LeObject *o, int64_t *total)
+{
+    PyTypeObject *tp = Le_TYPE(o);
+    LeObject *k, *v;
+    Py_ssize_t i, n, pos = 0;
+    const char *s;
+    int64_t x;
+    if (tp == &PyDict_Type) {
+        while (LeDict_Next(o, &pos, &k, &v))
+            if (walk_value(v, total) < 0)
+                return -1;
+        return 0;
+    }
+    if (tp == &PyList_Type) {
+        if ((n = LeList_Size(o)) < 0)
+            return -1;
+        for (i = 0; i < n; i++)
+            if ((v = LeList_GetItem(o, i)) == NULL || walk_value(v, total) < 0)
+                return -1;
+        return 0;
+    }
+    if (tp == &PyUnicode_Type) {
+        if ((s = LeObject_AsUTF8AndSize(o, &n)) == NULL)
+            return -1;
+        /* its length in code points: bytes that start one */
+        for (i = 0; i < n; i++) *total += ((unsigned char)s[i] & 0xC0) != 0x80;
+        return 0;
+    }
+    if (tp == &PyBool_Type)
+        *total += 2;
+    else if (tp == &PyFloat_Type)
+        *total += 1;
+    else if (tp == &PyLong_Type) {
+        if ((x = LeObject_AsInt64(o)) == -1 && PyErr_Occurred())
+            return -1;
+        *total += x;
+    }
+    else if (o != Py_None) {
+        PyErr_Format(PyExc_TypeError, "walk() can't read %s", tp->tp_name);
+        return -1;
+    }
+    return 0;
+}
+
+/* walk(o): every value of o, a loads result, read through the readers and
+   summed: an int its value, a str its length, a float 1, a bool 2, None 0 */
+static LeValue
+walk_le(LeObject *self, const LeValue *args, Py_ssize_t nargs)
+{
+    int64_t total = 0;
+    LeObject *o;
+    if (nargs != 1) {
+        PyErr_SetString(PyExc_TypeError, "walk() takes one argument");
+        return LeValue_Error();
+    }
+    if (args[0].kind == LE_VALUE_INT64)
+        return args[0];
+    if (args[0].kind == LE_VALUE_DOUBLE)
+        return LeValue_Int64(1);
+    o = args[0].u.o;
+    if (walk_value(o, &total) < 0)
+        return LeValue_Error();
+    return LeValue_Int64(total);
+}
+
 LE_PYFUNCTION(loads, loads_le)
 LE_PYFUNCTION(scan, scan_le)
+LE_PYFUNCTION(walk, walk_le)
 
 static PyMethodDef methods[] = {
     {"loads", (PyCFunction)(void (*)(void))loads, METH_FASTCALL,
      "loads(s): json.loads(s)"},
     {"scan", (PyCFunction)(void (*)(void))scan, METH_FASTCALL,
      "scan(s): loads(s)'s scan, building nothing"},
+    {"walk", (PyCFunction)(void (*)(void))walk, METH_FASTCALL,
+     "walk(o): the values of o, a loads result, read and summed"},
     {NULL, NULL, 0, NULL},
 };
 
 static LeMethodDef le_methods[] = {
     {&methods[0], loads_le},
     {&methods[1], scan_le},
+    {&methods[2], walk_le},
     {NULL, NULL},
 };
 
