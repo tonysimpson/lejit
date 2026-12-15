@@ -1282,7 +1282,8 @@ pieces_ass_slice(PsycoObject *po, vinfo_t *o, vinfo_t *i, vinfo_t *j,
         return psyco_generic_call(po, cimpl_list_ass_slice, CfCommonIntZeroOk,
                                   "vvvv", o, i, j, value);
     }
-    /* making the items runs no Python code */
+    /* making the items runs no Python code; letting go of the items they
+       replace may, which leaves 'value', the only pieces list, as it is */
     po->pr.pieces = 0;
     /* in two calls, as a collection inside one can walk the frame, so
        neither takes stack arguments (x64/iencoding.c) */
@@ -1293,16 +1294,14 @@ pieces_ass_slice(PsycoObject *po, vinfo_t *o, vinfo_t *i, vinfo_t *j,
                 PIECE(value, 0, PIECE_START), PIECE(value, 0, PIECE_STOP),
                 piece_step(value, 0)) == NULL
                 ? NULL
-                : psyco_generic_call(
-                      po, cimpl_gathered_ass_slice,
-                      CfCommonIntZeroOk | CfNoPython | CfNoBlock, "vvv", o, i,
-                      j);
+                : psyco_generic_call(po, cimpl_gathered_ass_slice,
+                                     CfCommonIntZeroOk | CfNoBlock, "vvv", o,
+                                     i, j);
     else if (!pieces_items_ready(po, value) || !pieces_gather(po, value))
         r = NULL;
     else
         r = psyco_generic_call(po, cimpl_gathered_ass_slice,
-                               CfCommonIntZeroOk | CfNoPython | CfNoBlock,
-                               "vvv", o, i, j);
+                               CfCommonIntZeroOk | CfNoBlock, "vvv", o, i, j);
     po->pr.pieces = 1;
     return r;
 }
