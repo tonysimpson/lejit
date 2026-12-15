@@ -2148,15 +2148,15 @@ parse_percent(format_t *f, PyObject *fmt, bool bytes)
             q->arg = -1;
             f->keys = true;
         }
-        if (q->spec != NULL)
-            Py_SETREF(
-                q->spec,
-                PyTuple_Pack(2, q->spec, q->key != NULL ? q->key : Py_None));
         else {
             q->arg = f->nargs;
             f->nargs += 1 + q->nstar;
             unkeyed = true;
         }
+        if (q->spec != NULL)
+            Py_SETREF(
+                q->spec,
+                PyTuple_Pack(2, q->spec, q->key != NULL ? q->key : Py_None));
         f->nfields++;
         if (q->spec == NULL || (pf.key_start >= 0 && q->key == NULL)) {
             PyErr_Clear();
@@ -2581,22 +2581,19 @@ percent_args(PsycoObject *po, vinfo_t *w, vinfo_t ***args, vinfo_t **one)
 }
 
 /* the types of the values the fields take by index, found before
-   anything is compiled: 1, or 0 where one isn't known (CPython's way),
-   -1 on an error or a promotion */
+   anything is compiled where the frame holds them (else a value of an
+   unknown type is CPython's to format): 0, or -1 on an error or a
+   promotion */
 static int
-values_typed(PsycoObject *po, vinfo_t *holder, vinfo_t **args, int n)
+values_typed(PsycoObject *po, vinfo_t **args, int n)
 {
-    bool held = psyco_held_in(&po->vlocals, holder);
     int i;
-    for (i = 0; i < n; i++) {
-        if (Psyco_KnownType(args[i]) != NULL)
-            continue;
-        if (!held)
-            return 0;
-        if (Psyco_NeedType(po, args[i]) == NULL)
+    for (i = 0; i < n; i++)
+        if (Psyco_KnownType(args[i]) == NULL &&
+            psyco_held_in(&po->vlocals, args[i]) &&
+            Psyco_NeedType(po, args[i]) == NULL)
             return -1;
-    }
-    return 1;
+    return 0;
 }
 
 /* the format of a % or a str.format: the constant one, or a run-time
@@ -2648,14 +2645,9 @@ percent_build(PsycoObject *po, vinfo_t *v, vinfo_t *w, PyTypeObject *tp)
     else if (args == &one) {
         f.single = true;
     }
-    if (!f.keys) {
-        switch (values_typed(po, w, args, n)) {
-            case 0:
-                goto done;
-            case -1:
-                r = NULL;
-                goto done;
-        }
+    if (!f.keys && values_typed(po, args, n) < 0) {
+        r = NULL;
+        goto done;
     }
     r = format_build(po, &f, args, map, false, tp, true);
 done:
@@ -2705,15 +2697,11 @@ punicode_format(PsycoObject *po, vinfo_t *self, vinfo_t *args, vinfo_t *kwargs)
                     f.nargs > n)
                     break;
                 items = &PsycoTuple_GET_ITEM(args, 0);
-                switch (values_typed(po, args, items, n)) {
-                    case 1:
-                        r = format_build(po, &f, items, NULL, true,
-                                         &PyUnicode_Type, true);
-                        break;
-                    case -1:
-                        r = NULL;
-                        break;
-                }
+                if (values_typed(po, items, n) < 0)
+                    r = NULL;
+                else
+                    r = format_build(po, &f, items, NULL, true,
+                                     &PyUnicode_Type, true);
         }
         format_clear(&f);
         if (r != VINFO_OK)
