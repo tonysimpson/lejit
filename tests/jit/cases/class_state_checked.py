@@ -134,6 +134,28 @@ def class_assigned_between(n):
     return out
 
 
+class Reclassing:
+    def __init__(self, obj):
+        self.obj = obj
+
+    def __del__(self):
+        self.obj.__class__ = Second
+
+
+# the finaliser runs as compiled code lets go of the list's item, and
+# hands off the compiled frames, the loop's among them
+def class_assigned_by_finaliser(n):
+    o = First()
+    held = [None] * n
+    held[n // 2] = Reclassing(o)
+    out = []
+    for i in range(n):
+        a = o.m()
+        held[i] = None
+        out.append((a, o.m()))
+    return out
+
+
 class Later:
     def __init__(self):
         self.x = 1
@@ -211,6 +233,7 @@ CASES = [
     ('c_call_between', [(20,)], {}),
     ('python_between', [(20,)], {}),
     ('class_assigned_between', [(20,)], {}),
+    ('class_assigned_by_finaliser', [(20,)], {}),
     ('changed_after_compile', [(50,)], {}),
     ('collection_between', [(200,)], {}),
 ]
