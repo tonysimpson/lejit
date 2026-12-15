@@ -9252,7 +9252,7 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
                 result = value;
             }
             else {
-                result = PsycoObject_Format(po, value, fmt_spec);
+                result = PsycoUnicode_FormatValue(po, value, fmt_spec);
                 vinfo_decref(value, po);
                 if (result == NULL)
                     break;

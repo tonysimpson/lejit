@@ -66,6 +66,8 @@ psy_convert_init(void); /* Objects/pconvert.c */
 EXTERNFN void
 psy_unicodeobject_init(void); /* Objects/punicodeobject.c */
 EXTERNFN void
+psy_format_init(void); /* Objects/pformat.c */
+EXTERNFN void
 psy_strbuild_init(void); /* Objects/pstrbuild.c */
 EXTERNFN void
 psyco_initmath(void); /* Modules/pmath.c */
