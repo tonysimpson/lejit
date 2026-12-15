@@ -5287,7 +5287,9 @@ frame_clear(PyFrameObject *frame, PyObject *unused)
    was, or a real frame entered through C whose f_back is the frame
    LeCode_Run runs, while the code that one runs is in a compiled callee
    or inlined frame, which 'f' is. A generator's or coroutine's frame is
-   left as it is, except the emulated frame of a fused one that has ended,
+   left as it is, a paused one's too (gen_framed: an exception it raised
+   may be raised again elsewhere), except the emulated frame of a fused
+   one that has ended,
    where CPython keeps an ended one's caller: as CPython's, its f_back is
    the frame that ran it. */
 DEFINEFN
@@ -5301,7 +5303,7 @@ psyco_frame_link_callee(PyFrameObject *callee, PyFrameObject *f)
     if (le_pyframe_code(callee)->co_flags &
         (CO_GENERATOR | CO_COROUTINE | CO_ASYNC_GENERATOR)) {
         if (LE_HAS_FINISHED_GENERATOR_UNLINKED || back != NULL ||
-            le_frame_is_gen(le_frame_of(callee)))
+            le_frame_is_gen(le_frame_of(callee)) || framed_has(callee))
             return;
         goto link;
     }
