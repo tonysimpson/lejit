@@ -1949,6 +1949,8 @@ FRAMES = [
                                       _finished_generator_unlinked)),
     ('GEN_CLOSE_UNRUN', D('closing a generator paused at a yield in no try block of its body\'s own (RESUME_OPARG_DEPTH1_MASK) clears it without running it (gen_close)',
                           lambda s: _body_has(s, 'Objects/genobject.c', 'gen_close', 'oparg & RESUME_OPARG_DEPTH1_MASK', missing=False))),
+    ('GEN_CLOSE_UNRUN_SEES_TOOLS', D('that close runs the body all the same while a tool would see the unwinding (gen_close: _PyEval_NoToolsForUnwind)',
+                                     lambda s: _body_has(s, 'Objects/genobject.c', 'gen_close', '_PyEval_NoToolsForUnwind', missing=False))),
     ('GEN_CLOSE_ERROR_MESSAGE', D('the finaliser writes an error from close() as "Exception ignored while closing generator ..." (_PyGen_Finalize or gen_finalize: PyErr_FormatUnraisable)',
                                   lambda s: _first_body_has(s, [('Objects/genobject.c', '_PyGen_Finalize'), ('Objects/genobject.c', 'gen_finalize')], '"closing generator %R"'))),
     ('GEN_CLOSE_UNSTARTED_CLEARS', D('closing a generator not started yet releases its frame, and with it the call\'s arguments (gen_close)',
