@@ -1047,6 +1047,24 @@ PsycoCompact_Value(PsycoObject *po, vinfo_t *w, vinfo_t *lender);
    none of its own */
 EXTERNFN vinfo_t *
 PsycoCompact_ValueTaken(PsycoObject *po, vinfo_t *w);
+/* PsycoCompact_BecomeWord: virtual v becomes the value of run-time word
+   w (consumed), a real object or a block, tagged, of type tp, whose
+   reference the frame takes, which a C call just gave: real, or compact;
+   false on an error */
+EXTERNFN bool
+PsycoCompact_BecomeWord(PsycoObject *po, vinfo_t *v, vinfo_t *w,
+                        PyTypeObject *tp);
+/* PsycoStr_Face: where v is a str block (compact, of type str), its
+   borrowed face (compact.h:LE_STR_FACE), a run-time str holding no
+   reference, read in place while v lives and given only to code that
+   keeps nothing; else v. A new reference; NULL on an error. */
+EXTERNFN vinfo_t *
+PsycoStr_Face(PsycoObject *po, vinfo_t *v);
+/* PsycoCompact_ReadyKey: PsycoCompact_Ready for a key that C code
+   compares and keeps (a compact dict's or set's): a str block made real
+   too; false on an error */
+EXTERNFN bool
+PsycoCompact_ReadyKey(PsycoObject *po, vinfo_t *v);
 /* PsycoCompact_WordReturned: the value of word w (borrowed), a new reference
    a C function returned: a real object, or a block, taken as
    PsycoCompact_Returned takes one */

@@ -7440,6 +7440,8 @@ compile_locals_and_stack(PsycoObject *po, int opcode, int oparg, int target,
 
         case LOAD_CONST: {
             vinfo_t *value;
+            /* a str compiled code makes equal to it is it */
+            le_str_table_seed(GETCONST(oparg));
             value = vinfo_new(CompileTime_New((long)GETCONST(oparg)));
             PUSH(value);
             goto fine;

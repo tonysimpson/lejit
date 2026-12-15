@@ -89,6 +89,12 @@ static const le_stat_t le_stat_table[] = {
       &le_stat_shared_dicts[2]}},
     /* blocks C code made (compact.c:LeBlock_New), not compiled code */
     {"blocks_made", 0, {&le_stat_blocks_made}},
+    /* strs kept (compact.c:le_str_kept): str blocks made, and those
+       found in the str table instead */
+    {"str_blocks",
+     2,
+     {&le_stat_str_blocks[0], &le_stat_str_blocks[1]},
+     {"made", "found"}},
     /* machine code not freed yet, and references never to be dropped */
     {"code_live", 2, {&le_code_bytes_live, &psyco_stat_kept_for_good}},
     /* finalisers run on a dying block, and on the real object made of one

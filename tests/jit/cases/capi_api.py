@@ -315,7 +315,30 @@ def typed_kinds_change(n):
     return out
 
 
+def kept_strs(n):
+    # strs compiled code makes and keeps, as blocks or the str table's,
+    # passed to LeValue functions as arguments, keys and values, and
+    # returned by them
+    out = []
+    for i in range(n):
+        k = 'key%d' % (i % 3)
+        v = 'val%d' % i
+        d = {k: v, 'w%d' % i: [v, k + 'x']}
+        e = capitest.keyed(k, v)
+        r = capitest.call(_same, v)
+        out.append((capitest.get(d, k), capitest.gets(d, k),
+                    capitest.items(d), capitest.get(e, k), e, r, r is v,
+                    capitest.conv([v], 0), capitest.copy(d),
+                    capitest.get(d, 'w%d' % i)[1] == k + 'x'))
+    return out
+
+
+def _same(x):
+    return x
+
+
 CASES = [
+    ('kept_strs', [(1,), (30,)], {}),
     ('raw_numbers', [(10,), (200,)], {}),
     ('args_of_each_kind', [()], {}),
     ('rows_read', [(1,), (30,)], {}),

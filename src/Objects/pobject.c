@@ -35,6 +35,7 @@
 #include "ptupleobject.h"
 #include "ptypeobject.h"
 #include "punicodeobject.h"
+#include "pstrbuild.h"
 #include "../segments.h"
 #include "../initialize.h"
 #include "../compact.h"
@@ -7794,6 +7795,72 @@ PsycoCompact_ValueTaken(PsycoObject *po, vinfo_t *w)
 }
 
 DEFINEFN
+bool
+PsycoCompact_ReadyKey(PsycoObject *po, vinfo_t *v)
+{
+    PyTypeObject *tp;
+    /* a str made for a key is made real, never a block first */
+    if (PsycoStr_Keepable(v))
+        return compute_vinfo(v, po);
+    if (!PsycoCompact_Ready(po, v))
+        return false;
+    if (!PsycoInstance_IsCompact(v))
+        return true;
+    if ((tp = Psyco_NeedType(po, v)) == NULL)
+        return false;
+    return tp != &PyUnicode_Type || compute_vinfo(v, po);
+}
+
+DEFINEFN
+vinfo_t *
+PsycoStr_Face(PsycoObject *po, vinfo_t *v)
+{
+    vinfo_t *face;
+    if (!PsycoInstance_IsCompact(v) || Psyco_KnownType(v) != &PyUnicode_Type) {
+        vinfo_incref(v);
+        return v;
+    }
+    face = integer_add_i(po, v->array->items[iCOMPACT_BLOCK],
+                         (long)offsetof(le_compact_t, slots), false);
+    if (face != NULL)
+        Psyco_AssertType(po, face, &PyUnicode_Type);
+    return face;
+}
+
+DEFINEFN
+bool
+PsycoCompact_BecomeWord(PsycoObject *po, vinfo_t *v, vinfo_t *w,
+                        PyTypeObject *tp)
+{
+    vinfo_t *r = compact_value_of(po, w, NULL, true, false);
+    vinfo_array_t *a;
+    int i;
+    vinfo_decref(w, po);
+    if (r == NULL)
+        return false;
+    vinfo_array_shrink(po, v, 0);
+    if (!is_virtualtime(r->source)) {
+        vinfo_move(po, v, r);
+        Psyco_AssertType(po, v, tp);
+        return true;
+    }
+    a = r->array;
+    v->array = array_new(a->count);
+    for (i = 0; i < a->count; i++) {
+        v->array->items[i] = a->items[i];
+        a->items[i] = NULL;
+    }
+    v->source = r->source;
+    vinfo_decref(r, po);
+    /* its type known, not read from its layout: a promotion now would run
+       the call that made w again; nor is its layout promoted in this
+       instruction */
+    vinfo_setitem(po, v, iOB_TYPE, vinfo_new(CompileTime_New((long)tp)));
+    taken_mark(po, v);
+    return true;
+}
+
+DEFINEFN
 vinfo_t *
 PsycoCompact_WordReturned(PsycoObject *po, vinfo_t *w)
 {
@@ -7842,6 +7909,8 @@ PsycoCompact_Ready(PsycoObject *po, vinfo_t *v)
         if (r != 0)
             return r > 0;
     }
+    if (PsycoStr_Keepable(v))
+        return PsycoStr_Keep(po, v);
     return PsycoInstance_IsCompact(v) || compute_vinfo(v, po);
 }
 
@@ -10308,6 +10377,18 @@ PsycoObject_Hash(PsycoObject *po, vinfo_t *v)
     PyTypeObject *tp = Psyco_NeedType(po, v);
     if (tp == NULL)
         return NULL;
+    /* a str block is hashed in place, its hash cached in its face */
+    if (tp == &PyUnicode_Type && PsycoInstance_IsCompact(v)) {
+        vinfo_t *face = PsycoStr_Face(po, v), *h;
+        if (face == NULL)
+            return NULL;
+        h = psyco_generic_call(
+            po, PyObject_Hash,
+            CfReturnTypeLong | CfPyErrIfMinus1 | CfNoPython | CfNoBlock, "v",
+            face);
+        vinfo_decref(face, po);
+        return h;
+    }
     switch (Psyco_TypeSlot(po, tp, &tp->tp_hash, (void **)&f)) {
         case 1:
             /* NULL: a type not yet ready, which CPython readies */

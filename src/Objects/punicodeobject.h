@@ -58,6 +58,12 @@ typedef struct {
     int kind;
 } le_strkey_t;
 
+/* whether v is a view that may be kept as a str block of its own
+   (pstrbuild.h:PsycoStr_Keep): of no parent view, and no alias, which
+   decide its identity */
+EXTERNFN bool
+PsycoUnicode_ViewKeepable(vinfo_t *v);
+
 /* a view or a case map: true with (borrowed) its root, start and length,
    and 'map' -1 (a view), 0 (lower) or 1 (upper) */
 EXTERNFN bool
