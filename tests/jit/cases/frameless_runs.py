@@ -156,7 +156,9 @@ class _Box:
 
 
 def _spin(box):
-    # the signal lands at one of the loop's eval_breaker tests
+    # the signal lands at one of the loop's eval_breaker tests: one that
+    # lands at the entry, before the loop has run, where compiling the call
+    # can take longer than the timer on a loaded machine, sets it again
     while box.seen is None:
         box.n += 1
     return box.n > 0
@@ -170,7 +172,10 @@ def signals(n):
         box.n = 0
 
         def handler(signum, frame):
-            box.seen = names(frame)
+            if box.n == 0:
+                signal.setitimer(signal.ITIMER_REAL, 0.001)
+            else:
+                box.seen = names(frame)
         old = signal.signal(signal.SIGALRM, handler)
         try:
             signal.setitimer(signal.ITIMER_REAL, 0.001)

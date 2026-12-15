@@ -492,7 +492,10 @@ TIMED = {'objects': 'runs until a timer or another thread stops it'}
 
 
 # a signal handler is given the frame the signal landed in, the compiled
-# loop's own, linked to its callers, as CPython gives it
+# loop's own, linked to its callers, as CPython gives it. A signal that
+# lands before the loop has run, at the function's entry, where compiling
+# the call can take longer than the timer on a loaded machine, sets the
+# timer again.
 def _spin_until_seen(box):
     while box.seen is None:
         box.n += 1
@@ -501,7 +504,10 @@ def _spin_until_seen(box):
 
 def _note_frame(box):
     def handler(signum, frame):
-        box.seen = [frame.f_code.co_name, frame.f_back.f_code.co_name]
+        if box.n == 0:
+            signal.setitimer(signal.ITIMER_REAL, 0.001)
+        else:
+            box.seen = [frame.f_code.co_name, frame.f_back.f_code.co_name]
     return handler
 
 
