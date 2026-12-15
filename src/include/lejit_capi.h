@@ -264,11 +264,16 @@ static inline LeObject *
 LeUnicode_FromStringAndSize(const char *s, Py_ssize_t n)
 {
     Py_ssize_t i;
+    uint64_t w, high = 0;
     PyObject *r;
     if (n > 1) {
-        for (i = 0; i < n; i++)
-            if ((unsigned char)s[i] >= 128)
-                return PyUnicode_DecodeUTF8(s, n, NULL);
+        for (i = 0; i + 8 <= n; i += 8) {
+            memcpy(&w, s + i, 8);
+            high |= w;
+        }
+        for (; i < n; i++) high |= (unsigned char)s[i];
+        if (high & 0x8080808080808080ULL)
+            return PyUnicode_DecodeUTF8(s, n, NULL);
         r = PyUnicode_New(n, 127);
         if (r != NULL)
             memcpy(PyUnicode_DATA(r), s, n);

@@ -6880,15 +6880,33 @@ le_dict_any_len(le_compact_t *c)
     return (long)LE_DICT_TABLE(c)->used;
 }
 
+/* whether the n bytes at a and b are the same: a word at a time, as
+   keys are short */
+static inline bool
+bytes_same(const char *a, const char *b, Py_ssize_t n)
+{
+    uint64_t x, y;
+    for (; n >= 8; n -= 8, a += 8, b += 8) {
+        memcpy(&x, a, 8);
+        memcpy(&y, b, 8);
+        if (x != y)
+            return false;
+    }
+    while (n-- > 0)
+        if (*a++ != *b++)
+            return false;
+    return true;
+}
+
 /* whether str s, a keys object's, is the 'len' bytes of UTF-8 at 'key' */
-static bool
+static inline bool
 str_is_bytes(PyObject *s, const char *key, Py_ssize_t len)
 {
     const char *utf8;
     Py_ssize_t n;
     if (PyUnicode_IS_COMPACT_ASCII(s))
         return PyUnicode_GET_LENGTH(s) == len &&
-               memcmp(PyUnicode_DATA(s), key, len) == 0;
+               bytes_same(PyUnicode_DATA(s), key, len);
     if ((utf8 = PyUnicode_AsUTF8AndSize(s, &n)) == NULL) {
         PyErr_Clear();
         return false;
@@ -6911,6 +6929,19 @@ le_dict_store_bytes(le_compact_t *c, const char *key, Py_ssize_t len,
         n = LE_DICT_SHARED(c)->used;
         /* the key its keys expect next, compared as bytes: no str made */
         if (n < keys->nentries && str_is_bytes(keys->keys[n], key, len)) {
+            le_dict_shared_t *d = LE_DICT_SHARED(c);
+            /* where the entry has room and already holds values of this
+               format, stored in place */
+            if (n < d->room && LAYOUT_OF(c)->rkinds[2 * n + 1] == kind) {
+                Py_INCREF(keys->keys[n]);
+                if (LE_SLOT_HOLDS(kind))
+                    word_ref(w);
+                d->entries[2 * n] = (uintptr_t)keys->keys[n];
+                d->entries[2 * n + 1] = w;
+                d->used = d->nentries = n + 1;
+                SHARED_UNLOCK();
+                return 0;
+            }
             r = shared_put(c, n, keys->keys[n], w, (int)kind);
             SHARED_UNLOCK();
             return (int)r;

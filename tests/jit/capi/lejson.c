@@ -7,6 +7,9 @@
    message and position, for the errors here. */
 #include "lejit_capi.h"
 #include <stdlib.h>
+#ifdef __SSE2__
+#include <emmintrin.h>
+#endif
 
 typedef struct {
     const char *start, *end;
@@ -14,9 +17,24 @@ typedef struct {
     /* where an escaped string is unescaped */
     char *buf;
     Py_ssize_t room;
+    /* 0 to scan only, building nothing (each value None), for measuring */
+    int build;
 } parser_t;
 
 static PyObject *decode_error;
+
+/* each byte of a word: the high bit of the lowest byte of x that is
+   zero, or less than n (n at most 128), is set (and any above it may be) */
+#define ONES 0x0101010101010101ULL
+#define HAS_ZERO(x) (((x) - ONES) & ~(x) & (ONES * 0x80))
+#define HAS_LESS(x, n) (((x) - ONES * (n)) & ~(x) & (ONES * 0x80))
+
+static LeObject *
+none(void)
+{
+    Py_INCREF(Py_None);
+    return Py_None;
+}
 
 /* JSONDecodeError(msg, doc, pos), pos the character index of byte 'at' */
 static void
@@ -49,6 +67,8 @@ fail(parser_t *p, const char *msg, const char *at)
 static inline const char *
 skip(const char *s, const char *end)
 {
+    if (s < end && (unsigned char)*s > ' ')
+        return s;
     while (s < end && (*s == ' ' || *s == '\n' || *s == '\r' || *s == '\t'))
         s++;
     return s;
@@ -91,32 +111,60 @@ hex4(const char *s, unsigned *out)
     return 0;
 }
 
-/* The string whose opening quote is at q: its bytes in *pstr, *plen
-   (the input's, or p->buf's where it has escapes), the byte after its
-   closing quote returned; NULL with an exception. *psurrogate: whether
-   it holds a lone surrogate, written as UTF-8 would be. */
-static const char *
-scan_string(parser_t *p, const char *q, const char **pstr, Py_ssize_t *plen,
-            int *psurrogate)
+/* the first quote, backslash or control character from s on, or end:
+   sixteen bytes at a time with SSE2, reading past end only within the
+   page end is in */
+static inline const char *
+string_stop(const char *s, const char *end)
 {
-    const char *s = q + 1, *end = p->end, *run;
-    Py_ssize_t n = 0;
-    *psurrogate = 0;
-    while (s < end) {
-        unsigned char c = (unsigned char)*s;
-        if (c == '"') {
-            *pstr = q + 1;
-            *plen = s - (q + 1);
-            return s + 1;
-        }
-        if (c == '\\')
+#ifdef __SSE2__
+    for (;;) {
+        Py_ssize_t left = end - s;
+        __m128i x, stop;
+        int mask;
+        if (left <= 0)
+            return end;
+        if (left < 16 && ((uintptr_t)s & 4095) > 4096 - 16)
             break;
-        if (c < 0x20) {
-            fail(p, "Invalid control character at", s);
-            return NULL;
-        }
-        s++;
+        x = _mm_loadu_si128((const __m128i *)s);
+        stop =
+            _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(x, _mm_set1_epi8('"')),
+                                      _mm_cmpeq_epi8(x, _mm_set1_epi8('\\'))),
+                         _mm_cmpeq_epi8(_mm_max_epu8(x, _mm_set1_epi8(0x1F)),
+                                        _mm_set1_epi8(0x1F)));
+        mask = _mm_movemask_epi8(stop);
+        if (left < 16)
+            mask &= (1 << left) - 1;
+        if (mask != 0)
+            return s + __builtin_ctz(mask);
+        if (left <= 16)
+            return end;
+        s += 16;
     }
+#endif
+    while (end - s >= 8) {
+        uint64_t w, stop;
+        memcpy(&w, s, 8);
+        stop = (HAS_ZERO(w ^ (ONES * '"')) | HAS_ZERO(w ^ (ONES * '\\')) |
+                HAS_LESS(w, 0x20));
+        if (stop != 0)
+            return s + __builtin_ctzll(stop) / 8;
+        s += 8;
+    }
+    while (s < end && *s != '"' && *s != '\\' && (unsigned char)*s >= 0x20)
+        s++;
+    return s;
+}
+
+/* scan_string's string, from s, the first backslash or control character
+   in it, or its end where it has no closing quote */
+static __attribute__((noinline)) const char *
+scan_escaped(parser_t *p, const char *q, const char *s, const char **pstr,
+             Py_ssize_t *plen, int *psurrogate)
+{
+    const char *end = p->end, *run;
+    Py_ssize_t n;
+    *psurrogate = 0;
     if (s >= end) {
         fail(p, "Unterminated string starting at", q);
         return NULL;
@@ -129,9 +177,7 @@ scan_string(parser_t *p, const char *q, const char **pstr, Py_ssize_t *plen,
     for (;;) {
         unsigned char c;
         run = s;
-        while (s < end && (c = (unsigned char)*s) != '"' && c != '\\' &&
-               c >= 0x20)
-            s++;
+        s = string_stop(s, end);
         if (buf_room(p, n + (s - run) + 8) < 0)
             return NULL;
         memcpy(p->buf + n, run, s - run);
@@ -222,6 +268,24 @@ scan_string(parser_t *p, const char *q, const char **pstr, Py_ssize_t *plen,
     *pstr = p->buf;
     *plen = n;
     return s + 1;
+}
+
+/* The string whose opening quote is at q: its bytes in *pstr, *plen
+   (the input's, or p->buf's where it has escapes), the byte after its
+   closing quote returned; NULL with an exception. *psurrogate: whether
+   it holds a lone surrogate, written as UTF-8 would be. */
+static inline const char *
+scan_string(parser_t *p, const char *q, const char **pstr, Py_ssize_t *plen,
+            int *psurrogate)
+{
+    const char *s = string_stop(q + 1, p->end);
+    if (s < p->end && *s == '"') {
+        *pstr = q + 1;
+        *plen = s - (q + 1);
+        *psurrogate = 0;
+        return s + 1;
+    }
+    return scan_escaped(p, q, s, pstr, plen, psurrogate);
 }
 
 static LeObject *
@@ -315,7 +379,7 @@ parse_object(parser_t *p, const char *s, LeValue *out)
     const char *end = p->end, *key;
     Py_ssize_t klen;
     int surrogate, r;
-    LeObject *d = LeDict_New();
+    LeObject *d = p->build ? LeDict_New() : none();
     LeValue v;
     if (d == NULL)
         return NULL;
@@ -337,9 +401,16 @@ parse_object(parser_t *p, const char *s, LeValue *out)
             goto error;
         }
         s = skip(s + 1, end);
+        if (!p->build) {
+            if ((s = parse_value(p, s, &v)) == NULL)
+                goto error;
+            if (v.kind == LE_VALUE_OBJECT)
+                Le_DECREF(v.u.o);
+            r = 0;
+        }
         /* the key's bytes, which a value's string may overwrite in the
            buffer: a key with escapes is made a str first */
-        if (key == p->buf || surrogate) {
+        else if (key == p->buf || surrogate) {
             LeObject *k = make_str(key, klen, surrogate);
             if (k == NULL)
                 goto error;
@@ -397,7 +468,7 @@ static const char *
 parse_array(parser_t *p, const char *s, LeValue *out)
 {
     const char *end = p->end;
-    LeObject *l = LeList_New(0);
+    LeObject *l = p->build ? LeList_New(0) : none();
     LeValue v;
     int r;
     if (l == NULL)
@@ -410,7 +481,12 @@ parse_array(parser_t *p, const char *s, LeValue *out)
     for (;;) {
         if ((s = parse_value(p, s, &v)) == NULL)
             goto error;
-        switch (v.kind) {
+        switch (p->build ? v.kind : -1) {
+            case -1:
+                if (v.kind == LE_VALUE_OBJECT)
+                    Le_DECREF(v.u.o);
+                r = 0;
+                break;
             case LE_VALUE_INT64:
                 r = LeList_AppendInt64(l, v.u.i);
                 break;
@@ -471,6 +547,8 @@ parse_value(parser_t *p, const char *s, LeValue *out)
         case '"':
             if ((s = scan_string(p, s, &str, &len, &surrogate)) == NULL)
                 return NULL;
+            if (!p->build)
+                return constant(Py_None, s, out);
             if ((o = make_str(str, len, surrogate)) == NULL)
                 return NULL;
             *out = LeValue_Object(o);
@@ -524,7 +602,7 @@ parse_value(parser_t *p, const char *s, LeValue *out)
 }
 
 static LeValue
-loads_le(LeObject *self, const LeValue *args, Py_ssize_t nargs)
+run(const LeValue *args, Py_ssize_t nargs, int build)
 {
     parser_t p;
     Py_ssize_t n;
@@ -541,6 +619,7 @@ loads_le(LeObject *self, const LeValue *args, Py_ssize_t nargs)
     p.doc = args[0].u.o;
     p.buf = NULL;
     p.room = 0;
+    p.build = build;
     s = parse_value(&p, skip(s, p.end), &v);
     if (s != NULL && (s = skip(s, p.end)) != p.end) {
         fail(&p, "Extra data", s);
@@ -552,16 +631,33 @@ loads_le(LeObject *self, const LeValue *args, Py_ssize_t nargs)
     return s == NULL ? LeValue_Error() : v;
 }
 
+static LeValue
+loads_le(LeObject *self, const LeValue *args, Py_ssize_t nargs)
+{
+    return run(args, nargs, 1);
+}
+
+/* the same scan as loads, with nothing built: None */
+static LeValue
+scan_le(LeObject *self, const LeValue *args, Py_ssize_t nargs)
+{
+    return run(args, nargs, 0);
+}
+
 LE_PYFUNCTION(loads, loads_le)
+LE_PYFUNCTION(scan, scan_le)
 
 static PyMethodDef methods[] = {
     {"loads", (PyCFunction)(void (*)(void))loads, METH_FASTCALL,
      "loads(s): json.loads(s)"},
+    {"scan", (PyCFunction)(void (*)(void))scan, METH_FASTCALL,
+     "scan(s): loads(s)'s scan, building nothing"},
     {NULL, NULL, 0, NULL},
 };
 
 static LeMethodDef le_methods[] = {
     {&methods[0], loads_le},
+    {&methods[1], scan_le},
     {NULL, NULL},
 };
 
