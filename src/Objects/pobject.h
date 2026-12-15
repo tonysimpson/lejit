@@ -605,6 +605,10 @@ PsycoInstance_Released(vinfo_t *v);
    be (left virtual if that fails, po then with the error) */
 EXTERNFN void
 PsycoInstance_Dying(PsycoObject *po, vinfo_t *v);
+/* whether v is a virtual instance of a class with a finaliser (as
+   recorded for the class) */
+EXTERNFN bool
+PsycoInstance_Finalises(vinfo_t *v);
 /* whether objects of type tp run a finaliser as they die */
 #define PSYCO_TYPE_FINALISES(tp) \
     ((tp)->tp_finalize != NULL || (tp)->tp_del != NULL)

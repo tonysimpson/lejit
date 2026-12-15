@@ -2059,13 +2059,18 @@ frame_catches(PsycoObject *po)
    finds it, as CPython's frame holds the object; a virtual instance goes
    compact instead, a block that a read makes real where it is, and so
    does a pending generator passed into a call, as it would have before
-   the call. */
+   the call. A virtual instance of a class with a finaliser goes compact
+   in any frame, even where the maps could build it: a frame object a
+   traceback holds would get a copy, which can't run the finaliser for it
+   (pobject.c:direct_compute_instance), so it would run as the frame's
+   own goes, not with the traceback. */
 static bool
 end_local_readable(PsycoObject *po, vinfo_t *v)
 {
     vinfo_array_t *a;
     int r;
-    if (!frame_catches(po) || psyco_record_reads(v, 0))
+    if (!PsycoInstance_Finalises(v) &&
+        (!frame_catches(po) || psyco_record_reads(v, 0)))
         return true;
     if (PsycoGenexpr_Check(v) && psyco_gen_word(v) != NULL) {
         r = psyco_gen_make_compact(po, v);

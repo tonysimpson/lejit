@@ -5395,7 +5395,9 @@ DEFINEVAR bool psyco_record_homes = false;
    given out) only while psyco_record_homes says the frame is being handed to
    ceval, which goes on with that object; a home made real before is
    given as it is. Otherwise the frame goes on compiled and fills its home
-   itself, so the reader is given a copy. A shared one (iINST_WORD) is its
+   itself, so the reader is given a copy, marked finalised where its class
+   has a finaliser, so that only the frame's own object runs it. A shared
+   one (iINST_WORD) is its
    word's block where it has one, made real; else it is built from the
    innermost frame that holds it, which has every write made into it
    (Python/frames.c:le_shared_elsewhere), and, while the frame is handed
@@ -5439,11 +5441,15 @@ direct_compute_instance(vinfo_t *v, char *data)
             return obj;
         }
     }
-    if (obj == NULL)
-        obj = home != NULL && psyco_record_homes
-                  ? le_compact_real(
-                        (le_compact_t *)direct_read_vinfo(home, data))
-                  : psyco_object_new_checked(tp);
+    if (obj == NULL) {
+        if (home != NULL && psyco_record_homes)
+            obj =
+                le_compact_real((le_compact_t *)direct_read_vinfo(home, data));
+        else if ((obj = psyco_object_new_checked(tp)) != NULL &&
+                 PSYCO_TYPE_FINALISES(tp) && !psyco_record_homes)
+            /* a copy: the frame goes on compiled with its own */
+            le_compact_finalised(obj);
+    }
     if (obj == NULL)
         return NULL;
     for (i = 0; i < n; i++) {
@@ -5515,10 +5521,17 @@ PsycoInstance_Released(vinfo_t *v)
 }
 
 DEFINEFN
+bool
+PsycoInstance_Finalises(vinfo_t *v)
+{
+    return PsycoInstance_IsVirtual(v) && finaliser_recorded(instance_type(v));
+}
+
+DEFINEFN
 void
 PsycoInstance_Dying(PsycoObject *po, vinfo_t *v)
 {
-    if (!PsycoInstance_IsVirtual(v) || !finaliser_recorded(instance_type(v)))
+    if (!PsycoInstance_Finalises(v))
         return;
     /* held while it is made, so nothing made lets go of it again */
     v->refcount = 1;
