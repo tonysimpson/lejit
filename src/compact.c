@@ -373,10 +373,16 @@ block_links(le_compact_t *c, void (*see)(uintptr_t, void *), void *arg)
             see(c->slots[__builtin_ctz(left)], arg);
     if (l->var_refs) {
         var_run(c, l, &run);
-        for (i = 0; i < run.n; i++)
-            if (run.words[i * run.stride] != 0 &&
-                LE_SLOT_HOLDS(RUN_KIND(&run, i)))
-                see(run.words[i * run.stride], arg);
+        if (run.kinds == NULL) {
+            for (i = 0; i < run.n; i++)
+                if (run.words[i * run.stride] != 0)
+                    see(run.words[i * run.stride], arg);
+        }
+        else
+            for (i = 0; i < run.n; i++)
+                if (run.words[i * run.stride] != 0 &&
+                    LE_SLOT_HOLDS(run.kinds[i]))
+                    see(run.words[i * run.stride], arg);
     }
 }
 
@@ -739,7 +745,7 @@ dead_clear(le_compact_t *c)
         Py_ssize_t k =
             (l->storage->backwards ? run.n - 1 - i : i) * run.stride;
         uintptr_t w = run.words[k];
-        if (!LE_SLOT_HOLDS(RUN_KIND(&run, k / run.stride)))
+        if (run.kinds != NULL && !LE_SLOT_HOLDS(run.kinds[k / run.stride]))
             continue;
         run.words[k] = 0;
         if (w != 0)
@@ -3115,7 +3121,8 @@ free_block(le_compact_t *c)
                 var_run(b, l, &run);
                 for (i = 0; i < run.n; i++) {
                     uintptr_t w = run.words[i * run.stride];
-                    if (w != 0 && LE_SLOT_HOLDS(RUN_KIND(&run, i)) &&
+                    if (w != 0 &&
+                        (run.kinds == NULL || LE_SLOT_HOLDS(run.kinds[i])) &&
                         (child = let_go(w)) != NULL) {
                         child->meta = (uintptr_t)pending;
                         pending = child;
