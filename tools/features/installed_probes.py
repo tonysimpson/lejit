@@ -1540,6 +1540,32 @@ def GEN_CLOSE_ERROR_MESSAGE():
 
 
 @probe
+def DEL_ERROR_MESSAGE():
+    """a heap class's finaliser writes an error from __del__ with a message
+    of its own, which names the method (run: sys.unraisablehook's
+    err_msg)"""
+    seen = []
+
+    class C:
+        def __del__(self):
+            raise KeyError
+
+    old = getattr(sys, 'unraisablehook', None)
+    if old is None:
+        return False, 'run: no sys.unraisablehook'
+    sys.unraisablehook = lambda u: seen.append(u.err_msg)
+    try:
+        c = C()
+        del c
+    finally:
+        sys.unraisablehook = old
+    if not seen:
+        raise Unanswered('run: no error written')
+    named = seen[0] is not None and 'calling deallocator' in seen[0]
+    return named, 'run: err_msg %r' % (seen[0],)
+
+
+@probe
 def GEN_CLOSE_LOCALS_ONLY():
     """a generator closed at a yield in no try block still holds its
     function until it goes (run: a weak reference)"""

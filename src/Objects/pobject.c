@@ -5200,8 +5200,8 @@ static PyTypeObject *plain_class;
    unmade runs no other C; attribute access is the generic one, which
    compiled loads and stores do, or __getattr__, __getattribute__,
    __setattr__ or __delattr__ defined in Python, which they call; a __del__
-   (tp_finalize) runs from the real object it is made as when it dies
-   (PsycoInstance_Dying, compact.c:free_block), and no C tp_del; its attributes
+   (tp_finalize) runs on the block it is made as when it dies
+   (PsycoInstance_Dying, compact.c:final_free), and no C tp_del; its attributes
    live where heap_setattr stores them; and its instances can be made (not
    abstract). */
 DEFINEFN
@@ -5513,7 +5513,7 @@ PsycoInstance_Dying(PsycoObject *po, vinfo_t *v)
         return;
     /* held while it is made, so nothing made lets go of it again */
     v->refcount = 1;
-    (void)compute_vinfo(v, po);
+    (void)PsycoCompact_Ready(po, v);
     extra_assert(v->refcount == 1);
     v->refcount = 0;
 }
@@ -8795,6 +8795,11 @@ block_set_item(PsycoObject *po, vinfo_t *holder, vinfo_t *i, vinfo_t *v,
     vinfo_t *word = item_prepare(po, v, &kind);
     if (word == NULL)
         return NULL;
+    /* v made real makes what it holds real, the holder among them */
+    if (!PsycoInstance_IsCompact(holder)) {
+        vinfo_decref(word, po);
+        return PSYCO_ITEM_REAL;
+    }
     r = compact_check(po, holder, &l);
     if (r <= 0) {
         vinfo_decref(word, po);

@@ -1252,6 +1252,13 @@ PsycoObject_FromCode(PyCodeObject *co, PyObject *globals, PyObject *builtins,
 EXTERNFN PsycoObject *
 PsycoObject_FromBody(PyCodeObject *co, PyObject *globals, PyObject *builtins,
                      co_report_t *merge_points, int recursion, long *need);
+/* A frame of 'co', whose one parameter is 'self', entered with a dying
+   compact block of 'layout' as self (eval_hook.c:le_del_call): its word
+   is the block's address, given by the caller, which holds the block
+   while the code runs */
+EXTERNFN PsycoObject *
+PsycoObject_FromDel(PyCodeObject *co, PyObject *globals, PyObject *builtins,
+                    co_report_t *merge_points, int recursion, void *layout);
 #if LE_CODESTATS
 /* the state each new block at a merge point starts from, for
    lejit._core._codestats() */

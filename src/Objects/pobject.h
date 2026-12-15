@@ -599,10 +599,10 @@ EXTERNVAR bool psyco_record_homes;
    home after them */
 EXTERNFN void
 PsycoInstance_Released(vinfo_t *v);
-/* PsycoInstance_Dying: v, at its last reference, made real where it is a
-   virtual instance whose class has a finaliser, so that its free is the
-   real object's, which runs it as CPython's dealloc does (left virtual if
-   that fails, po then with the error) */
+/* PsycoInstance_Dying: v, at its last reference, made compact where it is
+   a virtual instance whose class has a finaliser, so that its free is the
+   block's, which runs it (compact.c:final_free), or real where it can't
+   be (left virtual if that fails, po then with the error) */
 EXTERNFN void
 PsycoInstance_Dying(PsycoObject *po, vinfo_t *v);
 /* whether objects of type tp run a finaliser as they die */
