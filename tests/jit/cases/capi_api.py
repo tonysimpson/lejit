@@ -282,7 +282,11 @@ def typed_objects(n):
         out.append((capitest.tobj(d, 0) is d, capitest.tobj(d, 1),
                     capitest.tobj(None, 2), capitest.tobj(None, 3 + i)))
     v = capitest.vec(1.0, 2.0)
-    return out, type(v).__name__, sys.getrefcount(v)
+    before = sys.getrefcount(v)
+    for i in range(n):
+        v.vnorm()
+        v.vdot(1.0, i)
+    return out, type(v).__name__, sys.getrefcount(v) - before
 
 
 def typed_errors(n):
