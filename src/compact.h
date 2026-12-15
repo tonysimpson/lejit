@@ -984,5 +984,9 @@ le_compact_count(uintptr_t w)
 }
 EXTERNFN void
 Le_DECREF(uintptr_t w);
+/* the block of tagged word w, whose count compiled code took to zero,
+   freed (le_block_dealloc) */
+EXTERNFN void
+le_compact_word_freed(uintptr_t w);
 
 #endif /* LE_COMPACT_H */

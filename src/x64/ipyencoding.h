@@ -179,6 +179,12 @@ EXTERNFN code_t *
 block_decref_calling(code_t *code, PsycoObject *po, reg_t rg, bool raw,
                      le_layout_t *gen);
 #define BLOCK_META_OFFSET 8
+/* a compact word's reference in RG let go (compact.h:LE_SLOT_HOLDS): 0
+   holds none; a block with the low bit set has its count taken down, freed
+   at zero; a real object is decrefed as DEC_OB_REFCNT. Either free may run
+   Python. */
+EXTERNFN code_t *
+word_xdecref_calling(code_t *code, PsycoObject *po, reg_t rg);
 
 /* emit Py_INCREF(v) for run-time v; a block's word that may be NULL (a
    link or None's, Objects/pobject.h:psyco_link_or_none) is tested */
@@ -291,6 +297,20 @@ psyco_xdecref_rt(PsycoObject *po, vinfo_t *v)
     else
         DEC_OB_REFCNT(rg);
     END_JUMP_OF(1);
+    END_CODE
+}
+
+/* emit the release of run-time v, a compact slot's or item's word
+   (word_xdecref_calling) */
+PSY_INLINE void
+psyco_word_xdecref_rt(PsycoObject *po, vinfo_t *v)
+{
+    reg_t rg;
+    decref_may_run_python(po, v, NULL);
+    BEGIN_CODE
+    RTVINFO_IN_REG(v);
+    rg = RUNTIME_REG(v);
+    code = word_xdecref_calling(code, po, rg);
     END_CODE
 }
 

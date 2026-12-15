@@ -1002,6 +1002,42 @@ block_decref_calling(code_t *code, PsycoObject *po, reg_t rg, bool raw,
 }
 
 DEFINEFN
+code_t *
+word_xdecref_calling(code_t *code, PsycoObject *po, reg_t rg)
+{
+    char xmm_call = po->xmm_call;
+    int xmm_area = 0;
+    free_site_t fs;
+    code_t *done;
+    NEED_CC_REG(rg);
+    TEST_R_R(rg, rg);
+    BEGIN_COND_JUMP_OF(0, CC_E, true);
+    TEST_R_I(rg, LE_COMPACT_TAG);
+    BEGIN_COND_JUMP_OF(1, CC_NE, true);
+    code = decref_dealloc_calling(code, po, rg, NULL);
+    code = near_jump(code, CC_ALWAYS_TRUE, &done);
+    END_JUMP_OF(1);
+    SUB_O8_I8(rg, BLOCK_META_OFFSET - LE_COMPACT_TAG, 1);
+    BEGIN_COND_JUMP_OF(2, CC_NE, true);
+    if (xmm_live_count(po) > 0) {
+        code = xmm_save_live(po, code, &xmm_area);
+        po->xmm_call = XMM_CALL_KEPT;
+    }
+    code = free_begin(po, code, rg, true, xmm_area, &fs);
+    BEGIN_CALL_STORING(1, true);
+    CALL_SET_ARG_FROM_REG(rg, 0);
+    END_CALL_I(le_compact_word_freed);
+    code = free_end(po, code, &fs);
+    if (xmm_area > 0)
+        code = xmm_restore_live(po, code, xmm_area);
+    po->xmm_call = xmm_call;
+    END_JUMP_OF(2);
+    psyco_near_land(code, done);
+    END_JUMP_OF(0);
+    return code;
+}
+
+DEFINEFN
 void
 decref_create_new_ref(PsycoObject *po, vinfo_t *w)
 {

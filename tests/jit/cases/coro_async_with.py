@@ -492,13 +492,33 @@ def _feature(name):
         return False
     return bool(dict(lejit._core._build['features']).get(name))
 
+def _clearing_cache_drops_tags():
+    # where a looked-up class shows its version tag valid (1 << 19 of its
+    # flags, cleared by a change), whether emptying the type cache clears
+    # it too
+    class Probe(object):
+        pass
+    getattr(Probe, 'x', None)
+    if not Probe.__flags__ & (1 << 19):
+        return False
+    sys._clear_type_cache()
+    return not Probe.__flags__ & (1 << 19)
+
+
+_WITH_ASYNCIO = {
+    'warmup': (60, "asyncio's paths go on compiling for some rounds"),
+    'clear_type_cache': "asyncio's task_wakeup looks up the result of "
+                        "gather()'s future by a name made afresh each time"}
+if _clearing_cache_drops_tags():
+    _WITH_ASYNCIO['leaks'] = (
+        "emptying the type cache drops every class's version tag, so "
+        "asyncio's code compiles again in every repeat of the leak check, "
+        "and what it keeps moves the count by hundreds of blocks either way")
+
 CASES = [
     ('basics', [(4,)], {}),
     ('errors', [(0,)], {}),
-    ('with_asyncio', [(3,)],
-     {'warmup': (60, "asyncio's paths go on compiling for some rounds"),
-      'clear_type_cache': "asyncio's task_wakeup looks up the result of "
-                          "gather()'s future by a name made afresh each time"}),
+    ('with_asyncio', [(3,)], _WITH_ASYNCIO),
     ('handlers', [(0,)], {}),
     ('started', [(0,)], {}),
     ('suspended_in_handlers', [(0,)],
