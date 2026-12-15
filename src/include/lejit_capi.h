@@ -1207,14 +1207,15 @@ le_call_from_lejit(LeCFunction fn, LeObject *self, const LeValue *args,
 
 /* LeInit_<name>, which LeJIT calls with its table: 'defs', the module's
    LeMethodDef table, and its LeJIT entry in *entry, where LeJIT's table
-   is one this header knows */
+   and block layouts are this header's version; else NULL, and the module
+   runs as without LeJIT */
 #define LE_INIT(name, defs)                                              \
     __attribute__((visibility("default")))                               \
     const LeMethodDef *LeInit_##name(const LeCapi *api, LeEntry *entry); \
     __attribute__((visibility("default")))                               \
     const LeMethodDef *LeInit_##name(const LeCapi *api, LeEntry *entry)  \
     {                                                                    \
-        if (api == NULL || api->version < LE_CAPI_VERSION)               \
+        if (api == NULL || api->version != LE_CAPI_VERSION)              \
             return NULL;                                                 \
         Le_api = api;                                                    \
         *entry = le_call_from_lejit;                                     \
