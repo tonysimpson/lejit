@@ -4637,6 +4637,24 @@ DEFINEVAR int psyco_frames_exposed = 0;
 static int
 root_lasti(PyFrameObject *frame);
 
+/* The place a frame shows at 'lasti', a record's (an instruction's last
+   unit, psyco_call_lasti): the instruction itself, not its last cache,
+   as ceval shows a frame in a call with a frame-evaluation hook
+   installed. The caches PyCode_GetCode gives are zero (bytecode.h:
+   le_prev). */
+static int
+shown_lasti(PyFrameObject *f, int lasti)
+{
+    le_code_t c;
+    if (lasti <= 0)
+        return lasti;
+    c = le_code(le_pyframe_code(f));
+    while (lasti > 0 && lasti < c.size && le_op(c, lasti) == 0 &&
+           le_arg(c, lasti) == 0)
+        lasti -= LE_UNIT;
+    return lasti;
+}
+
 static int
 view_sync(PyFrameObject *f, int what)
 {
@@ -4648,14 +4666,14 @@ view_sync(PyFrameObject *f, int what)
     if (f->f_trace != NULL)
         what &= ~VIEW_PLACE;
     if ((what & VIEW_PLACE) && (lv = live_level(f)) != NULL) {
-        if ((lasti = kept_lasti(lv)) >= 0)
+        if ((lasti = shown_lasti(f, kept_lasti(lv))) >= 0)
             le_frame_set_lasti(le_frame_of(f), le_lasti_of(lasti));
     }
     else if ((what & VIEW_PLACE) && runs_compiled(f))
-        lasti = root_lasti(f);
+        lasti = shown_lasti(f, root_lasti(f));
     else if ((what & VIEW_PLACE) &&
              (is_noted(f) ? noted_running(f, &v) : kept_paused(f, &v)) &&
-             (lasti = v.lasti) >= 0)
+             (lasti = shown_lasti(f, v.lasti)) >= 0)
         le_frame_set_lasti(le_frame_of(f), le_lasti_of(lasti));
     if (!(what & VIEW_LOCALS) || runs_compiled(f))
         return lasti;
