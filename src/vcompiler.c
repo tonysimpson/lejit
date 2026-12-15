@@ -199,6 +199,10 @@ DEFINEFN
 void
 vinfo_release(vinfo_t *vi, PsycoObject *po)
 {
+    /* a virtual instance whose class has a finaliser is made real as it
+       dies, and let go of as a real object, so CPython's dealloc runs it */
+    if (po != NULL && is_virtualtime(vi->source))
+        PsycoInstance_Dying(po, vi);
     switch (gettime(vi->source)) {
         case RunTime:
             if (po != NULL) {

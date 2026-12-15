@@ -25,7 +25,7 @@ def shown(f, name):
 
 
 class Spy:
-    # a class with __del__ is never compact: it stays real
+    # made real as it dies, so its __del__ runs on a real object
     def __del__(self):
         f = sys._getframe(1)
         SEEN.append((f.f_code.co_name,) +

@@ -2331,8 +2331,22 @@ cimpl_type_lookup_changed(PyTypeObject *tp, PyObject *name, PyObject *descr)
    which re-arms it if they still do, so a change the facts don't depend on
    (a new method) leaves that code alone. Whether the facts held is
    recorded when first seen, as Psyco_TypeLookup records the attribute, so
-   a replay decides what the first compile did. */
+   a replay decides what the first compile did. Whether the class has a
+   finaliser is recorded with it (Py_Ellipsis for held with one, Py_True
+   without), and counts as one of the facts: a virtual instance's free is
+   compiled for it (PsycoInstance_Dying), so a class that gains or loses
+   __del__ no longer passes the guard of code compiled before. */
 static PyObject *template_name;
+
+/* the template's facts about tp as recorded first: whether they hold,
+   and the finaliser's presence */
+static PyObject *
+template_state(PyTypeObject *tp, psyco_template_t *t)
+{
+    if (!t->facts(tp))
+        return Py_False;
+    return PSYCO_TYPE_FINALISES(tp) ? Py_Ellipsis : Py_True;
+}
 
 static void
 template_arm(PyTypeObject *tp, load_guard_t *g)
@@ -2347,7 +2361,8 @@ cimpl_template_changed(PyTypeObject *tp, psyco_template_t *t)
 {
     load_guard_t *g = load_guard(tp, template_name, (PyObject *)t, false);
     LE_STAT(psyco_stat_load_type_changes++);
-    if (g != NULL && t->facts(tp)) {
+    if (g != NULL &&
+        template_state(tp, t) == psyco_record_find(&t->seen, tp)) {
         template_arm(tp, g);
         LE_STAT(psyco_stat_load_repairs++);
     }
@@ -2360,10 +2375,12 @@ Psyco_TemplateGuard(PsycoObject *po, PyTypeObject *tp, psyco_template_t *t)
     PyObject **rec = psyco_record(&t->seen, tp);
     load_guard_t *g;
     condition_code_t cc;
-    bool now = t->facts(tp);
+    PyObject *state = template_state(tp, t);
+    bool now = state == *rec;
     if (*rec == NULL) {
-        *rec = now ? Py_True : Py_False;
+        *rec = state;
         Py_INCREF(*rec);
+        now = state != Py_False;
     }
     if (*rec == Py_False)
         return 0;
@@ -4244,14 +4261,16 @@ layout_name(PyTypeObject *tp, int s);
    'slots' (n of them, in the order set) given 'name' as CPython's store
    would give it them: an instance of the class, made as object.__new__
    makes it, takes those attributes, in that order, then 'name', through
-   CPython's own store, and is dropped. Not for a class with a finaliser,
-   nor one object.__new__ refuses (an abstract class). */
+   CPython's own store, and is dropped, its class's finaliser put aside
+   meanwhile, as it never lived. Not for a class with a C tp_del, nor one
+   object.__new__ refuses (an abstract class). */
 static void
 class_keys_grow(PyTypeObject *tp, const int *slots, int n, PyObject *name)
 {
     PyObject *type, *value, *tb, *args, *scratch;
+    destructor finalize = tp->tp_finalize;
     int i;
-    if (tp->tp_finalize != NULL || tp->tp_del != NULL)
+    if (tp->tp_del != NULL)
         return;
     PyErr_Fetch(&type, &value, &tb);
     args = PyTuple_New(0);
@@ -4264,7 +4283,10 @@ class_keys_grow(PyTypeObject *tp, const int *slots, int n, PyObject *name)
                 break;
         if (i == n)
             PyObject_GenericSetAttr(scratch, name, Py_None);
+        /* its dealloc runs no Python: it holds only None */
+        tp->tp_finalize = NULL;
         Py_DECREF(scratch);
+        tp->tp_finalize = finalize;
     }
     PyErr_Clear();
     PyErr_Restore(type, value, tb);
@@ -5156,9 +5178,11 @@ static PyTypeObject *plain_class;
    making one real is the allocation and its attributes, and dropping one
    unmade runs no other C; attribute access is the generic one, which
    compiled loads and stores do, or __getattr__, __getattribute__,
-   __setattr__ or __delattr__ defined in Python, which they call; no finaliser
-   or __del__ would run when it dies; its attributes live where heap_setattr
-   stores them; and its instances can be made (not abstract). */
+   __setattr__ or __delattr__ defined in Python, which they call; a __del__
+   (tp_finalize) runs from the real object it is made as when it dies
+   (PsycoInstance_Dying, compact.c:free_block), and no C tp_del; its attributes
+   live where heap_setattr stores them; and its instances can be made (not
+   abstract). */
 DEFINEFN
 bool
 PsycoInstance_TemplateOk(PyTypeObject *tp)
@@ -5212,7 +5236,7 @@ PsycoInstance_TemplateOk(PyTypeObject *tp)
          tp->tp_getattro != psyco_slot_tp_getattro) ||
         (tp->tp_setattro != PyObject_GenericSetAttr &&
          tp->tp_setattro != psyco_slot_tp_setattro) ||
-        tp->tp_finalize != NULL || tp->tp_del != NULL ||
+        tp->tp_del != NULL ||
         !(members || tp->tp_dictoffset > 0 || has_managed_values(tp)) ||
         tp->tp_mro == NULL || !PyTuple_Check(tp->tp_mro))
         return false;
@@ -5458,6 +5482,19 @@ PsycoInstance_Released(vinfo_t *v)
         v->array->items[i] = v->array->items[j];
         v->array->items[j] = a;
     }
+}
+
+DEFINEFN
+void
+PsycoInstance_Dying(PsycoObject *po, vinfo_t *v)
+{
+    if (!PsycoInstance_IsVirtual(v) || !PSYCO_TYPE_FINALISES(instance_type(v)))
+        return;
+    /* held while it is made, so nothing made lets go of it again */
+    v->refcount = 1;
+    (void)compute_vinfo(v, po);
+    extra_assert(v->refcount == 1);
+    v->refcount = 0;
 }
 
 DEFINEFN
@@ -9220,7 +9257,9 @@ instance_take(PyObject *o)
     int top = 0;
     le_layout_t *layout;
     le_compact_t *c;
-    if (Py_REFCNT(o) != 1 || !PsycoInstance_TemplateOk(tp) || class_full(tp) ||
+    /* one with a finaliser stays real: it may have run already */
+    if (Py_REFCNT(o) != 1 || !PsycoInstance_TemplateOk(tp) ||
+        PSYCO_TYPE_FINALISES(tp) || class_full(tp) ||
         (tp->tp_weaklistoffset != 0 &&
          *(PyObject **)((char *)o + tp->tp_weaklistoffset) != NULL))
         return NULL;
@@ -10781,7 +10820,7 @@ PsycoCompact_RawBlock(vinfo_t *v)
     /* a block of a type that takes weakrefs may run their callbacks as
        it dies */
     if (l == NULL || ((uintptr_t)l & LE_COMPACT_TAG) || l->raw == 0 ||
-        l->tp->tp_weaklistoffset != 0)
+        l->tp->tp_weaklistoffset != 0 || PSYCO_TYPE_FINALISES(l->tp))
         return NULL;
     return v->array->items[iCOMPACT_BLOCK];
 }

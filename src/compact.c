@@ -573,8 +573,7 @@ static bool
 block_death_seen(le_compact_t *c)
 {
     le_layout_t *l = LAYOUT_OF(c);
-    return l->ops != NULL || l->tp->tp_finalize != NULL ||
-           l->tp->tp_del != NULL || weak_listed(c);
+    return l->ops != NULL || PSYCO_TYPE_FINALISES(l->tp) || weak_listed(c);
 }
 
 /* whether a dict CPython makes is tracked only once it holds a value the
@@ -3097,8 +3096,10 @@ free_block(le_compact_t *c)
         le_layout_t *l = LAYOUT_OF(b);
         const le_storage_t *st = l->storage;
         uint32_t left = l->refs;
-        if (l->ops != NULL) {
-            /* closed as its last reference goes, then freed */
+        if (l->ops != NULL || PSYCO_TYPE_FINALISES(l->tp)) {
+            /* closed as its last reference goes, then freed; one whose
+               class has a finaliser made real then, which runs it
+               (final_free) */
             close_later(b);
             goto next;
         }
@@ -3168,6 +3169,31 @@ close_own(le_compact_t *c, le_layout_t *l)
 static void
 free_holding(le_compact_t *c);
 
+/* block c, not made real, held by the free as it died (close_later), its
+   class with a finaliser: made real and let go of, so that CPython's
+   dealloc runs the finaliser on the real object as it runs it on any of
+   its own, once, and keeps the object where that resurrects it; where it
+   can't be made (no memory), an unraisable error, and it is kept. The
+   blocks it holds are made real with it, and so may be blocks something
+   else holds too, while C code that let go of c runs: as any finaliser
+   could, as C code makes blocks real, which compiled code finds at its
+   next check of their heads. */
+static void
+final_free(le_compact_t *c)
+{
+    PyObject *r = le_compact_real(c);
+    if (r == NULL) {
+        PyErr_WriteUnraisable(NULL);
+        return;
+    }
+    LE_VERIFY(c->meta == 1 ? (void)0
+                           : Py_FatalError("lejit: a block taken as it was "
+                                           "made real to finalise"));
+    c->meta = 0;
+    real_gone(c);
+    Py_DECREF(r);
+}
+
 /* block c, not made real, held by the free as it died with weakrefs
    (close_later): their callbacks run (weak_close), then it is freed */
 static void
@@ -3197,6 +3223,8 @@ free_holding(le_compact_t *c)
                 real_gone(b);
             else if (LAYOUT_OF(b)->ops != NULL)
                 close_own(b, LAYOUT_OF(b));
+            else if (PSYCO_TYPE_FINALISES(LAYOUT_OF(b)->tp))
+                final_free(b);
             else
                 weak_free(b);
         }
@@ -3224,7 +3252,7 @@ le_block_dealloc(le_compact_t *c)
         return;
     }
     l = LAYOUT_OF(c);
-    if (l->raw == 0 || weak_listed(c)) {
+    if (l->raw == 0 || weak_listed(c) || PSYCO_TYPE_FINALISES(l->tp)) {
         free_holding(c);
         return;
     }
@@ -7388,8 +7416,9 @@ le_verify_item(le_compact_t *c, long i, const char *op)
     Py_ssize_t n;
     if (why != NULL)
         fail(op, c, NULL, "block %s", why);
+    /* made real by a finaliser the old item's free ran */
     if (c->head & LE_COMPACT_TAG)
-        fail(op, c, NULL, "item %ld of a block made real", i);
+        return;
     l = LAYOUT_OF(c);
     if (l->ops != NULL || l->storage->slots || block_runs(c, l, run) < 2)
         fail(op, c, NULL, "item %ld of a block with no items", i);
