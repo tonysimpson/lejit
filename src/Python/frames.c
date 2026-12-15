@@ -8844,13 +8844,13 @@ class_set(PyObject *self, PyObject *value, void *closure)
    once and relies on it until the path ends, across calls and frees
    (pobject.c:type_changed). Where CPython has type watchers, a change to a
    class it watches while the class has a valid version tag, from Python or
-   from C (PyType_Modified, a base's change reaching it), tells LeJIT, which
-   hands every compiled frame and paused body to ceval as a __class__
-   assignment does. A class with no valid tag tells no one, but then no
-   path relies on it: its first check fails. Each path's first check of
-   the class is a spot (pobject.c:class_spot_or_check), made a jump here
-   to where the path goes on with the class changed, so code entered later
-   never relies on the old state. */
+   from C (PyType_Modified, a base's change reaching it), tells LeJIT. Each
+   path's first check of the class is a spot (pobject.c:
+   class_spot_or_check), made a jump here to where the path goes on with
+   the class changed, so code entered later never relies on the old state;
+   where a spot trips, every compiled frame and paused body goes to ceval
+   as a __class__ assignment sends them. A class with no valid tag tells no
+   one, but then no path relies on it: its first check fails. */
 #if LE_HAS_TYPE_WATCHERS
 DEFINEVAR int le_class_watcher = -1;
 
@@ -8922,12 +8922,14 @@ class_changed(PyTypeObject *tp)
         return 0;
 #endif
 #if LE_CLASS_SPOTS
-    /* a class that changed too often has no path relying on it once its
-       last spots are tripped (pobject.c:class_watched), and needs watching
-       no more */
-    if (!le_class_spots_trip(tp) &&
-        le_class_spot_trips(tp) >= LE_GLOBAL_SPOT_TRIPS) {
-        PyType_Unwatch(le_class_watcher, (PyObject *)tp);
+    /* a path relies on the class only past a spot of it, listed until it
+       trips: with none listed, no frame relies on the old state, as those
+       past a spot were handed off when it tripped and later ones take its
+       jump. A class that changed too often gets no spots again
+       (pobject.c:class_watched), and needs watching no more */
+    if (!le_class_spots_trip(tp)) {
+        if (le_class_spot_trips(tp) >= LE_GLOBAL_SPOT_TRIPS)
+            PyType_Unwatch(le_class_watcher, (PyObject *)tp);
         return 0;
     }
 #endif
