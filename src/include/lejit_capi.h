@@ -91,7 +91,7 @@ typedef long (*LeEntry)(LeCFunction fn, LeObject *self, const LeValue *args,
    (LE_VALUE_...), borrowed. The version covers the table and the block
    layouts mirrored below: an extension built for another version runs as
    without LeJIT until it is rebuilt. */
-#define LE_CAPI_VERSION 3
+#define LE_CAPI_VERSION 4
 typedef struct {
     int version;
     /* an empty dict, its keys learnt per 'site' */
@@ -209,6 +209,51 @@ enum {
 #define LE_HEAD_REAL_MASK ((((uintptr_t)1 << 48) - 1) & ~(uintptr_t)15)
 #define LE_DICT_EMPTY_INDEX (-1)
 #define LE_DICT_PERTURB_SHIFT 5
+
+/* A typed function's result: its value and its kind (LE_VALUE_...), an
+   error where it raised. Returned in two registers. */
+typedef struct {
+    union {
+        int64_t i;
+        double d;
+        LeObject *o;
+    } value;
+    intptr_t kind;
+} LeResult;
+
+/* the type of a typed function's parameter or result: an int64 (C long or
+   long long), a C int, a double, or an LeObject * */
+enum {
+    LE_TYPE_OBJECT = LE_VALUE_OBJECT,
+    LE_TYPE_INT64 = LE_VALUE_INT64,
+    LE_TYPE_DOUBLE = LE_VALUE_DOUBLE,
+    LE_TYPE_INT
+};
+/* what a typed function takes first: nothing, its module, an instance */
+enum { LE_SELF_NONE, LE_SELF_MODULE, LE_SELF_INSTANCE };
+
+/* A typed function as LeJIT learns it: its CPython entry (the
+   PyMethodDef's ml_meth), its LeJIT entry (the function's own signature,
+   called in compact mode), the types of its 'nargs' parameters after
+   'self', and its result's */
+typedef struct {
+    void *cpython;
+    void *lejit;
+    const unsigned char *types;
+    int nargs;
+    int result;
+    int self;
+    int unused;
+} LeTypedDef;
+
+/* What LeInit_<name> gives LeJIT: its LeJIT entry for LeValue functions,
+   its LeMethodDef table (or NULL), and its typed functions */
+typedef struct {
+    LeEntry entry;
+    const LeMethodDef *defs;
+    const LeTypedDef *typed;
+    Py_ssize_t ntyped;
+} LeModule;
 
 #ifndef LE_CAPI_TYPES_ONLY
 
@@ -1205,21 +1250,383 @@ le_call_from_lejit(LeCFunction fn, LeObject *self, const LeValue *args,
         return Le_CallFromPython(fn, self, args, nargs);         \
     }
 
-/* LeInit_<name>, which LeJIT calls with its table: 'defs', the module's
-   LeMethodDef table, and its LeJIT entry in *entry, where LeJIT's table
-   and block layouts are this header's version; else NULL, and the module
-   runs as without LeJIT */
-#define LE_INIT(name, defs)                                              \
-    __attribute__((visibility("default")))                               \
-    const LeMethodDef *LeInit_##name(const LeCapi *api, LeEntry *entry); \
-    __attribute__((visibility("default")))                               \
-    const LeMethodDef *LeInit_##name(const LeCapi *api, LeEntry *entry)  \
-    {                                                                    \
-        if (api == NULL || api->version != LE_CAPI_VERSION)              \
-            return NULL;                                                 \
-        Le_api = api;                                                    \
-        *entry = le_call_from_lejit;                                     \
-        return defs;                                                     \
+/*** Typed functions ***
+
+   A function with C parameters and a C result, declared before its
+   definition, which the compiler checks against the declaration:
+
+       LE_FUNC(double, dist, double, double);
+       static LE_RESULT(double)
+       dist(double x, double y)
+       {
+           LE_RETURN(sqrt(x * x + y * y));
+       }
+
+   LE_FUNC(R, name, types...) takes no self; LE_MODULE_FUNC(R, name,
+   types...) takes the module first, an LeObject * not listed;
+   LE_METHOD(R, name, Self *, types...) takes the instance first, of its
+   type's own struct. Types (up to six): int64_t (long, long long), int,
+   double, LeObject * (borrowed); the result's the same (an LeObject * a
+   new reference). Any other is a compile error. The body ends with
+   LE_RETURN(v), LE_RAISE(exc, msg) or LE_RAISE_CURRENT(); a plain return
+   doesn't compile. LE_RETURN's number is converted to the result type as
+   C's return converts it.
+
+   The declaration makes two entries: the CPython entry, which converts
+   its arguments as CPython's converters do (PyFloat_AsDouble,
+   PyLong_AsLong, ...) and calls the function in real mode, put in a
+   PyMethodDef table by LE_PYMETHOD(name, doc); and the LeJIT entry, of
+   the function's own signature, which compiled code calls directly, with
+   numbers in registers, in compact mode, where it has at most five
+   parameters after its self (else it calls the CPython entry). LE_INIT
+   gives LeJIT every typed function of the extension. */
+
+/* the result type: one for every R, which R only checks */
+extern LeResult le_result_type;
+#define LE_RESULT(R)                            \
+    __typeof__(_Generic((R *)0,                 \
+                   long *: le_result_type,      \
+                   long long *: le_result_type, \
+                   int *: le_result_type,       \
+                   double *: le_result_type,    \
+                   LeObject **: le_result_type))
+
+static inline LeResult
+le_result_int64(int64_t i)
+{
+    LeResult r;
+    r.value.i = i;
+    r.kind = LE_VALUE_INT64;
+    return r;
+}
+
+static inline LeResult
+le_result_double(double d)
+{
+    LeResult r;
+    r.value.d = d;
+    r.kind = LE_VALUE_DOUBLE;
+    return r;
+}
+
+/* o's reference is the result's; a raw value's number is; NULL an error
+   (the exception set) */
+static inline LeResult
+le_result_object(LeObject *o)
+{
+    LeValue v = LeValue_Object(o);
+    LeResult r;
+    r.value.i = v.u.i;
+    r.kind = v.kind;
+    return r;
+}
+
+static inline LeResult
+le_result_error(void)
+{
+    LeResult r;
+    r.value.i = 0;
+    r.kind = LE_VALUE_ERROR;
+    return r;
+}
+
+#define LE_RETURN(v)                  \
+    return _Generic((v),              \
+        double: le_result_double,     \
+        float: le_result_double,      \
+        LeObject *: le_result_object, \
+        default: le_result_int64)(v)
+#define LE_RAISE(exc, msg)             \
+    do {                               \
+        PyErr_SetString((exc), (msg)); \
+        return le_result_error();      \
+    } while (0)
+/* the exception set already, as by a failed read or converter */
+#define LE_RAISE_CURRENT() return le_result_error()
+
+/* r as a real object, a new reference; NULL with an exception */
+static inline PyObject *
+le_result_py(LeResult r)
+{
+    LeValue v;
+    v.kind = r.kind;
+    v.u.i = r.value.i;
+    return LeValue_AsPyObject(v);
+}
+
+/* r as a function of result type 'type' gives it: a number converted
+   to its type as C's return converts it */
+static inline LeResult
+le_result_as(int type, LeResult r)
+{
+    if (type == LE_TYPE_DOUBLE && r.kind == LE_VALUE_INT64) {
+        r.value.d = (double)r.value.i;
+        r.kind = LE_VALUE_DOUBLE;
+    }
+    else if (type != LE_TYPE_DOUBLE && type != LE_TYPE_OBJECT &&
+             r.kind == LE_VALUE_DOUBLE) {
+        r.value.i = (int64_t)r.value.d;
+        r.kind = LE_VALUE_INT64;
+    }
+    if (type == LE_TYPE_INT && r.kind == LE_VALUE_INT64)
+        r.value.i = (int)r.value.i;
+    return r;
+}
+
+/* the code of type T, a compile error for any other */
+#define LE__TYPE(T)                 \
+    _Generic((T *)0,                \
+        long *: LE_TYPE_INT64,      \
+        long long *: LE_TYPE_INT64, \
+        int *: LE_TYPE_INT,         \
+        double *: LE_TYPE_DOUBLE,   \
+        LeObject **: LE_TYPE_OBJECT)
+/* the kind of value a function of result type R returns */
+#define LE__RESULT(R)                \
+    _Generic((R *)0,                 \
+        long *: LE_VALUE_INT64,      \
+        long long *: LE_VALUE_INT64, \
+        int *: LE_VALUE_INT64,       \
+        double *: LE_VALUE_DOUBLE,   \
+        LeObject **: LE_VALUE_OBJECT)
+
+/* argument o converted as CPython's converter for the type of *out: 0,
+   or -1 with its exception */
+static inline int
+le_conv_long(PyObject *o, long *out)
+{
+    *out = PyLong_AsLong(o);
+    return *out == -1 && PyErr_Occurred() ? -1 : 0;
+}
+
+static inline int
+le_conv_long_long(PyObject *o, long long *out)
+{
+    *out = PyLong_AsLongLong(o);
+    return *out == -1 && PyErr_Occurred() ? -1 : 0;
+}
+
+static inline int
+le_conv_int(PyObject *o, int *out)
+{
+    long x = PyLong_AsLong(o);
+    if (x == -1 && PyErr_Occurred())
+        return -1;
+    if (x > INT_MAX || x < INT_MIN) {
+        PyErr_SetString(PyExc_OverflowError,
+                        "Python int too large to convert to C int");
+        return -1;
+    }
+    *out = (int)x;
+    return 0;
+}
+
+static inline int
+le_conv_double(PyObject *o, double *out)
+{
+    *out = PyFloat_AsDouble(o);
+    return *out == -1.0 && PyErr_Occurred() ? -1 : 0;
+}
+
+static inline int
+le_conv_object(PyObject *o, LeObject **out)
+{
+    *out = o;
+    return 0;
+}
+
+#define LE__CONV(i)                                           \
+    if (_Generic(&a##i,                                       \
+            long *: le_conv_long,                             \
+            long long *: le_conv_long_long,                   \
+            int *: le_conv_int,                               \
+            double *: le_conv_double,                         \
+            LeObject **: le_conv_object)(args[i], &a##i) < 0) \
+        return NULL;
+
+/* the CPython entry's count check, as Argument Clinic words it */
+static inline int
+le_check_nargs(const char *name, Py_ssize_t nargs, Py_ssize_t n)
+{
+    if (nargs == n)
+        return 0;
+    PyErr_Format(PyExc_TypeError, "%.200s expected %zd argument%s, got %zd",
+                 name, n, n == 1 ? "" : "s", nargs);
+    return -1;
+}
+
+/* per count of parameters: their declarations (first or after self),
+   names, types and conversions */
+#define LE__COUNT(...) LE__COUNT_(x, ##__VA_ARGS__, 6, 5, 4, 3, 2, 1, 0)
+#define LE__COUNT_(x, a, b, c, d, e, f, n, ...) n
+#define LE__CAT(a, b) LE__CAT_(a, b)
+#define LE__CAT_(a, b) a##b
+#define LE__EACH(what, ...) LE__CAT(what, LE__COUNT(__VA_ARGS__))(__VA_ARGS__)
+
+#define LE__PARAMS0() void
+#define LE__PARAMS1(t0) t0 a0
+#define LE__PARAMS2(t0, t1) t0 a0, t1 a1
+#define LE__PARAMS3(t0, t1, t2) t0 a0, t1 a1, t2 a2
+#define LE__PARAMS4(t0, t1, t2, t3) t0 a0, t1 a1, t2 a2, t3 a3
+#define LE__PARAMS5(t0, t1, t2, t3, t4) t0 a0, t1 a1, t2 a2, t3 a3, t4 a4
+#define LE__PARAMS6(t0, t1, t2, t3, t4, t5) \
+    t0 a0, t1 a1, t2 a2, t3 a3, t4 a4, t5 a5
+#define LE__MORE0()
+#define LE__MORE1(...) , LE__PARAMS1(__VA_ARGS__)
+#define LE__MORE2(...) , LE__PARAMS2(__VA_ARGS__)
+#define LE__MORE3(...) , LE__PARAMS3(__VA_ARGS__)
+#define LE__MORE4(...) , LE__PARAMS4(__VA_ARGS__)
+#define LE__MORE5(...) , LE__PARAMS5(__VA_ARGS__)
+#define LE__MORE6(...) , LE__PARAMS6(__VA_ARGS__)
+#define LE__NAMES0()
+#define LE__NAMES1(...) a0
+#define LE__NAMES2(...) a0, a1
+#define LE__NAMES3(...) a0, a1, a2
+#define LE__NAMES4(...) a0, a1, a2, a3
+#define LE__NAMES5(...) a0, a1, a2, a3, a4
+#define LE__NAMES6(...) a0, a1, a2, a3, a4, a5
+#define LE__ANAMES0()
+#define LE__ANAMES1(...) , a0
+#define LE__ANAMES2(...) , a0, a1
+#define LE__ANAMES3(...) , a0, a1, a2
+#define LE__ANAMES4(...) , a0, a1, a2, a3
+#define LE__ANAMES5(...) , a0, a1, a2, a3, a4
+#define LE__ANAMES6(...) , a0, a1, a2, a3, a4, a5
+#define LE__TYPES0() 0
+#define LE__TYPES1(t0) LE__TYPE(t0)
+#define LE__TYPES2(t0, ...) LE__TYPE(t0), LE__TYPES1(__VA_ARGS__)
+#define LE__TYPES3(t0, ...) LE__TYPE(t0), LE__TYPES2(__VA_ARGS__)
+#define LE__TYPES4(t0, ...) LE__TYPE(t0), LE__TYPES3(__VA_ARGS__)
+#define LE__TYPES5(t0, ...) LE__TYPE(t0), LE__TYPES4(__VA_ARGS__)
+#define LE__TYPES6(t0, ...) LE__TYPE(t0), LE__TYPES5(__VA_ARGS__)
+#define LE__DECLS0()
+#define LE__DECLS1(t0) t0 a0;
+#define LE__DECLS2(t0, t1) \
+    t0 a0;                 \
+    t1 a1;
+#define LE__DECLS3(t0, t1, t2) \
+    t0 a0;                     \
+    t1 a1;                     \
+    t2 a2;
+#define LE__DECLS4(t0, t1, t2, t3) \
+    t0 a0;                         \
+    t1 a1;                         \
+    t2 a2;                         \
+    t3 a3;
+#define LE__DECLS5(t0, t1, t2, t3, t4) \
+    t0 a0;                             \
+    t1 a1;                             \
+    t2 a2;                             \
+    t3 a3;                             \
+    t4 a4;
+#define LE__DECLS6(t0, t1, t2, t3, t4, t5) \
+    t0 a0;                                 \
+    t1 a1;                                 \
+    t2 a2;                                 \
+    t3 a3;                                 \
+    t4 a4;                                 \
+    t5 a5;
+#define LE__CONVS0()
+#define LE__CONVS1(...) LE__CONV(0)
+#define LE__CONVS2(...) LE__CONV(0) LE__CONV(1)
+#define LE__CONVS3(...) LE__CONV(0) LE__CONV(1) LE__CONV(2)
+#define LE__CONVS4(...) LE__CONV(0) LE__CONV(1) LE__CONV(2) LE__CONV(3)
+#define LE__CONVS5(...) \
+    LE__CONV(0) LE__CONV(1) LE__CONV(2) LE__CONV(3) LE__CONV(4)
+#define LE__CONVS6(...) \
+    LE__CONV(0) LE__CONV(1) LE__CONV(2) LE__CONV(3) LE__CONV(4) LE__CONV(5)
+
+#define LE__UNPAREN(x) LE__UNPAREN_ x
+#define LE__UNPAREN_(...) __VA_ARGS__
+
+/* the prototype, then the LeJIT entry, the CPython entry and the record
+   LE_INIT finds in the extension's section le_typed. 'params' is the
+   parameter list, 'lcall' and 'pcall' the arguments the entries pass, in
+   parentheses. */
+#define LE__TYPED(R, name, selfkind, params, lcall, pcall, ...)               \
+    static LE_RESULT(R) name(LE__UNPAREN(params));                            \
+    static LeResult le_lejit_##name(LE__UNPAREN(params))                      \
+    {                                                                         \
+        int mode = le_mode;                                                   \
+        LeResult r;                                                           \
+        le_mode = 1;                                                          \
+        r = name(LE__UNPAREN(lcall));                                         \
+        le_mode = mode;                                                       \
+        return le_result_as(LE__TYPE(R), r);                                  \
+    }                                                                         \
+    static PyObject *le_cpython_##name(PyObject *self, PyObject *const *args, \
+                                       Py_ssize_t nargs)                      \
+    {                                                                         \
+        int mode = le_mode;                                                   \
+        LeResult r;                                                           \
+        LE__EACH(LE__DECLS, __VA_ARGS__)                                      \
+        (void)self;                                                           \
+        (void)args;                                                           \
+        if (le_check_nargs(#name, nargs, LE__COUNT(__VA_ARGS__)) < 0)         \
+            return NULL;                                                      \
+        LE__EACH(LE__CONVS, __VA_ARGS__)                                      \
+        le_mode = 0;                                                          \
+        r = name(LE__UNPAREN(pcall));                                         \
+        le_mode = mode;                                                       \
+        return le_result_py(le_result_as(LE__TYPE(R), r));                    \
+    }                                                                         \
+    static const unsigned char le_types_##name[] = {                          \
+        LE__EACH(LE__TYPES, __VA_ARGS__)};                                    \
+    static const LeTypedDef le_typed_##name __attribute__((                   \
+        used, section("le_typed"), aligned(8))) = {(void *)le_cpython_##name, \
+                                                   (void *)le_lejit_##name,   \
+                                                   le_types_##name,           \
+                                                   LE__COUNT(__VA_ARGS__),    \
+                                                   LE__RESULT(R),             \
+                                                   selfkind,                  \
+                                                   0}
+
+#define LE_FUNC(R, name, ...)                                             \
+    LE__TYPED(R, name, LE_SELF_NONE, (LE__EACH(LE__PARAMS, __VA_ARGS__)), \
+              (LE__EACH(LE__NAMES, __VA_ARGS__)),                         \
+              (LE__EACH(LE__NAMES, __VA_ARGS__)), ##__VA_ARGS__)
+#define LE_MODULE_FUNC(R, name, ...)                             \
+    LE__TYPED(R, name, LE_SELF_MODULE,                           \
+              (LeObject * self LE__EACH(LE__MORE, __VA_ARGS__)), \
+              (self LE__EACH(LE__ANAMES, __VA_ARGS__)),          \
+              (self LE__EACH(LE__ANAMES, __VA_ARGS__)), ##__VA_ARGS__)
+#define LE_METHOD(R, name, Self, ...)                      \
+    LE__TYPED(R, name, LE_SELF_INSTANCE,                   \
+              (Self self LE__EACH(LE__MORE, __VA_ARGS__)), \
+              (self LE__EACH(LE__ANAMES, __VA_ARGS__)),    \
+              ((Self)self LE__EACH(LE__ANAMES, __VA_ARGS__)), ##__VA_ARGS__)
+
+/* the PyMethodDef of typed function 'name', for a module's or a type's
+   table */
+#define LE_PYMETHOD(name, doc) \
+    {#name, (PyCFunction)(void (*)(void))le_cpython_##name, METH_FASTCALL, doc}
+
+/* the extension's typed functions, its section le_typed */
+extern const LeTypedDef __start_le_typed[]
+    __attribute__((weak, visibility("hidden")));
+extern const LeTypedDef __stop_le_typed[]
+    __attribute__((weak, visibility("hidden")));
+
+/* LeInit_<name>, which LeJIT calls with its table: 1 with the module's
+   LeJIT entry, its LeMethodDef table 'table' (or NULL) and its typed
+   functions in *m, where LeJIT's table and block layouts are this
+   header's version; else 0, and the module runs as without LeJIT */
+#define LE_INIT(name, table)                                  \
+    __attribute__((visibility("default"))) int LeInit_##name( \
+        const LeCapi *api, LeModule *m);                      \
+    __attribute__((visibility("default"))) int LeInit_##name( \
+        const LeCapi *api, LeModule *m)                       \
+    {                                                         \
+        if (api == NULL || api->version != LE_CAPI_VERSION)   \
+            return 0;                                         \
+        Le_api = api;                                         \
+        m->entry = le_call_from_lejit;                        \
+        m->defs = (table);                                    \
+        m->typed = __start_le_typed;                          \
+        m->ntyped = __start_le_typed == NULL                  \
+                        ? 0                                   \
+                        : __stop_le_typed - __start_le_typed; \
+        return 1;                                             \
     }
 
 #endif /* LE_CAPI_TYPES_ONLY */

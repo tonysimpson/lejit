@@ -429,29 +429,212 @@ LE_PYFUNCTION(add, add_le)
 LE_PYFUNCTION(copy, copy_le)
 LE_PYFUNCTION(call, call_le)
 
+/* typed functions */
+
+LE_FUNC(double, dist, double, double);
+static LE_RESULT(double) dist(double x, double y)
+{
+    LE_RETURN(sqrt(x * x + y * y));
+}
+
+LE_MODULE_FUNC(int64_t, tadd, int64_t, int64_t);
+static LE_RESULT(int64_t) tadd(LeObject *module, int64_t a, int64_t b)
+{
+    (void)module;
+    LE_RETURN(a + b);
+}
+
+LE_FUNC(int, tclamp, int, int);
+static LE_RESULT(int) tclamp(int x, int hi) { LE_RETURN(x > hi ? hi : x); }
+
+/* an int returned from a double function, a double from an int one */
+LE_FUNC(double, thalf, int64_t);
+static LE_RESULT(double) thalf(int64_t x)
+{
+    if (x % 2 == 0)
+        LE_RETURN(x / 2);
+    LE_RETURN(x / 2.0);
+}
+
+LE_FUNC(int64_t, ttrunc, double);
+static LE_RESULT(int64_t) ttrunc(double x) { LE_RETURN(x); }
+
+LE_FUNC(double, troot, double);
+static LE_RESULT(double) troot(double x)
+{
+    if (x < 0)
+        LE_RAISE(PyExc_ValueError, "negative");
+    LE_RETURN(sqrt(x));
+}
+
+LE_FUNC(double, tfield, LeObject *, LeObject *);
+static LE_RESULT(double) tfield(LeObject *d, LeObject *key)
+{
+    LeObject *v = LeDict_GetItem(d, key);
+    double x;
+    if (v == NULL)
+        LE_RAISE_CURRENT();
+    x = LeObject_AsDouble(v);
+    if (x == -1.0 && PyErr_Occurred())
+        LE_RAISE_CURRENT();
+    LE_RETURN(x);
+}
+
+/* a new dict, or its argument back, or a number as an object */
+LE_FUNC(LeObject *, tobj, LeObject *, int64_t);
+static LE_RESULT(LeObject *) tobj(LeObject *o, int64_t how)
+{
+    LeObject *d;
+    if (how == 0) {
+        Le_INCREF(o);
+        LE_RETURN(o);
+    }
+    if (how == 1) {
+        d = LeDict_New();
+        if (d == NULL || LeDict_SetItemInt64(d, "n", 1, 7) < 0) {
+            Le_XDECREF(d);
+            LE_RAISE_CURRENT();
+        }
+        LE_RETURN(d);
+    }
+    if (how == 2)
+        LE_RETURN(LeFloat_FromDouble(2.5));
+    LE_RETURN(LeLong_FromLongLong(how));
+}
+
+/* an error with no exception set */
+LE_FUNC(int64_t, tsilent);
+static LE_RESULT(int64_t) tsilent(void) { LE_RAISE_CURRENT(); }
+
+LE_FUNC(int64_t, tsix, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
+static LE_RESULT(int64_t)
+    tsix(int64_t a, int64_t b, int64_t c, int64_t d, int64_t e, int64_t f)
+{
+    LE_RETURN(a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f);
+}
+
+/* a type with fields its typed methods read */
+typedef struct {
+    PyObject_HEAD double x, y;
+} VecObject;
+
+LE_METHOD(double, vnorm, VecObject *);
+static LE_RESULT(double) vnorm(VecObject *v)
+{
+    LE_RETURN(sqrt(v->x * v->x + v->y * v->y));
+}
+
+LE_METHOD(double, vdot, VecObject *, double, double);
+static LE_RESULT(double) vdot(VecObject *v, double x, double y)
+{
+    LE_RETURN(v->x * x + v->y * y);
+}
+
+/* dist and vnorm as LeValue functions, to compare */
+static LeValue
+ldist_le(LeObject *self, const LeValue *args, Py_ssize_t nargs)
+{
+    double x, y;
+    if (nargs != 2) {
+        PyErr_SetString(PyExc_TypeError, "ldist expected 2 arguments");
+        return LeValue_Error();
+    }
+    x = LeArg_AsDouble(args[0]);
+    y = LeArg_AsDouble(args[1]);
+    if (PyErr_Occurred())
+        return LeValue_Error();
+    return LeValue_Double(sqrt(x * x + y * y));
+}
+
+static LeValue
+lvnorm_le(LeObject *self, const LeValue *args, Py_ssize_t nargs)
+{
+    VecObject *v = (VecObject *)self;
+    if (nargs != 0) {
+        PyErr_SetString(PyExc_TypeError, "lvnorm expected 0 arguments");
+        return LeValue_Error();
+    }
+    return LeValue_Double(sqrt(v->x * v->x + v->y * v->y));
+}
+
+LE_PYFUNCTION(ldist, ldist_le)
+LE_PYFUNCTION(lvnorm, lvnorm_le)
+
+static PyMethodDef vec_methods[] = {
+    LE_PYMETHOD(vnorm, NULL),
+    LE_PYMETHOD(vdot, NULL),
+    {"lvnorm", (PyCFunction)(void (*)(void))lvnorm, METH_FASTCALL, NULL},
+    {NULL, NULL, 0, NULL},
+};
+
+static PyTypeObject VecType = {
+    PyVarObject_HEAD_INIT(NULL, 0) "capitest.Vec",
+    sizeof(VecObject),
+};
+
+LE_FUNC(LeObject *, vec, double, double);
+static LE_RESULT(LeObject *) vec(double x, double y)
+{
+    VecObject *v = PyObject_New(VecObject, &VecType);
+    if (v == NULL)
+        LE_RAISE_CURRENT();
+    v->x = x;
+    v->y = y;
+    LE_RETURN((LeObject *)v);
+}
+
 #define DEF(name, n) \
     {#name, (PyCFunction)(void (*)(void))name, METH_FASTCALL, NULL}
 static PyMethodDef methods[] = {
-    DEF(point, 2),  DEF(norm2, 2),         DEF(incr, 1), DEF(fail, 1),
-    DEF(silent, 0), DEF(rows, 1),          DEF(keep, 1), DEF(shown, 1),
-    DEF(keyed, 2),  DEF(mixed, 0),         DEF(get, 2),  DEF(gets, 2),
-    DEF(sumxy, 1),  DEF(items, 1),         DEF(nth, 2),  DEF(size, 1),
-    DEF(conv, 2),   DEF(missing, 1),       DEF(add, 2),  DEF(copy, 1),
-    DEF(call, 2),   {NULL, NULL, 0, NULL},
+    DEF(point, 2),
+    DEF(norm2, 2),
+    DEF(incr, 1),
+    DEF(fail, 1),
+    DEF(silent, 0),
+    DEF(rows, 1),
+    DEF(keep, 1),
+    DEF(shown, 1),
+    DEF(keyed, 2),
+    DEF(mixed, 0),
+    DEF(get, 2),
+    DEF(gets, 2),
+    DEF(sumxy, 1),
+    DEF(items, 1),
+    DEF(nth, 2),
+    DEF(size, 1),
+    DEF(conv, 2),
+    DEF(missing, 1),
+    DEF(add, 2),
+    DEF(copy, 1),
+    DEF(call, 2),
+    LE_PYMETHOD(dist, NULL),
+    LE_PYMETHOD(tadd, NULL),
+    LE_PYMETHOD(tclamp, NULL),
+    LE_PYMETHOD(thalf, NULL),
+    LE_PYMETHOD(ttrunc, NULL),
+    LE_PYMETHOD(troot, NULL),
+    LE_PYMETHOD(tfield, NULL),
+    LE_PYMETHOD(tobj, NULL),
+    LE_PYMETHOD(tsilent, NULL),
+    LE_PYMETHOD(tsix, NULL),
+    LE_PYMETHOD(vec, NULL),
+    DEF(ldist, 2),
+    {NULL, NULL, 0, NULL},
 };
 
 static LeMethodDef le_methods[] = {
-    {&methods[0], point_le},  {&methods[1], norm2_le},
-    {&methods[2], incr_le},   {&methods[3], fail_le},
-    {&methods[4], silent_le}, {&methods[5], rows_le},
-    {&methods[6], keep_le},   {&methods[7], shown_le},
-    {&methods[8], keyed_le},  {&methods[9], mixed_le},
-    {&methods[10], get_le},   {&methods[11], gets_le},
-    {&methods[12], sumxy_le}, {&methods[13], items_le},
-    {&methods[14], nth_le},   {&methods[15], size_le},
-    {&methods[16], conv_le},  {&methods[17], missing_le},
-    {&methods[18], add_le},   {&methods[19], copy_le},
-    {&methods[20], call_le},  {NULL, NULL},
+    {&methods[0], point_le},      {&methods[1], norm2_le},
+    {&methods[2], incr_le},       {&methods[3], fail_le},
+    {&methods[4], silent_le},     {&methods[5], rows_le},
+    {&methods[6], keep_le},       {&methods[7], shown_le},
+    {&methods[8], keyed_le},      {&methods[9], mixed_le},
+    {&methods[10], get_le},       {&methods[11], gets_le},
+    {&methods[12], sumxy_le},     {&methods[13], items_le},
+    {&methods[14], nth_le},       {&methods[15], size_le},
+    {&methods[16], conv_le},      {&methods[17], missing_le},
+    {&methods[18], add_le},       {&methods[19], copy_le},
+    {&methods[20], call_le},      {&methods[32], ldist_le},
+    {&vec_methods[2], lvnorm_le}, {NULL, NULL},
 };
 
 LE_INIT(capitest, le_methods)
@@ -463,5 +646,9 @@ static struct PyModuleDef module = {
 PyMODINIT_FUNC
 PyInit_capitest(void)
 {
+    VecType.tp_flags = Py_TPFLAGS_DEFAULT;
+    VecType.tp_methods = vec_methods;
+    if (PyType_Ready(&VecType) < 0)
+        return NULL;
     return PyModule_Create(&module);
 }

@@ -1195,6 +1195,14 @@ run_time_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
         }
         return VINFO_OK;
     }
+    if (flags & CfReturnPair) {
+        reg_t rg;
+        BEGIN_CODE
+        NEED_FREE_REG_COND(rg, rg != REG_X64_RAX);
+        MOV_R_R(rg, REG_X64_RDX);
+        END_CODE
+        po->call_second = new_rtvinfo(po, rg, false, false);
+    }
     return run_time_result(po, flags);
 }
 

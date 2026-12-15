@@ -22,6 +22,17 @@
  * result is, a raw int64 or double becomes a virtual int or float, and an
  * error raises the exception the function set.
  *
+ * A typed function (LE_FUNC, LE_MODULE_FUNC, LE_METHOD) is learnt by its
+ * CPython entry's address, the ml_meth of the PyMethodDef that names it
+ * in a module's or a type's table. Compiled code calls its LeJIT entry
+ * directly, with C values in registers: an exact int or bool's word for
+ * an integer parameter (in range for a C int), a float or int's double
+ * for a double, as the CPython entry's converters take them, and a block
+ * word or real object for an LeObject *. An argument of another type, or
+ * an int that doesn't fit, takes the CPython entry's call, which converts
+ * it or raises. The result comes back in RAX and its kind in RDX: a
+ * number of the function's result type, or an object; kind 0 raises.
+ *
  * The header reads blocks in place, through its mirror of their layouts
  * (checked against compact.h below); the table holds only what changes
  * LeJIT's state.
@@ -262,30 +273,37 @@ static const LeCapi capi_table = {
     .key_str = le_key_utf8,
 };
 
-/*** Finding a module's LeValue functions ***/
+/*** Finding a module's functions ***/
 
-/* each PyMethodDef a module's LeInit_<name> paired with a function, in an
-   open-addressed table */
+/* the most parameters of a typed function compiled code calls directly,
+   after its self: as many as SysV passes in registers */
+#define LE_TYPED_ARGS 5
+
+/* each PyMethodDef a module's LeInit_<name> paired with an LeValue
+   function, and each typed function's CPython entry (which is no
+   PyMethodDef), in an open-addressed table keyed by their addresses */
 typedef struct {
-    PyMethodDef *ml;
+    const void *ml;
     LeCFunction fn;
     LeEntry entry;
+    const LeTypedDef *typed;
 } known_t;
 static known_t *known;
 static size_t known_mask, nknown;
 
 static known_t *
-known_slot(PyMethodDef *ml)
+known_slot(const void *ml)
 {
     size_t i = ((uintptr_t)ml >> 4) & known_mask;
     while (known[i].ml != NULL && known[i].ml != ml) i = (i + 1) & known_mask;
     return &known[i];
 }
 
-/* ml's entry, its function fn, called through its module's LeJIT entry;
-   false with no memory */
+/* ml's record: LeValue function fn, called through its module's LeJIT
+   entry, or typed function 'typed'; false with no memory */
 static bool
-known_add(PyMethodDef *ml, LeCFunction fn, LeEntry entry)
+known_add(const void *ml, LeCFunction fn, LeEntry entry,
+          const LeTypedDef *typed)
 {
     known_t *k;
     if (2 * (nknown + 1) > known_mask + 1) {
@@ -308,6 +326,7 @@ known_add(PyMethodDef *ml, LeCFunction fn, LeEntry entry)
     k->ml = ml;
     k->fn = fn;
     k->entry = entry;
+    k->typed = typed;
     return true;
 }
 
@@ -330,9 +349,10 @@ learn(PyObject *spec)
     char symbol[256], local[4096];
     size_t n;
     void *handle;
-    const LeMethodDef *(*init)(const LeCapi *, LeEntry *);
+    int (*init)(const LeCapi *, LeModule *);
+    LeModule m = {NULL, NULL, NULL, 0};
     const LeMethodDef *defs;
-    LeEntry entry = NULL;
+    Py_ssize_t i;
     if (path == NULL || (last = PyUnicode_AsUTF8(name)) == NULL)
         goto done;
     last = strrchr(last, '.') != NULL ? strrchr(last, '.') + 1 : last;
@@ -361,10 +381,17 @@ learn(PyObject *spec)
     dlclose(handle);
     if (init == NULL)
         dlerror();
-    else if ((defs = init(&capi_table, &entry)) != NULL && entry != NULL)
-        for (; defs->ml != NULL; defs++)
-            if (defs->fn != NULL && !known_add(defs->ml, defs->fn, entry))
-                break;
+    else if (init(&capi_table, &m) == 1 && m.entry != NULL) {
+        for (defs = m.defs; defs != NULL && defs->ml != NULL; defs++)
+            if (defs->fn != NULL &&
+                !known_add(defs->ml, defs->fn, m.entry, NULL))
+                goto done;
+        for (i = 0; i < m.ntyped; i++)
+            if (m.typed[i].cpython != NULL && m.typed[i].lejit != NULL &&
+                m.typed[i].nargs <= LE_TYPED_ARGS &&
+                !known_add(m.typed[i].cpython, NULL, NULL, &m.typed[i]))
+                goto done;
+    }
 done:
     PyErr_Clear();
     Py_XDECREF(path);
@@ -461,7 +488,7 @@ PsycoCapi_Start(void)
 
 /* ml's record, or NULL */
 static known_t *
-capi_function(PyMethodDef *ml)
+capi_function(const void *ml)
 {
     known_t *k;
     if (known != NULL && (k = known_slot(ml))->ml == ml)
@@ -479,6 +506,32 @@ cimpl_capi_error(void)
     if (!PyErr_Occurred())
         PyErr_SetString(PyExc_SystemError,
                         "an LeValue function failed with no error");
+}
+
+/* the result of kind vkind and word w (borrowed) as a value: an object
+   or a block (a new reference) taken as a compiled callee's result is, a
+   raw int64 or double a virtual int or float; NULL with no exception set
+   on the path where it is an error, NULL with one on a compile error */
+static vinfo_t *
+capi_result(PsycoObject *po, vinfo_t *vkind, vinfo_t *w)
+{
+    static const int kinds[] = {LE_VALUE_OBJECT, LE_VALUE_DOUBLE,
+                                LE_VALUE_INT64};
+    condition_code_t cc;
+    int i;
+    for (i = 0; i < 3; i++) {
+        cc = integer_cmp_i(po, vkind, kinds[i], Py_EQ);
+        if (cc == CC_ERROR)
+            return NULL;
+        if (!runtime_condition_t(po, cc))
+            continue;
+        if (kinds[i] == LE_VALUE_OBJECT)
+            return PsycoCompact_WordReturned(po, w);
+        vinfo_incref(w);
+        return PsycoCompact_RawValue(
+            w, kinds[i] == LE_VALUE_DOUBLE ? LE_SLOT_FLOAT : LE_SLOT_INT);
+    }
+    return NULL;
 }
 
 /* the LeValue kind and word compiled code passes for argument v, new
@@ -505,6 +558,116 @@ arg_value(PsycoObject *po, vinfo_t *v, vinfo_t **pkind, vinfo_t **pword)
     return true;
 }
 
+/* argument v as typed function's parameter of type 'type' takes it, as
+   its CPython entry converts it: 1 with a new reference to the C value in
+   *pw, 0 for the CPython entry's call (on the path where the conversion
+   is one compiled code doesn't make), -1 to stop */
+static int
+typed_arg(PsycoObject *po, vinfo_t *v, int type, vinfo_t **pw)
+{
+    PyTypeObject *tp;
+    vinfo_t *w, *shifted;
+    condition_code_t cc;
+    int r;
+    if (type == LE_TYPE_OBJECT) {
+        *pw = PsycoCompact_Word(po, v);
+        return *pw == NULL ? -1 : 1;
+    }
+    if ((tp = Psyco_NeedType(po, v)) == NULL)
+        return -1;
+    if (type == LE_TYPE_DOUBLE) {
+        /* PyFloat_AsDouble of a float or an int */
+        if (tp != &PyFloat_Type && tp != &PyLong_Type)
+            return 0;
+        *pw = PsycoFloat_AsDouble(po, v);
+        return *pw == NULL ? -1 : 1;
+    }
+    if (tp != &PyLong_Type && tp != &PyBool_Type)
+        return 0;
+    if ((r = PsycoLong_Word(po, v, &w)) != 1 || type == LE_TYPE_INT64) {
+        *pw = w;
+        return r;
+    }
+    /* INT_MIN <= w <= INT_MAX, as one unsigned comparison */
+    shifted = integer_add_i(po, w, -(long)INT_MIN, false);
+    if (shifted == NULL) {
+        vinfo_decref(w, po);
+        return -1;
+    }
+    cc = integer_cmp_i(po, shifted, (long)UINT_MAX, Py_LE | COMPARE_UNSIGNED);
+    vinfo_decref(shifted, po);
+    if (cc == CC_ERROR || !runtime_condition_t(po, cc)) {
+        vinfo_decref(w, po);
+        return cc == CC_ERROR ? -1 : 0;
+    }
+    *pw = w;
+    return 1;
+}
+
+/* the call of typed function t with self vself and the arguments in
+   tuple vargs, made to its LeJIT entry with the C values in registers;
+   NULL with no exception set for its CPython entry's call */
+static vinfo_t *
+typed_call(PsycoObject *po, const LeTypedDef *t, vinfo_t *vself,
+           vinfo_t *vargs)
+{
+    vinfo_t *w[LE_TYPED_ARGS + 1] = {NULL}, *r, *vkind, *x;
+    char tags[LE_TYPED_ARGS + 2];
+    condition_code_t cc;
+    int i, n = 0, ok;
+    if (PsycoTuple_Load(vargs) != t->nargs)
+        return NULL;
+    if (t->self != LE_SELF_NONE) {
+        vinfo_incref(vself);
+        w[n] = vself;
+        tags[n++] = 'v';
+    }
+    /* each argument's guard comes before anything is run */
+    for (i = 0; i < t->nargs; i++, n++) {
+        ok = typed_arg(po, PsycoTuple_GET_ITEM(vargs, i), t->types[i], &w[n]);
+        if (ok != 1) {
+            while (n--) vinfo_decref(w[n], po);
+            return NULL;
+        }
+        tags[n] = t->types[i] == LE_TYPE_DOUBLE ? 'd' : 'v';
+    }
+    tags[n] = 0;
+    /* the LeJIT entry sets compact mode for the call; a block the function
+       changed or made real is checked after it, as after any call that
+       may run Python */
+    r = psyco_generic_call(po, t->lejit, CfReturnTypeLong | CfReturnPair, tags,
+                           w[0], w[1], w[2], w[3], w[4], w[5]);
+    vkind = po->call_second;
+    po->call_second = NULL;
+    for (i = 0; i < n; i++) vinfo_decref(w[i], po);
+    if (r == NULL) {
+        vinfo_xdecref(vkind, po);
+        return NULL;
+    }
+    x = NULL;
+    if (t->result != LE_VALUE_OBJECT) {
+        /* the entry gave the result's own kind, or an error */
+        cc = integer_cmp_i(po, vkind, LE_VALUE_ERROR, Py_EQ);
+        if (cc == CC_ERROR)
+            goto done;
+        if (!runtime_condition_f(po, cc)) {
+            vinfo_incref(r);
+            x = PsycoCompact_RawValue(
+                r, t->result == LE_VALUE_DOUBLE ? LE_SLOT_FLOAT : LE_SLOT_INT);
+            goto done;
+        }
+    }
+    else
+        x = capi_result(po, vkind, r);
+    if (x == NULL && !PycException_Occurred(po))
+        psyco_generic_call(po, cimpl_capi_error,
+                           CfNoReturnValue | CfPyErrAlways, "");
+done:
+    vinfo_decref(vkind, po);
+    vinfo_decref(r, po);
+    return x;
+}
+
 DEFINEFN
 vinfo_t *
 PsycoCapi_Call(PsycoObject *po, PyMethodDef *ml, vinfo_t *vself,
@@ -512,10 +675,12 @@ PsycoCapi_Call(PsycoObject *po, PyMethodDef *ml, vinfo_t *vself,
 {
     known_t *k = capi_function(ml);
     vinfo_array_t *in, *out;
-    vinfo_t *vkind, *w, *r = NULL;
-    condition_code_t cc;
+    vinfo_t *vkind, *r = NULL;
     int i, n;
-    if (k == NULL || (n = PsycoTuple_Load(vargs)) < 0)
+    if (k == NULL && (k = capi_function((void *)ml->ml_meth)) != NULL &&
+        k->typed != NULL && ml->ml_flags == METH_FASTCALL)
+        return typed_call(po, k->typed, vself, vargs);
+    if (k == NULL || k->fn == NULL || (n = PsycoTuple_Load(vargs)) < 0)
         return NULL;
     in = array_new(2 * n);
     for (i = 0; i < n; i++)
@@ -533,33 +698,10 @@ PsycoCapi_Call(PsycoObject *po, PyMethodDef *ml, vinfo_t *vself,
         array_delete(out, po);
         return NULL;
     }
-    w = out->items[0];
-    cc = integer_cmp_i(po, vkind, LE_VALUE_OBJECT, Py_EQ);
-    if (cc == CC_ERROR)
-        goto done;
-    if (runtime_condition_t(po, cc)) {
-        r = PsycoCompact_WordReturned(po, w);
-        goto done;
-    }
-    cc = integer_cmp_i(po, vkind, LE_VALUE_DOUBLE, Py_EQ);
-    if (cc == CC_ERROR)
-        goto done;
-    if (runtime_condition_t(po, cc)) {
-        vinfo_incref(w);
-        r = PsycoCompact_RawValue(w, LE_SLOT_FLOAT);
-        goto done;
-    }
-    cc = integer_cmp_i(po, vkind, LE_VALUE_INT64, Py_EQ);
-    if (cc == CC_ERROR)
-        goto done;
-    if (runtime_condition_t(po, cc)) {
-        vinfo_incref(w);
-        r = PsycoCompact_RawValue(w, LE_SLOT_INT);
-        goto done;
-    }
-    psyco_generic_call(po, cimpl_capi_error, CfNoReturnValue | CfPyErrAlways,
-                       "");
-done:
+    r = capi_result(po, vkind, out->items[0]);
+    if (r == NULL && !PycException_Occurred(po))
+        psyco_generic_call(po, cimpl_capi_error,
+                           CfNoReturnValue | CfPyErrAlways, "");
     vinfo_decref(vkind, po);
     array_delete(out, po);
     return r;

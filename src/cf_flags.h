@@ -29,6 +29,10 @@
    generator's block real, which hands the frames holding it to ceval
    (Python/frames.c:le_holders_hand_off) */
 #define CfWalks 0x4000
+/* the C function returns a struct of two words, in RAX and RDX: the
+   result is the first, and the second, a new reference, goes to
+   po->call_second for the caller to take */
+#define CfReturnPair 0x8000
 
 #define VINFO_OK ((vinfo_t *)1)
 

@@ -10,7 +10,9 @@
 # passed in (blocks under LeJIT, not made real) and results of the
 # builders, raw numbers as they are; a dict passed in and changed by C is
 # seen changed; LeObject_Call calls Python in real mode and puts the mode
-# back.
+# back. Typed functions (LE_FUNC, LE_MODULE_FUNC, LE_METHOD) give the same
+# results, conversions and errors called directly from compiled code as
+# through their CPython entries.
 import sys
 from capi_lib import capitest
 
@@ -247,6 +249,68 @@ def readers_stay_compact(n):
     return t, counts
 
 
+def _error(f, *args):
+    try:
+        f(*args)
+    except Exception as e:
+        return type(e).__name__, str(e)
+    return None
+
+
+def typed(n):
+    # typed functions: numbers in registers, results of each kind
+    t = 0.0
+    k = 0
+    v = capitest.vec(3.0, 4.0)
+    for i in range(n):
+        t += capitest.dist(i * 0.5, 1.0) + capitest.dist(i, 2)
+        k += capitest.tadd(i, -3) + capitest.tclamp(i, 5)
+        k += capitest.tsix(i, 1, 2, 3, 4, 5)
+        t += capitest.thalf(i) + capitest.ttrunc(i * 0.75)
+        t += v.vnorm() + v.vdot(i, 0.5) + capitest.troot(float(i))
+        t += capitest.tfield({'x': i * 0.25}, 'x')
+        t += capitest.ldist(i, 1.0) + v.lvnorm()
+    return (t, k, type(capitest.thalf(4)), type(capitest.thalf(3)),
+            type(capitest.ttrunc(2.5)), capitest.tadd(True, 2 ** 40),
+            capitest.tclamp(False, 1), capitest.dist(2 ** 40, 0))
+
+
+def typed_objects(n):
+    out = []
+    for i in range(n):
+        d = {'a': i}
+        out.append((capitest.tobj(d, 0) is d, capitest.tobj(d, 1),
+                    capitest.tobj(None, 2), capitest.tobj(None, 3 + i)))
+    v = capitest.vec(1.0, 2.0)
+    return out, type(v).__name__, sys.getrefcount(v)
+
+
+def typed_errors(n):
+    out = []
+    for i in range(n):
+        out.append((_error(capitest.troot, -1.0 - i),
+                    _error(capitest.tfield, {'x': 1.0}, 'y'),
+                    _error(capitest.tfield, {'x': 'no'}, 'x'),
+                    _error(capitest.tsilent)))
+    v = capitest.vec(1.0, 2.0)
+    return (out, _error(capitest.dist, 1.0),
+            _error(capitest.dist, 'a', 1.0),
+            _error(capitest.tadd, 1.5, 1), _error(capitest.tadd, 2 ** 70, 1),
+            _error(capitest.tclamp, 2 ** 31, 1),
+            _error(capitest.tclamp, -2 ** 31 - 1, 1),
+            capitest.tclamp(-2 ** 31, 1), capitest.tclamp(2 ** 31 - 1, 1),
+            _error(capitest.dist, 10 ** 400, 1.0),
+            _error(v.vdot, 1.0), _error(capitest.Vec.vnorm, 3))
+
+
+def typed_kinds_change(n):
+    # the same call site given an int, then a float, then a str
+    out = []
+    for x in [1, 2.5, True, 'x', 3] * n:
+        out.append(_error(capitest.dist, x, 0.0) or capitest.dist(x, 0.0))
+    return out
+
+
 CASES = [
     ('raw_numbers', [(10,), (200,)], {}),
     ('args_of_each_kind', [()], {}),
@@ -268,4 +332,8 @@ CASES = [
     ('copies', [()], {}),
     ('calls', [(3,)], {}),
     ('readers_stay_compact', [(20,)], {'checked': 'reads lejit._core._stats'}),
+    ('typed', [(1,), (30,)], {}),
+    ('typed_objects', [(1,), (20,)], {}),
+    ('typed_errors', [(1,), (10,)], {}),
+    ('typed_kinds_change', [(1,), (10,)], {}),
 ]
