@@ -20,6 +20,7 @@
 #include "pconvert.h"
 #include "ptypeobject.h"
 #include "plongobject.h"
+#include "pstrbuild.h"
 #include "../Python/pycompiler.h"
 #include "../initialize.h"
 
@@ -390,6 +391,9 @@ PsycoObject_Str(PsycoObject *po, vinfo_t *v)
         vinfo_incref(v);
         return v;
     }
+    /* a float's str and repr are its format() with no spec */
+    if (Psyco_KnownType(v) == &PyFloat_Type)
+        return PsycoUnicode_FormatValue(po, v, NULL);
     x = special_str(po, v, CONV_STR);
     if (x != VINFO_OK)
         return x;
@@ -400,7 +404,10 @@ PsycoObject_Str(PsycoObject *po, vinfo_t *v)
 DEFINEFN vinfo_t *
 PsycoObject_Repr(PsycoObject *po, vinfo_t *v)
 {
-    vinfo_t *x = special_str(po, v, CONV_REPR);
+    vinfo_t *x;
+    if (Psyco_KnownType(v) == &PyFloat_Type)
+        return PsycoUnicode_FormatValue(po, v, NULL);
+    x = special_str(po, v, CONV_REPR);
     if (x != VINFO_OK)
         return x;
     return psyco_generic_call(po, PyObject_Repr, CfCommonNewRefPyObject, "v",
@@ -427,6 +434,9 @@ PsycoObject_Format(PsycoObject *po, vinfo_t *v, vinfo_t *spec)
     PyTypeObject *tp = heap_type(po, v);
     PyObject *descr;
     vinfo_t *r, *zero;
+    /* float.__format__ with no spec is str() */
+    if (Psyco_KnownType(v) == &PyFloat_Type && empty_spec(spec))
+        return PsycoObject_Str(po, v);
     if (tp == NULL)
         goto generic;
     switch (lookup(po, tp, (char *)&tp->tp_str + 1, method_names[CONV_FORMAT],

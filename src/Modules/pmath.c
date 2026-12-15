@@ -20,6 +20,7 @@
 #include <math.h>
 #include <errno.h>
 #include "../Objects/pfloatobject.h"
+#include "../Objects/pfloatdigits.h"
 
 /* ceil, floor: a float becomes an int; anything else (an int, or a type
    with __floor__/__ceil__) goes to the real function */
@@ -77,9 +78,14 @@ cimpl_is_error(double x)
 static void
 cimpl_domain_error(double x, const char *fmt)
 {
-    char *buf;
+    char *buf, mine[LE_DOUBLE_REPR_MAX + 1];
     if (fmt == NULL) {
         PyErr_SetString(PyExc_ValueError, LE_MSG_MATH_DOMAIN_ERROR);
+        return;
+    }
+    if (le_float_repr_short) {
+        mine[le_double_repr(x, mine)] = '\0';
+        PyErr_Format(PyExc_ValueError, fmt, mine);
         return;
     }
     buf = PyOS_double_to_string(x, 'r', 0, Py_DTSF_ADD_DOT_0, NULL);

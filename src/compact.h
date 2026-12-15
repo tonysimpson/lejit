@@ -883,6 +883,11 @@ struct le_dict_keys_s {
        makes table dicts now */
     Py_ssize_t budget;
     bool spent;
+    /* a root's: its dicts made, those of them made real (for C), and
+       whether its site makes real dicts now, as most of them were made
+       real (SHARED_REAL_AFTER) */
+    Py_ssize_t made, reals;
+    long real_site;
 };
 typedef struct {
     Py_ssize_t used;
@@ -895,6 +900,9 @@ typedef struct {
 #define LE_DICT_SHARED(c) ((le_dict_shared_t *)(c)->slots[0])
 #define SHARED_ROOT_BUDGET 256
 #define SHARED_BRANCHES_MAX 8
+/* dicts a root makes before what became of them decides whether its site
+   makes real dicts instead */
+#define SHARED_REAL_AFTER 32
 /* le_dict_root: the root keys object of the site at byte 'at' of code
    'code' (compared by address only), made where new; NULL with a
    MemoryError. le_shared_new: an empty dict of shared layout 'layout';
@@ -950,6 +958,13 @@ EXTERNFN long
 le_dict_any_find(le_compact_t *c, PyObject *key, Py_hash_t hash, long take);
 EXTERNFN long
 le_dict_any_len(le_compact_t *c);
+/* dict(src) of an exact dict src, made at a site whose keys are 'root':
+   in the shared-keys form where src's keys are all exact str, as
+   dict_merge puts them; else, or where the site makes table dicts,
+   CPython's. The word, a new reference (a tagged block or a real dict),
+   or 0 with an exception. */
+EXTERNFN uintptr_t
+le_dict_build(le_dict_keys_t *root, PyObject *src);
 
 /* Items of a compact tuple or list c, read through its real object where
    C code made it real. le_compact_length: how many it has.
@@ -982,5 +997,9 @@ le_compact_count(uintptr_t w)
 }
 EXTERNFN void
 Le_DECREF(uintptr_t w);
+/* the block of tagged word w, whose count compiled code took to zero,
+   freed (le_block_dealloc) */
+EXTERNFN void
+le_compact_word_freed(uintptr_t w);
 
 #endif /* LE_COMPACT_H */

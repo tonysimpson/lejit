@@ -38,6 +38,8 @@ psy_dictobject_init(void); /* Objects/pdictobject.c */
 EXTERNFN void
 psy_floatobject_init(void); /* Objects/pfloatobject.c */
 EXTERNFN void
+psy_floatdigits_init(void); /* Objects/pfloatdigits.c */
+EXTERNFN void
 psy_funcobject_init(void); /* Objects/pfuncobject.c */
 EXTERNFN void
 psy_iterobject_init(void); /* Objects/piterobject.c */
@@ -65,6 +67,8 @@ EXTERNFN void
 psy_convert_init(void); /* Objects/pconvert.c */
 EXTERNFN void
 psy_unicodeobject_init(void); /* Objects/punicodeobject.c */
+EXTERNFN void
+psy_format_init(void); /* Objects/pformat.c */
 EXTERNFN void
 psy_strbuild_init(void); /* Objects/pstrbuild.c */
 EXTERNFN void

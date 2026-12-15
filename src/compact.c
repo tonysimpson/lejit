@@ -157,6 +157,12 @@ Le_DECREF(uintptr_t w)
 }
 
 DEFINEFN void
+le_compact_word_freed(uintptr_t w)
+{
+    le_block_dealloc((le_compact_t *)(w - LE_COMPACT_TAG));
+}
+
+DEFINEFN void
 le_compact_drop(le_compact_t *c)
 {
     Le_DECREF((uintptr_t)c | LE_COMPACT_TAG);
@@ -5605,10 +5611,22 @@ le_dict_new(le_layout_t *layout, long presize)
     return c;
 }
 
+#if ALL_CHECKS
+/* a dict's whole check, as each operation on it begins: only while it is
+   small, as a big one built a key at a time would take the square of its
+   size */
+static void
+dict_verify(le_compact_t *c, const char *op)
+{
+    if ((c->head & LE_COMPACT_TAG) || LE_DICT_TABLE(c)->used <= 256)
+        le_verify_block(c, op);
+}
+#endif
+
 DEFINEFN long
 le_dict_lookup(le_compact_t *c, uintptr_t key, Py_hash_t hash, long from)
 {
-    LE_VERIFY(le_verify_block(c, "dict lookup"));
+    LE_VERIFY(dict_verify(c, "dict lookup"));
     return dict_probe(LE_DICT_TABLE(c), key, hash, from);
 }
 
@@ -5616,7 +5634,7 @@ DEFINEFN long
 le_dict_lookup_store(le_compact_t *c, uintptr_t key, Py_hash_t hash, long from)
 {
     le_dict_table_t *t = LE_DICT_TABLE(c);
-    LE_VERIFY(le_verify_block(c, "dict lookup"));
+    LE_VERIFY(dict_verify(c, "dict lookup"));
     if (from == 0 && dict_unicode_rule == UNICODE_AT_STORE && t->unicode &&
         t != le_dict_empty && !word_is_str(key)) {
         if (dict_table_resize(&t, DICT_GROWTH(t), false) < 0)
@@ -5631,7 +5649,7 @@ le_dict_insert(le_compact_t *c, uintptr_t key, Py_hash_t hash, uintptr_t value)
 {
     le_dict_table_t *t = LE_DICT_TABLE(c);
     int r;
-    LE_VERIFY(le_verify_block(c, "dict insert"));
+    LE_VERIFY(dict_verify(c, "dict insert"));
     r = dict_table_add(&t, key, hash, value);
     c->slots[0] = (uintptr_t)t;
     return r;
@@ -5642,7 +5660,7 @@ le_dict_replace(le_compact_t *c, long ix, uintptr_t value)
 {
     le_dict_table_t *t = LE_DICT_TABLE(c);
     uintptr_t old = t->entries[2 * ix + 1];
-    LE_VERIFY(le_verify_block(c, "dict replace"));
+    LE_VERIFY(dict_verify(c, "dict replace"));
     word_ref(value);
     t->entries[2 * ix + 1] = value;
     word_drop(old);
@@ -5687,7 +5705,7 @@ DEFINEFN uintptr_t
 le_dict_pop(le_compact_t *c, long ix)
 {
     uintptr_t key, value;
-    LE_VERIFY(le_verify_block(c, "dict pop"));
+    LE_VERIFY(dict_verify(c, "dict pop"));
     value = dict_table_take(LE_DICT_TABLE(c), ix, &key);
     word_drop(key);
     return value;
@@ -5703,7 +5721,7 @@ DEFINEFN long
 le_dict_next(le_compact_t *c, long i)
 {
     le_dict_table_t *t = LE_DICT_TABLE(c);
-    LE_VERIFY(le_verify_block(c, "dict next"));
+    LE_VERIFY(dict_verify(c, "dict next"));
     if (LAYOUT_OF(c)->shared != NULL)
         return i < LE_DICT_SHARED(c)->used ? i : -1;
     for (; i < t->nentries; i++)
@@ -6473,6 +6491,7 @@ le_shared_new(le_layout_t *layout)
         return NULL;
     }
     c->slots[0] = (uintptr_t)d;
+    layout->shared->root->made++;
     LE_STAT(le_stat_shared_dicts[0]++);
     return c;
 }
@@ -6709,7 +6728,7 @@ shared_store(le_compact_t *c, PyObject *key, uintptr_t w, int kind)
     le_dict_keys_t *k, *b;
     Py_ssize_t n, e;
     Py_hash_t hash;
-    LE_VERIFY(le_verify_block(c, "shared store"));
+    LE_VERIFY(dict_verify(c, "shared store"));
     if (PyUnicode_READY(key) < 0 || le_block_current(c) < 0)
         return -1;
     l = LAYOUT_OF(c);
@@ -6987,6 +7006,37 @@ le_list_append_word(le_compact_list_t *c, uintptr_t w, long kind)
     return 0;
 }
 
+DEFINEFN uintptr_t
+le_dict_build(le_dict_keys_t *root, PyObject *src)
+{
+    le_compact_t *c;
+    PyObject *real, *key, *value;
+    Py_ssize_t pos = 0;
+    bool str_keys = !root->spent && !root->real_site;
+    /* a dict of exact str keys only: else CPython's merge */
+    while (str_keys && PyDict_Next(src, &pos, &key, &value))
+        str_keys = PyUnicode_CheckExact(key);
+    if (str_keys) {
+        if ((c = le_shared_new(root->layout)) == NULL)
+            return 0;
+        pos = 0;
+        while (PyDict_Next(src, &pos, &key, &value))
+            if (le_dict_any_store(c, key, (uintptr_t)value, LE_SLOT_OBJECT) <
+                0) {
+                le_dict_word_drop((uintptr_t)c | LE_COMPACT_TAG);
+                return 0;
+            }
+        return (uintptr_t)c | LE_COMPACT_TAG;
+    }
+    if ((real = PyDict_New()) == NULL)
+        return 0;
+    if (PyDict_Merge(real, src, 1) < 0) {
+        Py_DECREF(real);
+        return 0;
+    }
+    return (uintptr_t)real;
+}
+
 /* The real dict CPython has after these inserts into an empty one: the
    same table, grown as they grow it. A key put in with no hash taken
    has it taken now: a table of str keys keeps no hashes, and finds a
@@ -6994,8 +7044,11 @@ le_list_append_word(le_compact_list_t *c, uintptr_t w, long kind)
 static PyObject *
 dict_shared_face(le_compact_t *c, le_layout_t *l)
 {
+    le_dict_keys_t *root = l->shared->root;
     (void)c;
-    (void)l;
+    /* most of its site's dicts made real: the site makes real ones */
+    if (++root->reals * 2 > root->made && root->made >= SHARED_REAL_AFTER)
+        root->real_site = 1;
     return PyDict_New();
 }
 

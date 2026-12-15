@@ -8314,18 +8314,6 @@ psyco_item(PsycoObject *po, vinfo_t *holder, vinfo_t *i, const char *range)
     return PsycoBlock_GetItem(po, holder, l, i);
 }
 
-/* a compact slot no longer holds 'old', whose reference it held */
-static void
-cimpl_compact_drop(uintptr_t old)
-{
-    if (old == 0)
-        return; /* a link or None's None */
-    if (old & LE_COMPACT_TAG)
-        Le_DECREF(old);
-    else
-        Py_DECREF((PyObject *)old);
-}
-
 /* obj.name = v into slot s of compact instance obj, in place
    (PsycoBlock_SetSlot). Where the block has no slot s or C code made
    it real, the store is into the real object. 0, or -1 on an error. */
@@ -8360,12 +8348,12 @@ compact_store_into(PsycoObject *po, vinfo_t *obj, PyObject *name, int s,
     if (known < 0)
         return -1;
     if (known == 0 || s >= l->nslots) {
-        /* made real: v is made too */
+        /* made real: v is made too; the value it replaces may be let go
+           of last */
         if ((known != 0 && !compute_vinfo(obj, po)) || !compute_vinfo(v, po))
             return -1;
-        r = psyco_generic_call(po, cimpl_instance_dict_set,
-                               CfCommonIntZeroOk | CfNoPython, "vlv", obj,
-                               (long)name, v);
+        r = psyco_generic_call(po, cimpl_instance_dict_set, CfCommonIntZeroOk,
+                               "vlv", obj, (long)name, v);
         return r == NULL ? -1 : 0;
     }
     return PsycoBlock_SetSlot(po, obj, l, s, v) ? 0 : -1;
@@ -8430,11 +8418,9 @@ compact_delete(PsycoObject *po, vinfo_t *obj, PyObject *name, int s)
     vinfo_decref(w, po);
     ok = ok && layout_put(po, obj, next);
     if (old != NULL) {
-        r = ok ? psyco_generic_call(po, cimpl_compact_drop,
-                                    CfNoReturnValue | CfNoPython, "v", old)
-               : NULL;
+        if (ok)
+            psyco_word_xdecref_rt(po, old);
         vinfo_decref(old, po);
-        ok = r != NULL;
     }
     return ok ? 0 : -1;
 }
@@ -8500,7 +8486,7 @@ PsycoBlock_SetSlot(PsycoObject *po, vinfo_t *holder, le_layout_t *l, int s,
                    vinfo_t *v)
 {
     vinfo_t *block = holder->array->items[iCOMPACT_BLOCK];
-    vinfo_t *word = NULL, *old = NULL, *r;
+    vinfo_t *word = NULL, *old = NULL;
     bool compact, ok;
     int kind = l->kinds[s], vkind, to, moved;
     le_layout_t *next = NULL;
@@ -8602,11 +8588,9 @@ PsycoBlock_SetSlot(PsycoObject *po, vinfo_t *holder, le_layout_t *l, int s,
     if (ok && to != kind)
         ok = layout_put(po, holder, next);
     if (old != NULL) {
-        r = ok ? psyco_generic_call(po, cimpl_compact_drop,
-                                    CfNoReturnValue | CfNoPython, "v", old)
-               : NULL;
+        if (ok)
+            psyco_word_xdecref_rt(po, old);
         vinfo_decref(old, po);
-        ok = r != NULL;
     }
     return ok;
 }
@@ -8683,9 +8667,7 @@ item_store(PsycoObject *po, vinfo_t *holder, le_layout_t *l, vinfo_t *i,
     if (ok && objects) {
         /* the item's reference, then the old one's let go */
         consume_reference(po, v);
-        ok =
-            psyco_generic_call(po, cimpl_compact_drop,
-                               CfNoReturnValue | CfNoPython, "v", old) != NULL;
+        psyco_word_xdecref_rt(po, old);
     }
     vinfo_xdecref(old, po);
 #if ALL_CHECKS

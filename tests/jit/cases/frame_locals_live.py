@@ -185,7 +185,9 @@ def callback_before_del(n):
     return T
 
 
-def run(body, n):
+def run(body, n, unordered=False):
+    # unordered: the finalisers' order isn't compared, as objects freed
+    # together (a dict and its values) may be finalised in any order
     was = gc.isenabled()
     gc.disable()
     # what came before isn't the case's to count
@@ -194,7 +196,7 @@ def run(body, n):
     try:
         for tag, v in body(n):
             res.append('%s %s' % (tag, show(v)))
-        res.append('LOG %r' % LOG)
+        res.append('LOG %r' % (sorted(LOG) if unordered else LOG))
         del LOG[:]
         res.append('end gc %d' % gc.collect())
         res.append('end LOG %r %d' % (LOG, len(KEEP)))
@@ -210,7 +212,7 @@ def peeked():
 
 
 def listed():
-    return run(del_after_keys, 3)
+    return run(del_after_keys, 3, unordered=True)
 
 
 def at_return():

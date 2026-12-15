@@ -9148,7 +9148,6 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
 #endif
 
         case MAP_ADD: {
-            vinfo_t *err;
             vinfo_t *key;
             vinfo_t *map;
             vinfo_t *value;
@@ -9160,10 +9159,18 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
             value = NTOP(2);
 #endif
             map = NTOP(oparg + 2);
-            err = psyco_generic_call(po, PyDict_SetItem, CfCommonIntZeroOk,
-                                     "vvv", map, key, value);
-            if (err == NULL) {
-                break;
+            {
+                /* an exact str key keeps a compact dict so; any other
+                   makes it real, as a table of them costs more later */
+                PyTypeObject *tk = Psyco_NeedType(po, key);
+                if (tk == NULL)
+                    break;
+                if (tk == &PyUnicode_Type
+                        ? !PsycoDict_SetItem(po, map, key, value)
+                        : psyco_generic_call(po, PyDict_SetItem,
+                                             CfCommonIntZeroOk, "vvv", map,
+                                             key, value) == NULL)
+                    break;
             }
 #if LE_HAS_MAP_ADD_VALUE_ON_TOP
             POP(value);
@@ -9252,7 +9259,7 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
                 result = value;
             }
             else {
-                result = PsycoObject_Format(po, value, fmt_spec);
+                result = PsycoUnicode_FormatValue(po, value, fmt_spec);
                 vinfo_decref(value, po);
                 if (result == NULL)
                     break;
