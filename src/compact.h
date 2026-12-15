@@ -882,7 +882,10 @@ struct le_dict_keys_s {
     int32_t *index; /* mask + 1 slots: an entry, or -1 */
     size_t mask;
     le_layout_t *layout; /* its current layout */
+    /* its branches, open-addressed by entry and key hash: bmask + 1
+       slots, an empty one's 'to' NULL */
     struct le_dict_branch_s *branches;
+    size_t bmask;
     int nbranches, widened;
     bool bailed; /* past LE_WIDENINGS_MAX: values are objects */
     /* a root's: keys its chains may still take, and whether its site
@@ -904,8 +907,8 @@ typedef struct {
     uintptr_t words[];
 } le_dict_shared_t;
 #define LE_DICT_SHARED(c) ((le_dict_shared_t *)(c)->slots[0])
-#define SHARED_ROOT_BUDGET 256
-#define SHARED_BRANCHES_MAX 8
+#define SHARED_ROOT_BUDGET 1024
+#define SHARED_BRANCHES_MAX 64
 /* dicts a root makes before what became of them decides whether its site
    makes real dicts instead */
 #define SHARED_REAL_AFTER 32

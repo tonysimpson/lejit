@@ -352,8 +352,8 @@ def caps(n):
     out = []
     for i in range(n):
         counts = {}
-        for w in range(300 + i):
-            k = 'w%d' % (w % 280)
+        for w in range(1100 + i):
+            k = 'w%d' % (w % 1080)
             counts[k] = counts.get(k, 0) + 1
         out.append((len(counts), counts['w3'], list(counts)[-3:]))
     return out
@@ -363,12 +363,38 @@ def many_branches(n):
     # more branches at one place than are kept
     out = []
     for i in range(n):
-        for j in range(12):
+        for j in range(70):
             d = {}
             d[fresh('first')] = 0
             d[fresh('b%d' % j)] = j
             d[fresh('last')] = i
             out.append((list(d), d['last']))
+    return out
+
+
+def many_shapes(n):
+    # records of forty key sets after a common start, some with a nested
+    # dict of its own keys: a tree of branches, each found again by key
+    words = ['user', 'item', 'price', 'qty', 'sku', 'url', 'ref', 'agent',
+             'ip', 'code', 'msg', 'level', 'host', 'path', 'ms', 'bytes']
+    out = []
+    for i in range(n):
+        for r in range(120):
+            t = (r * 7) % 40
+            d = {}
+            mine = [fresh('type'), fresh('id')]
+            for k in mine:
+                d[k] = t if k == 'type' else r
+            for j in range(2 + t % 5):
+                d[fresh(words[(t * 3 + j * 5) % len(words)])] = (
+                    r if j % 3 == 0 else r * 0.5 if j % 3 == 1 else 's%d' % r)
+            if t % 4 == 0:
+                m = {}
+                for j in range(3):
+                    m[fresh(words[(t + r + j * 7) % len(words)])] = j
+                d[fresh('meta')] = m
+            out.append((list(d.items()), d['type'], d.get('meta'),
+                        'qty' in d, len(d), list(d)[0] is mine[0]))
     return out
 
 
@@ -600,6 +626,7 @@ CASES = [
     ('escaping_site', [(80,)], {}),
     ('caps', [(2,)], {}),
     ('many_branches', [(2,)], {}),
+    ('many_shapes', [(3,)], {}),
     ('threads', [(30,)],
      {'objects': 'threads make their own objects',
       'leaks': 'compiles as threads switch at a 10 us interval'}),

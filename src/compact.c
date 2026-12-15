@@ -6753,6 +6753,44 @@ keys_add(le_dict_keys_t *k, PyObject *key, Py_hash_t hash, PyObject *copy)
     return 0;
 }
 
+/* the slot of k's branch table where the branch at entry n with key hash
+   'hash' is, or would go */
+static size_t
+branch_slot(le_dict_keys_t *k, Py_ssize_t n, Py_hash_t hash, PyObject *key)
+{
+    size_t i = ((size_t)hash ^ (size_t)n * 0x9E3779B97F4A7C15ull) & k->bmask;
+    for (;; i = (i + 1) & k->bmask) {
+        struct le_dict_branch_s *s = &k->branches[i];
+        if (s->to == NULL || (s->at == n && s->to->hashes[n] == hash &&
+                              shared_str_same(s->to->keys[n], key)))
+            return i;
+    }
+}
+
+/* k's branch table given room for one more; -1 with a MemoryError */
+static int
+branches_room(le_dict_keys_t *k)
+{
+    struct le_dict_branch_s *old = k->branches, *s;
+    size_t size = k->branches == NULL ? 8 : 2 * (k->bmask + 1), i;
+    if (k->branches != NULL && 2 * (size_t)(k->nbranches + 1) <= k->bmask + 1)
+        return 0;
+    if ((k->branches = PyMem_Calloc(size, sizeof(*s))) == NULL) {
+        k->branches = old;
+        PyErr_NoMemory();
+        return -1;
+    }
+    k->bmask = size - 1;
+    for (i = 0; old != NULL && i < size / 2; i++)
+        if (old[i].to != NULL) {
+            s = &old[i];
+            k->branches[branch_slot(k, s->at, s->to->hashes[s->at],
+                                    s->to->keys[s->at])] = *s;
+        }
+    PyMem_Free(old);
+    return 0;
+}
+
 /* The branch of k at its entry n that has key next: found, or made with
    k's first n keys and their formats, then key; NULL where the place
    has SHARED_BRANCHES_MAX branches or the root's budget is spent (its
@@ -6761,29 +6799,22 @@ static le_dict_keys_t *
 keys_branch(le_dict_keys_t *k, Py_ssize_t n, PyObject *key, Py_hash_t hash)
 {
     le_dict_keys_t *b, *root = k->root;
-    struct le_dict_branch_s *more;
-    int i, here = 0;
+    size_t i;
+    int here = 0;
     Py_ssize_t e;
-    for (i = 0; i < k->nbranches; i++) {
-        if (k->branches[i].at != n)
-            continue;
-        here++;
-        b = k->branches[i].to;
-        if (b->hashes[n] == hash && shared_str_same(b->keys[n], key))
-            return b;
-    }
+    if (k->branches != NULL &&
+        (b = k->branches[branch_slot(k, n, hash, key)].to) != NULL)
+        return b;
+    for (i = 0; k->branches != NULL && i <= k->bmask; i++)
+        here += k->branches[i].to != NULL && k->branches[i].at == n;
     if (here >= SHARED_BRANCHES_MAX)
         return NULL;
     if (root->budget < n + 1) {
         root->spent = true;
         return NULL;
     }
-    more = PyMem_Realloc(k->branches, (k->nbranches + 1) * sizeof(*more));
-    if (more == NULL) {
-        PyErr_NoMemory();
+    if (branches_room(k) < 0)
         return NULL;
-    }
-    k->branches = more;
     b = keys_new(root, n + 1);
     if (b == NULL)
         return NULL;
@@ -6793,8 +6824,10 @@ keys_branch(le_dict_keys_t *k, Py_ssize_t n, PyObject *key, Py_hash_t hash)
     memcpy(b->layout->rkinds, k->layout->rkinds, 2 * n);
     if (keys_add(b, key, hash, NULL) < 0)
         return NULL;
-    k->branches[k->nbranches].at = n;
-    k->branches[k->nbranches++].to = b;
+    i = branch_slot(k, n, hash, key);
+    k->branches[i].at = n;
+    k->branches[i].to = b;
+    k->nbranches++;
     LE_STAT(le_stat_shared_dicts[2]++);
     root->budget -= n + 1;
     return b;
