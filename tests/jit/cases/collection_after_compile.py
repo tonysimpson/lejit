@@ -74,9 +74,11 @@ def finaliser_at_next_allocation(n, cls=Logs):
 
 
 def compact_finaliser_at_next_allocation(n):
-    # the cycle compact, found by LeJIT's cycle finder, made real for
-    # CPython's collector
-    return finaliser_at_next_allocation(n, LogsCompact)
+    # the cycle compact, found by LeJIT's cycle finder at its own pace,
+    # made real for CPython's collector: finalised by gc.collect() at last
+    out = finaliser_at_next_allocation(n, LogsCompact)
+    gc.collect()
+    return [sorted(log) for log in out]
 
 
 CASES = [

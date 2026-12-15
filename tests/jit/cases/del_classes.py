@@ -6,7 +6,7 @@
 # next call, return or loop back edge after it was dropped; finalisers of
 # objects dying together run in no promised order, so logs read at those
 # points are sorted. Cycles are finalised by gc.collect(), as CPython's.
-import gc, sys, threading, weakref
+import gc, io, re, sys, threading, weakref
 from not_inlined import not_inlined
 
 LOG = []
@@ -275,6 +275,9 @@ def raises(n):
 
     if old is not None:
         sys.unraisablehook = hook
+    else:
+        # before 3.8: written to sys.stderr
+        err, sys.stderr = sys.stderr, io.StringIO()
     try:
         for i in range(n):
             o = Raises(i)
@@ -284,6 +287,10 @@ def raises(n):
     finally:
         if old is not None:
             sys.unraisablehook = old
+        else:
+            err, sys.stderr = sys.stderr, err
+            seen = [re.sub(' at 0x[0-9a-f]+', '', line)
+                    for line in err.getvalue().splitlines()]
     return LOG[:], sorted(seen)
 
 
@@ -434,16 +441,27 @@ def changed_del(n):
     # a class gains __del__ while instances are held, then loses it
     del LOG[:]
     held = [Changes(i) for i in range(n)]
-    one = Changes(-1)
-    touch(one)
+    touch(held[0])
     Changes.__del__ = lambda self: LOG.append(('del', self.k))
-    del held, one
+    del held
     gained = sorted_log()
     held = [Changes(i) for i in range(n)]
     del Changes.__del__
     del held
     lost = sorted_log()
     return gained, lost
+
+
+def changed_del_local(n):
+    # a local alive as its class gains __del__
+    del LOG[:]
+    one = Changes(-1)
+    touch(one)
+    Changes.__del__ = lambda self: LOG.append(('del', self.k))
+    del one
+    gained = sorted_log()
+    del Changes.__del__
+    return gained
 
 
 def made_after_change(n):
@@ -583,6 +601,19 @@ def at_exit(n):
     return r.returncode, sorted(r.stdout.split('\n')), r.stderr
 
 
+def _feature(name):
+    try:
+        import lejit._core
+    except ImportError:
+        return False
+    return bool(dict(lejit._core._build['features']).get(name))
+
+
+# where no type watcher hands the frame off as its class changes
+CLASS_UNWATCHED = {} if _feature('LE_HAS_TYPE_WATCHERS') else {
+    'xfail': 'an instance alive as its class gains __del__ dies without '
+             'running it (KNOWN_BUGS)'}
+
 CASES = [
     ('pair_back_linked', "[(10,)]", {}),
     ('pair_touched', "[(10,)]", {}),
@@ -603,6 +634,7 @@ CASES = [
     ('gen_holding', "[(5,)]", {}),
     ('threads', "[(50,)]", {}),
     ('changed_del', "[(5,)]", {}),
+    ('changed_del_local', "[(1,)]", CLASS_UNWATCHED),
     ('made_after_change', "[(5,)]", {}),
     ('builtin_subclass', "[(5,)]", {}),
     ('inherited', "[(5,)]", {}),

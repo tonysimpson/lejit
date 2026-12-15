@@ -2332,20 +2332,42 @@ cimpl_type_lookup_changed(PyTypeObject *tp, PyObject *name, PyObject *descr)
    (a new method) leaves that code alone. Whether the facts held is
    recorded when first seen, as Psyco_TypeLookup records the attribute, so
    a replay decides what the first compile did. Whether the class has a
-   finaliser is recorded with it (Py_Ellipsis for held with one, Py_True
-   without), and counts as one of the facts: a virtual instance's free is
-   compiled for it (PsycoInstance_Dying), so a class that gains or loses
-   __del__ no longer passes the guard of code compiled before. */
+   finaliser counts as one of the facts, as first recorded for the class
+   (finaliser_recorded), which a virtual instance's free is compiled for
+   (PsycoInstance_Dying): a class that gains or loses __del__ no longer
+   passes the guard of code compiled before. */
 static PyObject *template_name;
 
-/* the template's facts about tp as recorded first: whether they hold,
-   and the finaliser's presence */
-static PyObject *
-template_state(PyTypeObject *tp, psyco_template_t *t)
+/* whether tp has a finaliser, as first recorded at a compile (each
+   decision a compile takes from it is the same in its replays), or, at
+   run time, -1 where nothing records it now */
+static le_addrmap_t finalisers_seen;
+
+static bool
+finaliser_recorded(PyTypeObject *tp)
 {
-    if (!t->facts(tp))
-        return Py_False;
-    return PSYCO_TYPE_FINALISES(tp) ? Py_Ellipsis : Py_True;
+    PyObject **rec = psyco_record(&finalisers_seen, tp);
+    if (*rec == NULL) {
+        *rec = PSYCO_TYPE_FINALISES(tp) ? Py_True : Py_False;
+        Py_INCREF(*rec);
+    }
+    return *rec == Py_True;
+}
+
+static int
+finaliser_recorded_now(PyTypeObject *tp)
+{
+    PyObject *rec = psyco_record_find(&finalisers_seen, tp);
+    return rec == NULL ? -1 : rec == Py_True;
+}
+
+/* whether the template's facts hold for tp, its finaliser as recorded
+   ('recorded') */
+static PyObject *
+template_state(PyTypeObject *tp, psyco_template_t *t, int recorded)
+{
+    return t->facts(tp) && PSYCO_TYPE_FINALISES(tp) == recorded ? Py_True
+                                                                : Py_False;
 }
 
 static void
@@ -2362,7 +2384,7 @@ cimpl_template_changed(PyTypeObject *tp, psyco_template_t *t)
     load_guard_t *g = load_guard(tp, template_name, (PyObject *)t, false);
     LE_STAT(psyco_stat_load_type_changes++);
     if (g != NULL &&
-        template_state(tp, t) == psyco_record_find(&t->seen, tp)) {
+        template_state(tp, t, finaliser_recorded_now(tp)) == Py_True) {
         template_arm(tp, g);
         LE_STAT(psyco_stat_load_repairs++);
     }
@@ -2375,12 +2397,11 @@ Psyco_TemplateGuard(PsycoObject *po, PyTypeObject *tp, psyco_template_t *t)
     PyObject **rec = psyco_record(&t->seen, tp);
     load_guard_t *g;
     condition_code_t cc;
-    PyObject *state = template_state(tp, t);
-    bool now = state == *rec;
+    PyObject *state = template_state(tp, t, finaliser_recorded(tp));
+    bool now = state == Py_True;
     if (*rec == NULL) {
         *rec = state;
         Py_INCREF(*rec);
-        now = state != Py_False;
     }
     if (*rec == Py_False)
         return 0;
@@ -5488,7 +5509,7 @@ DEFINEFN
 void
 PsycoInstance_Dying(PsycoObject *po, vinfo_t *v)
 {
-    if (!PsycoInstance_IsVirtual(v) || !PSYCO_TYPE_FINALISES(instance_type(v)))
+    if (!PsycoInstance_IsVirtual(v) || !finaliser_recorded(instance_type(v)))
         return;
     /* held while it is made, so nothing made lets go of it again */
     v->refcount = 1;
@@ -8925,6 +8946,8 @@ compact_tuple_back(PsycoObject *po, vinfo_t *v, le_layout_t *l)
    held, and the block kept as its home (iINST_HOME), its head an empty
    layout of as many slots and each word 0, as an unset slot's is, so
    that it holds nothing while v is virtual */
+static psyco_template_t taken_back = {PsycoInstance_TemplateOk};
+
 static bool
 instance_back(PsycoObject *po, vinfo_t *v, le_layout_t *l)
 {
@@ -9087,6 +9110,14 @@ psyco_take_back(PsycoObject *po, vinfo_t *v)
             return NULL;
         case 0:
             block->source |= RunTime_Megamorphic;
+            goto unchanged;
+    }
+    /* its free is compiled for its class's finaliser as recorded: the
+       class's guard holds while it has that one */
+    switch (Psyco_TemplateGuard(po, tp, &taken_back)) {
+        case -1:
+            return NULL;
+        case 0:
             goto unchanged;
     }
     if (!instance_back(po, v, l))

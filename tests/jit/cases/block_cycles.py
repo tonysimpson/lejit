@@ -101,9 +101,13 @@ def old_cycle_dies(n):
     return got >= 2 * n, sorted(LOG)
 
 
+JUNK = []
+
+
 def without_collect(n):
     # automatic collections free them, a collection or so after CPython's
-    # would: only that most went is compared
+    # would: only that most went is compared. CPython's collections come
+    # from its own allocations: lists a real one holds
     gc.collect()
     del LOG[:]
     for i in range(n):
@@ -111,7 +115,8 @@ def without_collect(n):
         a.next = N([i], a)
         a = None
     for i in range(3000):
-        [i]
+        JUNK.append([i])
+    del JUNK[:]
     gone = len(LOG)
     gc.collect()
     return gone > n // 2, len(LOG)
