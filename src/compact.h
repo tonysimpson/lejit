@@ -991,5 +991,9 @@ Le_DECREF(uintptr_t w);
    freed (le_block_dealloc) */
 EXTERNFN void
 le_compact_word_freed(uintptr_t w);
+/* real object o, of a class with a finaliser, marked as CPython marks one
+   whose finaliser has run (PEP 442), so that its death doesn't run it */
+EXTERNFN void
+le_compact_finalised(PyObject *o);
 
 #endif /* LE_COMPACT_H */

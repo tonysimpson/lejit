@@ -2877,6 +2877,9 @@ le_compact_real(le_compact_t *c)
     return r;
 }
 
+static void
+finalised(PyObject *o);
+
 DEFINEFN PyObject *
 le_compact_view(le_compact_t *c, PyObject *(*wrap)(le_compact_t *c))
 {
@@ -2898,6 +2901,9 @@ le_compact_view(le_compact_t *c, PyObject *(*wrap)(le_compact_t *c))
     }
     view_wrap = wrap;
     v = l->storage->face(c, l);
+    /* a view is not the block's object: the block's death runs that */
+    if (v != NULL && PSYCO_TYPE_FINALISES(l->tp))
+        finalised(v);
     if (v != NULL && face_parts(c, l, v, &f) < 0)
         Py_CLEAR(v);
     view_wrap = was;
@@ -3211,6 +3217,12 @@ finalize_none(PyObject *o)
    PyObject_CallFinalizer, which marks it, with its class's finaliser put
    aside meanwhile (only a class the collector tracks keeps the mark, as
    in CPython) */
+DEFINEFN void
+le_compact_finalised(PyObject *o)
+{
+    finalised(o);
+}
+
 static void
 finalised(PyObject *o)
 {
