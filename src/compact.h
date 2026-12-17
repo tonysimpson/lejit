@@ -390,6 +390,20 @@ struct le_block_ops_s {
 EXTERNFN void
 le_block_dealloc(le_compact_t *c);
 
+/* A block keeps no reference to its class. The code that makes blocks of a
+   class holds the class; as that code is freed, or where C code makes a
+   block, the class is held here instead (le_class_hold: class tp, if it
+   has layouts), until no block is of it (le_classes_let_go: looks at every
+   block, where any class is held; may run Python, as a decref may).
+   le_class_dies: class tp is being freed: its layouts and formats are
+   forgotten, so that a class made later at its address has its own. */
+EXTERNFN void
+le_class_hold(PyTypeObject *tp);
+EXTERNFN void
+le_classes_let_go(void);
+EXTERNFN void
+le_class_dies(PyTypeObject *tp);
+
 EXTERNFN le_layout_t *
 le_layout(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
           const unsigned char *kinds);

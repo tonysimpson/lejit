@@ -1763,7 +1763,11 @@ pins_drop(le_piece_t *o)
     o->pins = NULL;
     o->npins = o->pinmask = 0;
     if (pins != NULL) {
-        for (j = 0; j <= mask; j++) Py_XDECREF(pins[j]);
+        for (j = 0; j <= mask; j++) {
+            if (pins[j] != NULL && LE_TYPE_CHECK(pins[j]))
+                le_class_hold((PyTypeObject *)pins[j]);
+            Py_XDECREF(pins[j]);
+        }
         PyMem_Free(pins);
     }
 }
@@ -2051,14 +2055,11 @@ static PyTypeObject Record_Type = {
     .tp_traverse = (traverseproc)record_traverse,
 };
 
-DEFINEFN PyObject **
-psyco_record(le_addrmap_t *map, void *key)
+/* a new record for 'key', which has none: a reference */
+static record_t *
+record_new(le_addrmap_t *map, void *key)
 {
-    record_t *r = amap_get(map, key);
-    if (r != NULL) {
-        le_piece_pin((PyObject *)r);
-        return &r->value;
-    }
+    record_t *r;
     if (amap_reserve(map) < 0)
         OUT_OF_MEMORY();
     r = PyObject_GC_New(record_t, &Record_Type);
@@ -2068,8 +2069,33 @@ psyco_record(le_addrmap_t *map, void *key)
     r->key = key;
     r->value = NULL;
     amap_put(map, key, r);
-    le_piece_keep((PyObject *)r);
+    return r;
+}
+
+DEFINEFN PyObject **
+psyco_record(le_addrmap_t *map, void *key)
+{
+    record_t *r = amap_get(map, key);
+    if (r != NULL)
+        le_piece_pin((PyObject *)r);
+    else {
+        r = record_new(map, key);
+        le_piece_keep((PyObject *)r);
+    }
     return &r->value;
+}
+
+DEFINEFN PyObject **
+le_class_record(le_addrmap_t *map, PyTypeObject *tp)
+{
+    record_t *r = amap_get(map, tp);
+    return r != NULL ? &r->value : &record_new(map, tp)->value;
+}
+
+DEFINEFN void
+le_class_record_drop(le_addrmap_t *map, PyTypeObject *tp)
+{
+    Py_XDECREF((PyObject *)amap_get(map, tp));
 }
 
 DEFINEFN PyObject *
@@ -2990,6 +3016,7 @@ code_collect(bool tick, bool touch)
     co_report_t **reports = NULL;
     le_code_extra_t *x;
     long i, n, nc = 0, nall = 0;
+    le_classes_let_go(); /* so that the scan can find them garbage */
     /* its own allocations aren't the program's, as a compile's aren't */
     le_untraced_begin();
     memset(&dropped, 0, sizeof(dropped));
@@ -3107,6 +3134,7 @@ done:
     code_written = 0;
     le_untraced_end();
     pins_drop(&dropped); /* last, since a dealloc may run any code */
+    le_classes_let_go();
 }
 
 /* nothing is being compiled, on any thread, in the main interpreter */
