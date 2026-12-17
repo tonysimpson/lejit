@@ -4419,8 +4419,9 @@ class_keys_have(PsycoObject *po, vinfo_t *o, PyObject *name)
    class sets it, and keeps it, so code compiled for a slot stays right as
    the class gains names. Where instances keep values (has_managed_values)
    the layout is the class keys, which CPython grows the same way and
-   never replaces; elsewhere it is LeJIT's own list of names, kept per
-   class. The members __slots__ gave its instances come first, which never
+   never replaces; elsewhere it is LeJIT's own list of names, kept as long
+   as the class, as its compact blocks outlive the code that made them.
+   The members __slots__ gave its instances come first, which never
    change (layout_members): the slot of a name in the class keys is its
    index past them. A member is never found by its name, as a name in the
    dict may be the same, but where the class's descriptor is its
@@ -4431,23 +4432,25 @@ static le_addrmap_t own_layouts; /* class -> list of names */
 static PyObject *
 own_layout(PyTypeObject *tp)
 {
-    PyObject **rec = psyco_record(&own_layouts, tp);
+    PyObject **rec = le_class_record(&own_layouts, tp), *names;
     PyMemberDef *const *defs;
     int i, n;
-    if (*rec == NULL) {
-        if ((*rec = PyList_New(0)) == NULL)
-            OUT_OF_MEMORY();
-        n = layout_members(tp, &defs);
-    }
-    else
-        n = 0;
+    if (*rec != NULL)
+        return *rec;
+    n = layout_members(tp, &defs);
+    if ((names = PyList_New(n)) == NULL)
+        OUT_OF_MEMORY();
     for (i = 0; i < n; i++) {
         PyObject *name = PyUnicode_InternFromString(defs[i]->name);
-        if (name == NULL || PyList_Append(*rec, name) < 0)
+        if (name == NULL) {
+            Py_DECREF(names);
             OUT_OF_MEMORY();
-        Py_DECREF(name);
+        }
+        PyList_SET_ITEM(names, i, name);
     }
-    return *rec;
+    PyObject_GC_UnTrack(names); /* not the program's to find */
+    *rec = names;
+    return names;
 }
 
 /* the slot of the exact str 'name', or -1; nothing is made, so that a
@@ -4563,11 +4566,48 @@ class_full(PyTypeObject *tp)
 static void
 class_set_full(PyTypeObject *tp)
 {
-    PyObject **rec = psyco_record(&classes_full, tp);
+    PyObject **rec = le_class_record(&classes_full, tp);
     if (*rec == NULL) {
         Py_INCREF(Py_True);
         *rec = Py_True;
     }
+}
+
+/* a plain class with no __slots__, made by a class statement: its
+   instances' layout, as type_new gives it, and its dealloc */
+static PyTypeObject *plain_class;
+
+/* CPython's dealloc of a class */
+static destructor type_dealloc;
+
+/* type's tp_dealloc: what LeJIT keeps by the class's address is forgotten.
+   Only the main interpreter's classes have any. */
+static void
+class_dealloc(PyObject *o)
+{
+    PyTypeObject *tp = (PyTypeObject *)o;
+#if LE_HAS_GC_STATE_IN_INTERP
+    /* a class dies in its own interpreter, which may not hold the main
+       one's GIL */
+    if (PyThreadState_GET()->interp == PyInterpreterState_Main())
+#endif
+    {
+        le_class_dies(tp);
+        le_class_record_drop(&own_layouts, tp);
+        le_class_record_drop(&classes_full, tp);
+    }
+    type_dealloc(o);
+}
+
+/* whether class_dealloc is told of heap class tp's death: not where its
+   metaclass, or the static type that one is made from, has a dealloc of
+   its own, or took type's before LeJIT was there */
+static bool
+death_told(PyTypeObject *tp)
+{
+    PyTypeObject *meta = Py_TYPE(tp);
+    while (meta->tp_dealloc == plain_class->tp_dealloc) meta = meta->tp_base;
+    return meta->tp_dealloc == class_dealloc;
 }
 
 /* the set slots of block layout l, in the order set, into 'slots': their
@@ -5215,10 +5255,6 @@ PsycoObject_ComputeOver(PsycoObject *po, vinfo_t *v, vinfo_t *old)
 
 /*** Virtual instances (psyco_computed_instance) ***/
 
-/* a plain class with no __slots__, made by a class statement: its
-   instances' layout, as type_new gives it, and its dealloc */
-static PyTypeObject *plain_class;
-
 /* The facts about class tp that a virtual instance of it relies on
    (Psyco_TemplateGuard): its instances are laid out as a plain class's,
    or keep their attributes in the members __slots__ gave them alone
@@ -5231,7 +5267,7 @@ static PyTypeObject *plain_class;
    (tp_finalize) runs on the block it is made as when it dies
    (PsycoInstance_Dying, compact.c:final_free), and no C tp_del; its attributes
    live where heap_setattr stores them; and its instances can be made (not
-   abstract). */
+   abstract); and LeJIT is told of its death (death_told). */
 DEFINEFN
 bool
 PsycoInstance_TemplateOk(PyTypeObject *tp)
@@ -5262,7 +5298,7 @@ PsycoInstance_TemplateOk(PyTypeObject *tp)
     Py_ssize_t i;
     bool plain, members;
     if (p == NULL || !(tp->tp_flags & Py_TPFLAGS_HEAPTYPE) ||
-        tp->tp_dealloc != p->tp_dealloc)
+        tp->tp_dealloc != p->tp_dealloc || !death_told(tp))
         return false;
     plain = instance_has_dict(tp) && no_members(tp);
     members = !plain && class_members(tp, &defs) >= 0;
@@ -9390,28 +9426,6 @@ real_word(int kind, PyObject *v)
     return 0;
 }
 
-/* the classes of instances made compact here: blocks keep no reference
-   to their class, so each is kept alive once, for good */
-static PyTypeObject **taken_types = NULL;
-static size_t ntaken_types = 0;
-
-static bool
-taken_type_kept(PyTypeObject *tp)
-{
-    size_t i;
-    PyTypeObject **more;
-    for (i = 0; i < ntaken_types; i++)
-        if (taken_types[i] == tp)
-            return true;
-    more = PyMem_RawRealloc(taken_types, (ntaken_types + 1) * sizeof(*more));
-    if (more == NULL)
-        return false;
-    taken_types = more;
-    Py_INCREF(tp);
-    taken_types[ntaken_types++] = tp;
-    return true;
-}
-
 /* Real instance o made compact: a block of its class's formats, its
    attributes copied in, and o freed, its memory kept as the block's
    reservation (blockmem.h:le_keep_arm), so that its id stays; NULL, o
@@ -9458,11 +9472,11 @@ instance_take(PyObject *o)
         PyErr_Clear();
         return NULL;
     }
-    if (layout->rsize == 0 || !taken_type_kept(tp) ||
-        (c = LeBlock_New(layout)) == NULL) {
+    if (layout->rsize == 0 || (c = LeBlock_New(layout)) == NULL) {
         PyErr_Clear();
         return NULL;
     }
+    le_class_hold(tp);
     for (i = 0; i < n; i++)
         c->slots[slots[i]] = real_word(kinds[slots[i]], values[i]);
     /* its dealloc lets go of what the block now holds a reference of its
@@ -10571,6 +10585,8 @@ psy_object_init(void)
         (PyObject *)&PyBaseObject_Type);
     if (template_name == NULL || plain_class == NULL)
         OUT_OF_MEMORY();
+    type_dealloc = PyType_Type.tp_dealloc;
+    PyType_Type.tp_dealloc = class_dealloc;
     store_miss_glue = psyco_aligned_call_glue(cimpl_store_miss);
     load_miss_glue = psyco_aligned_call_glue(cimpl_load_miss);
 #if LE_MANAGED_VALUES

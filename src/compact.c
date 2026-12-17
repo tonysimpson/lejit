@@ -1058,6 +1058,8 @@ cycles_pending(void *unused)
     hooks_pending(NULL);
     le_proxy_sweep();
     cycles_find(whole);
+    if (whole)
+        le_classes_let_go();
     if (release_asked) {
         release_asked = false;
         free_lists_release();
@@ -1434,17 +1436,20 @@ layout_alloc(void)
 
 /* A class's formats (compact.h:le_layout_t): of an instance's class, or of
    a compact dict's keys; 'widened' counts the times one widened from a
-   set format, 'bailed' is set past LE_WIDENINGS_MAX. Kept for good, as
-   layouts are. */
+   set format, 'bailed' is set past LE_WIDENINGS_MAX. Kept, as layouts are,
+   until the class dies (le_class_dies). 'held': the class is
+   (le_class_hold); 'blocks': a block of it was found
+   (le_classes_let_go). */
 typedef struct le_formats_s {
     PyTypeObject *tp;
     PyObject *keys;
     unsigned char formats[LE_LAYOUT_SLOTS_MAX];
     int widened;
     bool bailed;
+    bool held, blocks;
 } le_formats_t;
 static le_formats_t **classes = NULL;
-static size_t nclasses = 0;
+static size_t nclasses = 0, nheld = 0;
 
 /* whether tp's layouts have a class: not tuples, lists and sets (a
    tuple never changes, and lists and sets widen their own items) */
@@ -1481,9 +1486,71 @@ formats_of(PyTypeObject *tp, PyObject *keys, bool make)
     k->keys = keys;
     memset(k->formats, LE_SLOT_UNSET, sizeof(k->formats));
     k->widened = 0;
-    k->bailed = false;
+    k->bailed = k->held = k->blocks = false;
     classes[nclasses++] = k;
     return k;
+}
+
+DEFINEFN void
+le_class_hold(PyTypeObject *tp)
+{
+    le_formats_t *k;
+    if (!(tp->tp_flags & Py_TPFLAGS_HEAPTYPE) ||
+        (k = formats_of(tp, NULL, false)) == NULL)
+        return;
+    k->blocks = true; /* Python run by le_classes_let_go may have made one */
+    if (k->held)
+        return;
+    Py_INCREF(tp);
+    k->held = true;
+    nheld++;
+}
+
+static void
+class_has_block(le_compact_t *c, void *unused)
+{
+    le_formats_t *k = c->head & LE_COMPACT_TAG ? NULL : LAYOUT_OF(c)->formats;
+    (void)unused;
+    if (k != NULL)
+        k->blocks = true;
+}
+
+DEFINEFN void
+le_classes_let_go(void)
+{
+    size_t i;
+    if (nheld == 0)
+        return;
+    for (i = 0; i < nclasses; i++) classes[i]->blocks = false;
+    le_blocks_visit(false, class_has_block, NULL);
+    /* from the last: a class that dies leaves the table */
+    for (i = nclasses; i-- > 0;)
+        if (i < nclasses && classes[i]->held && !classes[i]->blocks) {
+            classes[i]->held = false;
+            nheld--;
+            Py_DECREF(classes[i]->tp);
+        }
+}
+
+DEFINEFN void
+le_class_dies(PyTypeObject *tp)
+{
+    le_formats_t *k = formats_of(tp, NULL, false);
+    size_t i, n = 0;
+    if (k == NULL)
+        return;
+    extra_assert(!k->held);
+    /* a layout's memory is never used again: a promotion site may still
+       compare with its address */
+    for (i = 0; i < nlayouts; i++)
+        if (layouts[i]->formats == k)
+            layouts[i]->formats = NULL;
+        else
+            layouts[n++] = layouts[i];
+    nlayouts = n;
+    for (i = 0; classes[i] != k; i++);
+    classes[i] = classes[--nclasses];
+    free(k);
 }
 
 /* whether layout l has a set slot of a format narrower than its class's,
@@ -2149,6 +2216,7 @@ le_compact_collect(void)
         return;
     LE_VERIFY(le_verify_heap("gc.collect()"));
     cycles_find(true);
+    le_classes_let_go();
     free_lists_release();
 }
 

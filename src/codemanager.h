@@ -363,6 +363,14 @@ psyco_record(le_addrmap_t *map, void *key);
    none; no code is made to rely on it */
 EXTERNFN PyObject *
 psyco_record_find(le_addrmap_t *map, void *key);
+/* As psyco_record, for what compact blocks of class tp are read by, which
+   outlive the code that made them: no piece holds the record, which lasts
+   until le_class_record_drop, at the class's death
+   (Objects/pobject.c:class_dealloc). */
+EXTERNFN PyObject **
+le_class_record(le_addrmap_t *map, PyTypeObject *tp);
+EXTERNFN void
+le_class_record_drop(le_addrmap_t *map, PyTypeObject *tp);
 
 /* Compile guards. Each way into the compiler (eval_hook.c, the stub
    functions) pushes one; running out of memory under it (OUT_OF_MEMORY)
