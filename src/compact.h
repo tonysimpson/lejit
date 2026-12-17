@@ -134,8 +134,9 @@ le_format_join(int a, int b)
 #define LE_LAYOUT_SLOTS_MAX 16 /* the order packs a slot in 4 bits */
 
 /* A layout, made once for each class, number of slots, order and slot
-   formats, and kept for good, below 2 GB, so that its address fits in the
-   head's low half and in an instruction's 32 bits. It is the one
+   formats, and kept until its class dies, below 2 GB, so that its address
+   fits in the head's low half and in an instruction's 32 bits. No later
+   layout has its address (compact.c:layout_dead). It is the one
    description of its blocks (le_storage_t): a fixed part of 'nslots'
    words, each of the format 'kinds' gives it (LE_SLOT_...), and, for some
    types, a variable part of items in an array of its own. An instance's
