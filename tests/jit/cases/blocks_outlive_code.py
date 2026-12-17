@@ -153,6 +153,42 @@ def classes_one_after_another():
     return out, [r() is None for r in refs]
 
 
+def low_memory():
+    # the memory used, in kB, of what is mapped from 1 to 2 GB, where LeJIT
+    # keeps its layouts
+    used, low = 0, False
+    with open('/proc/self/smaps') as f:
+        for line in f:
+            words = line.split()
+            if not words[0].endswith(':'):
+                low = 1 << 30 <= int(words[0].split('-')[0], 16) < 1 << 31
+            elif low and words[0] == 'Rss:':
+                used += int(words[1])
+    return used
+
+
+def class_after_class(n):
+    for i in range(n):
+        made_and_dropped([])
+        if i % 40 == 39:
+            gc.collect()
+    collect(3)
+
+
+# measured once: the leak check's rounds would make tens of thousands of
+# classes
+GROWN = []
+
+
+def dead_classes_leave_no_memory():
+    if not GROWN:
+        class_after_class(100)
+        before = low_memory()
+        class_after_class(400)
+        GROWN.append(low_memory() - before)
+    return GROWN[0] if GROWN[0] > 100 else 'steady'
+
+
 FRESH = {'compiles_each_call': 'makes classes and code on every call'}
 
 CASES = [
@@ -163,4 +199,5 @@ CASES = [
     ('class_lives_with_its_instances', '[()]', FRESH),
     ('class_dies_after_its_instances', '[()]', FRESH),
     ('classes_one_after_another', '[()]', FRESH),
+    ('dead_classes_leave_no_memory', '[()]', FRESH),
 ]

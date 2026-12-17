@@ -1401,10 +1401,20 @@ storage_of(PyTypeObject *tp, PyObject *keys)
 
 static le_layout_t **layouts = NULL;
 static size_t nlayouts = 0;
-/* where layouts are made: memory mapped below 2 GB, a chunk at a time */
-static char *layout_next = NULL, *layout_end = NULL;
+/* Where layouts are made: memory mapped below 2 GB, a chunk of pages at a
+   time, no layout across two pages. Code, snapshots and return shapes may
+   still compare with the address of a dead layout (le_class_dies), so no
+   address is ever used again: a dead layout is all 0, and once every one of
+   a page is dead the page's memory goes back to the system, reading as 0
+   from then on. */
 #define LAYOUT_CHUNK (64 * 1024)
+#define LAYOUT_PAGE 4096
 #define LAYOUT_SIZE ((sizeof(le_layout_t) + 15) & ~(size_t)15)
+#define PAGE_LAYOUTS ((LAYOUT_PAGE - sizeof(size_t)) / LAYOUT_SIZE)
+/* how many layouts of the page of layout l are dead: the page's last word */
+#define PAGE_DEAD(l) \
+    ((size_t *)(((uintptr_t)(l) | (LAYOUT_PAGE - 1)) + 1 - sizeof(size_t)))
+static char *layout_next = NULL, *layout_end = NULL;
 #if ALL_CHECKS
 /* the chunks made, for the checks to know a layout */
 #define CHUNKS_MAX 4096
@@ -1427,11 +1437,23 @@ layout_alloc(void)
         chunks[nchunks++] = chunk;
 #endif
         layout_next = chunk;
-        layout_end = layout_next + LAYOUT_CHUNK / LAYOUT_SIZE * LAYOUT_SIZE;
+        layout_end = layout_next + LAYOUT_CHUNK;
     }
     l = (le_layout_t *)layout_next;
     layout_next += LAYOUT_SIZE;
+    if ((uintptr_t)layout_next % LAYOUT_PAGE == PAGE_LAYOUTS * LAYOUT_SIZE)
+        layout_next += LAYOUT_PAGE - PAGE_LAYOUTS * LAYOUT_SIZE;
     return l;
+}
+
+/* the memory of layout l, whose class is dead, given up */
+static void
+layout_dead(le_layout_t *l)
+{
+    memset(l, 0, sizeof(*l));
+    if (++*PAGE_DEAD(l) == PAGE_LAYOUTS)
+        (void)madvise((void *)((uintptr_t)l & ~(uintptr_t)(LAYOUT_PAGE - 1)),
+                      LAYOUT_PAGE, MADV_DONTNEED);
 }
 
 /* A class's formats (compact.h:le_layout_t): of an instance's class, or of
@@ -1540,11 +1562,9 @@ le_class_dies(PyTypeObject *tp)
     if (k == NULL)
         return;
     extra_assert(!k->held);
-    /* a layout's memory is never used again: a promotion site may still
-       compare with its address */
     for (i = 0; i < nlayouts; i++)
         if (layouts[i]->formats == k)
-            layouts[i]->formats = NULL;
+            layout_dead(layouts[i]);
         else
             layouts[n++] = layouts[i];
     nlayouts = n;
@@ -7955,7 +7975,9 @@ is_layout(uintptr_t a)
     for (i = 0; i < nchunks; i++)
         if (a >= (uintptr_t)chunks[i] &&
             a < (uintptr_t)chunks[i] + LAYOUT_CHUNK)
-            return (a - (uintptr_t)chunks[i]) % LAYOUT_SIZE == 0 &&
+            return (a - (uintptr_t)chunks[i]) % LAYOUT_PAGE % LAYOUT_SIZE ==
+                       0 &&
+                   ((le_layout_t *)a)->tp != NULL &&
                    (i != nchunks - 1 || a < (uintptr_t)layout_next);
     return false;
 }
