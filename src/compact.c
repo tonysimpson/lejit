@@ -1496,7 +1496,10 @@ le_class_hold(PyTypeObject *tp)
 {
     le_formats_t *k;
     if (!(tp->tp_flags & Py_TPFLAGS_HEAPTYPE) ||
-        (k = formats_of(tp, NULL, false)) == NULL || k->held)
+        (k = formats_of(tp, NULL, false)) == NULL)
+        return;
+    k->blocks = true; /* Python run by le_classes_let_go may have made one */
+    if (k->held)
         return;
     Py_INCREF(tp);
     k->held = true;
