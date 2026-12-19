@@ -74,3 +74,18 @@ def test_inner_functions_keep_their_defaults(run_compiled):
 
     result = run_compiled(call_functions, 100, uses=[make_function])
     assert result == list(range(100))
+
+
+def test_calls_do_not_leak_arguments(run_compiled):
+    def do_nothing(x):
+        return None
+
+    def count_leaked_references():
+        from sys import getrefcount
+
+        x = object()
+        before = getrefcount(x)
+        list(map(do_nothing, [x] * 100))
+        return getrefcount(x) - before
+
+    assert run_compiled(count_leaked_references, uses=[do_nothing]) == 0

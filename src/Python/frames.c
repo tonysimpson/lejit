@@ -57,11 +57,6 @@ frame_runtime_capsule_new(PyFrameObject *py_frame,
     fr->psy_code = py_frame->f_code;
     fr->psy_globals = py_frame->f_globals;
     capsule = PyCapsule_New((void *)fr, NULL, frame_runtime_capsule_dealloc);
-    if (capsule) {
-      Py_INCREF(py_frame);
-      Py_INCREF(py_frame->f_code);
-      Py_INCREF(py_frame->f_globals);
-    }
   }
   return capsule;
 }
