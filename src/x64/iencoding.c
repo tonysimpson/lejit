@@ -382,7 +382,7 @@ DEFINEFN vinfo_t *
 run_time_call(PsycoObject *po, void *c_function, int flags, int arg_count,
               char argtags[], long args[], int total_output_array_size)
 {
-    int stackbase, i, double_arg_count, double_arg_i;
+    int stackbase, i, double_arg_count, double_arg_i, int_arg_i;
     vinfo_t *vresult;
     BEGIN_CODE
     NEED_CC();
@@ -394,17 +394,21 @@ run_time_call(PsycoObject *po, void *c_function, int flags, int arg_count,
             double_arg_count++;
         }
     }
-    assert(double_arg_count <= arg_count);
-    assert(double_arg_count <=
-           2); /* < 8 would be fine with current backend code */
+    extra_assert(double_arg_count <= arg_count);
+    extra_assert(double_arg_count <= 8); /* XMM0 to XMM7 */
     BEGIN_CALL(arg_count - double_arg_count);
-    for (i = arg_count, double_arg_i = double_arg_count - 1; i--;) {
+    /* doubles and other arguments are numbered separately */
+    double_arg_i = double_arg_count - 1;
+    int_arg_i = arg_count - double_arg_count - 1;
+    for (i = arg_count; i--;) {
         switch (argtags[i]) {
             case 'v':
-                CALL_SET_ARG_FROM_RT(((vinfo_t *)args[i])->source, i);
+                CALL_SET_ARG_FROM_RT(((vinfo_t *)args[i])->source, int_arg_i);
+                int_arg_i--;
                 break;
             case 'r':
-                CALL_SET_ARG_FROM_STACK_REF(args[i], i);
+                CALL_SET_ARG_FROM_STACK_REF(args[i], int_arg_i);
+                int_arg_i--;
                 break;
             case 'a':
             case 'A': {
@@ -416,7 +420,8 @@ run_time_call(PsycoObject *po, void *c_function, int flags, int arg_count,
                     array->items[--j] = vinfo_new(
                         RunTime_NewStack(stackbase, with_reference, false));
                 }
-                CALL_SET_ARG_FROM_STACK_REF(array->items[0]->source, i);
+                CALL_SET_ARG_FROM_STACK_REF(array->items[0]->source, int_arg_i);
+                int_arg_i--;
                 break;
             }
             case 'd':
@@ -429,7 +434,8 @@ run_time_call(PsycoObject *po, void *c_function, int flags, int arg_count,
                 double_arg_i--;
                 break;
             case 'l':
-                CALL_SET_ARG_IMMED(args[i], i);
+                CALL_SET_ARG_IMMED(args[i], int_arg_i);
+                int_arg_i--;
                 break;
             default:
                 printf("var_call: unsupported '%c'\n", argtags[i]);
@@ -512,7 +518,7 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
     for (i = 0; i < argcount; i++) {
         Source source = argsources[i];
         if (RSOURCE_REG_IS_NONE(source)) {
-            assert(getstack(source) != RUNTIME_STACK_NONE);
+            extra_assert(getstack(source) != RUNTIME_STACK_NONE);
             PUSH_O(REG_X64_RSP, STACK_POS_OFFSET(RSOURCE_STACK(source)));
         }
         else {

@@ -1037,7 +1037,7 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
 
 #define BEGIN_CALL(_num_args)                                                  \
   do {                                                                         \
-    int _last_arg_index = -1;                                                  \
+    int _args_left = (_num_args);                                              \
     int _initial_stack_depth = po->stack_depth;                                \
     /* align stack to 16 byte */                                               \
     int _stack_correction = 0;                                                 \
@@ -1054,25 +1054,25 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
   } while (0)
 #define _CHECK_IS_NEXT_ARG(index)                                              \
   do {                                                                         \
-    /* call in reverse order 0 indexed */                                      \
-    assert(index == _last_arg_index + 1);                                      \
-    _last_arg_index++;                                                         \
+    /* last argument first, 0 indexed */                                       \
+    _args_left--;                                                              \
+    extra_assert((index) == _args_left);                                       \
   } while (0)
 #define END_CALL_R(r)                                                          \
   do {                                                                         \
+    extra_assert(_args_left == 0);                                             \
     CALL_R(r);                                                                 \
     STACK_CORRECTION(_initial_stack_depth - po->stack_depth);                  \
     po->stack_depth = _initial_stack_depth;                                    \
-    _last_arg_index = 0; /* suppress warning */                                \
   } while (0);                                                                 \
   }                                                                            \
   while (0)
 #define END_CALL_I(immed)                                                      \
   do {                                                                         \
+    extra_assert(_args_left == 0);                                             \
     CALL_I(immed);                                                             \
     STACK_CORRECTION(_initial_stack_depth - po->stack_depth);                  \
     po->stack_depth = _initial_stack_depth;                                    \
-    _last_arg_index = 0; /* suppress warning */                                \
   } while (0);                                                                 \
   }                                                                            \
   while (0)
@@ -1080,7 +1080,7 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
   do {                                                                         \
     vinfo_t *vi = REG_NUMBER(po, reg);                                         \
     if (vi != NULL) {                                                          \
-      assert(RUNTIME_STACK(vi) != RUNTIME_STACK_NONE);                         \
+      extra_assert(RUNTIME_STACK(vi) != RUNTIME_STACK_NONE);                   \
       SET_RUNTIME_REG_TO_NONE(vi);                                             \
       REG_NUMBER(po, (reg)) = NULL;                                            \
     }                                                                          \
@@ -1102,7 +1102,7 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
     vinfo_t *vi = REG_NUMBER(po, reg);                                         \
     if (vi != NULL) {                                                          \
       if (!callee_saved_reg_table[RUNTIME_REG(vi)]) {                          \
-        assert(RUNTIME_STACK(vi) != RUNTIME_STACK_NONE);                       \
+        extra_assert(RUNTIME_STACK(vi) != RUNTIME_STACK_NONE);                 \
         SET_RUNTIME_REG_TO_NONE(vi);                                           \
         REG_NUMBER(po, (reg)) = NULL;                                          \
       }                                                                        \
@@ -1127,7 +1127,7 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
   do {                                                                         \
     if (RSOURCE_REG_IS_NONE(source)) {                                         \
       _CHECK_IS_NEXT_ARG(arg_index);                                           \
-      assert(RUNTIME_STACK(vi) != RUNTIME_STACK_NONE);                         \
+      extra_assert(RSOURCE_STACK(source) != RUNTIME_STACK_NONE);               \
       if (arg_index < argument_reg_table_len) {                                \
         reg_t dst_reg = argument_reg_table[arg_index];                         \
         CHECK_AND_UPDATE_TARGET_REG(dst_reg);                                  \
@@ -1144,7 +1144,7 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
 #define CALL_SET_ARG_FROM_RT_DOUBLE(source, double_arg_index)                  \
   do {                                                                         \
     if (RSOURCE_REG_IS_NONE(source)) {                                         \
-      assert(RUNTIME_STACK(vi) != RUNTIME_STACK_NONE);                         \
+      extra_assert(RSOURCE_STACK(source) != RUNTIME_STACK_NONE);               \
       /* we assume all doubles are passed in xmm registers */                  \
       MOVQ_XMM_O(double_arg_index, REG_X64_RSP,                                \
                  STACK_POS_OFFSET(RSOURCE_STACK(source)));                     \
@@ -1161,8 +1161,8 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
 #define CALL_SET_ARG_FROM_STACK_REF(source, arg_index)                         \
   do {                                                                         \
     _CHECK_IS_NEXT_ARG(arg_index);                                             \
-    assert(RSOURCE_REG_IS_NONE(source));                                       \
-    assert(RUNTIME_STACK(vi) != RUNTIME_STACK_NONE);                           \
+    extra_assert(RSOURCE_REG_IS_NONE(source));                                 \
+    extra_assert(RSOURCE_STACK(source) != RUNTIME_STACK_NONE);                 \
     if (arg_index < argument_reg_table_len) {                                  \
       reg_t dst_reg = argument_reg_table[arg_index];                           \
       CHECK_AND_UPDATE_TARGET_REG(dst_reg);                                    \
