@@ -9,7 +9,6 @@
 #include "../processor.h"
 #include "../vcompiler.h"
 #include "pycheader.h"
-#include "pyver.h"
 #include "v_mem_mov.h"
 
 /*#define MAX3(a,b,c)  ((a)>(b)?((a)>(c)?(a):(c)):(b)>(c)?(b):(c))*/

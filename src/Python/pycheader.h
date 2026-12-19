@@ -45,6 +45,8 @@
 #define LOC_INLINING        (po->vlocals.items[INDEX_LOC_INLINING])
 #define LOC_LOCALS_PLUS     (po->vlocals.items + INDEX_LOC_LOCALS_PLUS)
 
+/* set in next_instr when a value must be popped before that instruction */
+#define NEXT_INSTR_POP (-INT_MAX - 1)
 
 typedef struct {
   PyCodeObject* co;     /* code object we are compiling */

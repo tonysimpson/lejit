@@ -9,6 +9,9 @@
 /*** This file is translated from the original 'abstract.c', see comments
      in the original file for the general ideas about the algorithms. ***/
 
+#define PsycoIndex_Check(tp)                                                   \
+  ((tp)->tp_as_number != NULL && (tp)->tp_as_number->nb_index != NULL)
+
 /* Shorthand to return certain errors */
 
 static vinfo_t *type_error(PsycoObject *po, const char *msg) {
@@ -244,27 +247,6 @@ bool PsycoSequence_SetItem(PsycoObject *po, vinfo_t *o, vinfo_t *i,
 }
 
 DEFINEFN
-vinfo_t *PsycoSequence_GetSlice(PsycoObject *po, vinfo_t *o, vinfo_t *i1,
-                                vinfo_t *i2) {
-  /* XXX call mp_subscript with sliceobj_from_intint */
-  /* fallback */
-  return psyco_generic_call(po, PySequence_GetSlice, CfCommonNewRefPyObject,
-                            "vvv", o, i1, i2);
-}
-
-DEFINEFN
-bool PsycoSequence_SetSlice(PsycoObject *po, vinfo_t *o, vinfo_t *ilow,
-                            vinfo_t *ihigh, vinfo_t *value) {
-  /* XXX implement me */
-  if (value != NULL)
-    return psyco_generic_call(po, PySequence_SetSlice, CfCommonIntZeroOk,
-                              "vvvv", o, ilow, ihigh, value) != NULL;
-  else
-    return psyco_generic_call(po, PySequence_DelSlice, CfCommonIntZeroOk, "vvv",
-                              o, ilow, ihigh) != NULL;
-}
-
-DEFINEFN
 vinfo_t *PsycoSequence_Contains(PsycoObject *po, vinfo_t *seq, vinfo_t *ob) {
   PySequenceMethods *sqm;
   PyTypeObject *tp = Psyco_NeedType(po, seq);
@@ -476,15 +458,6 @@ static vinfo_t *psequence_repeat(PsycoObject *po, void *repeatfunc,
 
 DEFINEFN
 vinfo_t *PsycoNumber_Multiply(PsycoObject *po, vinfo_t *v, vinfo_t *w) {
-  /* This has varied a lot over recent Python versions.
-     2.2 has no special code here; instead, int_mul and long_mul
-     check if they should delegate to the other argument's
-     sq_repeat. In 2.3 there is code similar to the code below:
-     int_mul and long_mul just return NotImplemented, and when
-     they do we check if we should proceed with sq_repeat.
-     I use the 2.3 semantics even with earlier Python versions.
-     Only convoluted user code would see the difference. */
-
   vinfo_t *result = binary_op1(po, v, w, NB_SLOT(nb_multiply));
   if (!IS_IMPLEMENTED(result)) {
     PySequenceMethods *mv = Psyco_FastType(v)->tp_as_sequence;
@@ -686,10 +659,8 @@ vinfo_t *PsycoIter_Next(PsycoObject *po, vinfo_t *iter) {
 DEFINEFN
 vinfo_t *psyco_generic_subscript(PsycoObject *po, vinfo_t *o, vinfo_t *key) {
   /* This is the meta-implementation of the mapping item assignment
-     for sequences in Python >= 2.3, which is called for any
-     expression of the form a[n]. It expects n to be an integer
-     or an extended slice object. Regular slicing a[n:m] does not
-     come here. */
+     for sequences, which is called for any expression of the
+     form a[n]. It expects n to be an integer or a slice object. */
 
   /* TypeSwitch */
   PyTypeObject *ktp = Psyco_NeedType(po, key);

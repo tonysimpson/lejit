@@ -251,9 +251,7 @@ void psy_tupleobject_init(void)
         Psyco_DefineMeta(m->sq_concat, PsycoTuple_Concat);
 
 	mm = PyTuple_Type.tp_as_mapping;
-	if (mm) {  /* Python >= 2.3 */
-		Psyco_DefineMeta(mm->mp_subscript, psyco_generic_subscript);
-	}
+	Psyco_DefineMeta(mm->mp_subscript, psyco_generic_subscript);
 
         INIT_SVIRTUAL(psyco_computed_tuple, compute_tuple,
 		      direct_compute_tuple,

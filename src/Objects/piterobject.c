@@ -50,9 +50,9 @@ static vinfo_t* piter_iternext(PsycoObject* po, vinfo_t* v)
 
 	if (PyType_IsSubtype(tp, &PyList_Type)) {
 		/* If the sequence is a list, explicitly ignore a
-		   user-overridden __getitem__ slot.  This is what both
-		   Python 2.2 and >=2.3 do (although they use a
-		   different trick to reach that effect). */
+		   user-overridden __getitem__ slot.  This is what
+		   Python does (although it uses a different trick to
+		   reach that effect). */
 		result = plist_item(po, seq, index);
 	}
 	else {
@@ -66,15 +66,6 @@ static vinfo_t* piter_iternext(PsycoObject* po, vinfo_t* v)
 		}
 	}
 	else {
-		/* very remotely potential incompatibility: when exhausted,
-		   the internal iterator index is not incremented. Python
-		   is not consistent in this respect. This could be an
-		   issue if an iterator of a mutable object is not
-		   immediately deleted when exhausted. Well, I guess that
-		   muting an object we iterate over is generally considered
-		   as DDIWWY (Don't Do It -- We Warned You.)
-		   (Update: Python 2.5 is consistent, and does the same
-		   as Psyco.) */
 		vinfo_t* index_plus_1 = integer_add_i(po, index, 1, true);
 		if (index_plus_1 == NULL ||
 		    !psyco_put_field(po, v, SEQITER_it_index, index_plus_1)) {

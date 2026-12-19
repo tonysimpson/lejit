@@ -175,7 +175,6 @@ int psyco_convert_to_double(PsycoObject *po, vinfo_t *vobj, vinfo_t **pv) {
 
 static vinfo_t *pfloat_richcompare(PsycoObject *po, vinfo_t *v, vinfo_t *w,
                                    int op) {
-  /* Python >= 2.4 */
   /* TypeSwitch */
   PyTypeObject *wtp;
   vinfo_t *a, *b, *r, *result;

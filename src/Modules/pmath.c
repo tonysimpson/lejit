@@ -14,20 +14,9 @@
  */
 
 #include "../initialize.h"
-#include "../Python/pyver.h"
 #if HAVE_FP_FN_CALLS    /* disable float optimizations if functions with
                            float/double arguments are not implemented
                            in the back-end */
-
-#ifndef _MSC_VER
-#ifndef __STDC__
-extern double fmod (double, double);
-extern double frexp (double, int *);
-extern double ldexp (double, int);
-extern double modf (double, double *);
-#endif /* __STDC__ */
-#endif /* _MSC_VER */
-
 
 #include <math.h>
 /* 
@@ -116,31 +105,25 @@ void psyco_initmath(void)
 {
     PyObject* md = Psyco_DefineMetaModule("math");
 
-#if MATHMODULE_USES_METH_O    /* Python >= 2.6 */
-#  define METH1 METH_O
-#else
-#  define METH1 METH_VARARGS
-#endif
-
-    fallback_acos = Psyco_DefineModuleFn(md, "acos", METH1,        pmath_acos);
-    fallback_asin = Psyco_DefineModuleFn(md, "asin", METH1,        pmath_asin);
-    fallback_atan = Psyco_DefineModuleFn(md, "atan", METH1,        pmath_atan);
+    fallback_acos = Psyco_DefineModuleFn(md, "acos", METH_O,       pmath_acos);
+    fallback_asin = Psyco_DefineModuleFn(md, "asin", METH_O,       pmath_asin);
+    fallback_atan = Psyco_DefineModuleFn(md, "atan", METH_O,       pmath_atan);
     fallback_atan2= Psyco_DefineModuleFn(md, "atan2",METH_VARARGS, pmath_atan2);
-    fallback_ceil = Psyco_DefineModuleFn(md, "ceil", METH1,        pmath_ceil);
-    fallback_cos  = Psyco_DefineModuleFn(md, "cos",  METH1,        pmath_cos);
-    fallback_cosh = Psyco_DefineModuleFn(md, "cosh", METH1,        pmath_cosh);
-    fallback_exp  = Psyco_DefineModuleFn(md, "exp",  METH1,        pmath_exp);
-    fallback_fabs = Psyco_DefineModuleFn(md, "fabs", METH1,        pmath_fabs);
-    fallback_floor= Psyco_DefineModuleFn(md, "floor",METH1,        pmath_floor);
+    fallback_ceil = Psyco_DefineModuleFn(md, "ceil", METH_O,       pmath_ceil);
+    fallback_cos  = Psyco_DefineModuleFn(md, "cos",  METH_O,       pmath_cos);
+    fallback_cosh = Psyco_DefineModuleFn(md, "cosh", METH_O,       pmath_cosh);
+    fallback_exp  = Psyco_DefineModuleFn(md, "exp",  METH_O,       pmath_exp);
+    fallback_fabs = Psyco_DefineModuleFn(md, "fabs", METH_O,       pmath_fabs);
+    fallback_floor= Psyco_DefineModuleFn(md, "floor",METH_O,       pmath_floor);
     fallback_fmod = Psyco_DefineModuleFn(md, "fmod", METH_VARARGS, pmath_fmod);
     fallback_hypot= Psyco_DefineModuleFn(md, "hypot",METH_VARARGS, pmath_hypot);
     /*Psyco_DefineModuleFn(md, "power", METH_VARARGS, pmath_power);*/
     fallback_pow  = Psyco_DefineModuleFn(md, "pow",  METH_VARARGS, pmath_pow);
-    fallback_sin  = Psyco_DefineModuleFn(md, "sin",  METH1,        pmath_sin);
-    fallback_sinh = Psyco_DefineModuleFn(md, "sinh", METH1,        pmath_sinh);
-    fallback_sqrt = Psyco_DefineModuleFn(md, "sqrt", METH1,        pmath_sqrt);
-    fallback_tan  = Psyco_DefineModuleFn(md, "tan",  METH1,        pmath_tan);
-    fallback_tanh = Psyco_DefineModuleFn(md, "tanh", METH1,        pmath_tanh);
+    fallback_sin  = Psyco_DefineModuleFn(md, "sin",  METH_O,       pmath_sin);
+    fallback_sinh = Psyco_DefineModuleFn(md, "sinh", METH_O,       pmath_sinh);
+    fallback_sqrt = Psyco_DefineModuleFn(md, "sqrt", METH_O,       pmath_sqrt);
+    fallback_tan  = Psyco_DefineModuleFn(md, "tan",  METH_O,       pmath_tan);
+    fallback_tanh = Psyco_DefineModuleFn(md, "tanh", METH_O,       pmath_tanh);
 
 #undef METH1
 

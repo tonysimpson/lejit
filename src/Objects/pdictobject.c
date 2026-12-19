@@ -18,7 +18,6 @@ vinfo_t* PsycoDict_New(PsycoObject* po)
 	return v;
 }
 
-#if HAVE_DICT_NEWPRESIZED
 DEFINEFN
 vinfo_t* PsycoDict_NewPresized(PsycoObject* po, long minused)
 {
@@ -35,7 +34,6 @@ vinfo_t* PsycoDict_NewPresized(PsycoObject* po, long minused)
 	else
 		return PsycoDict_New(po);
 }
-#endif
 
 DEFINEFN
 vinfo_t* PsycoDict_Copy(PsycoObject* po, vinfo_t* orig)

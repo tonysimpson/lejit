@@ -111,10 +111,6 @@ EXTERNFN int psyco_fatal_error(char* msg, char* filename, int lineno);
 # define PSY_INLINE	static
 #endif
 
-#ifndef PyObject_TypeCheck
-# define PyObject_TypeCheck(o,t)   ((o)->ob_type == (t))
-#endif
-
 
 typedef unsigned char code_t;
 

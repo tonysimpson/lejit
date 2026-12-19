@@ -15,12 +15,7 @@ EXTERNFN bool PsycoDict_SetItem(PsycoObject* po, vinfo_t* vdict,
 				vinfo_t* key, vinfo_t* vvalue);
 EXTERNFN bool PsycoDict_SetItemC(PsycoObject* po, vinfo_t* vdict,
                                  PyObject* key, vinfo_t* vvalue);
-
-#if HAVE_DICT_NEWPRESIZED
 EXTERNFN vinfo_t* PsycoDict_NewPresized(PsycoObject* po, long minused);
-#else
-#  define PsycoDict_NewPresized(po, minused)     PsycoDict_New(po)
-#endif
 
 
 #endif /* _PSY_LISTOBJECT_H */
