@@ -35,6 +35,7 @@ static PyObject *LeEval_EvalFrame(PyFrameObject *frame, int throwflag) {
         codebuf = psyco_compile_code(po, PsycoObject_Ready(po));
         entry_point = PyTuple_New(2);
         PyTuple_SET_ITEM(entry_point, 0, (PyObject *)codebuf);
+        Py_INCREF(frame->f_globals);
         PyTuple_SET_ITEM(entry_point, 1, frame->f_globals);
         PyDict_SetItem(co_to_entry_point, (PyObject *)co, entry_point);
       }
