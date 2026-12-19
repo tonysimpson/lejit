@@ -1,10 +1,8 @@
 #include "pstructmember.h"
 #include "../Python/pyver.h"
-#include "../compat2to3.h"
 #include "../pycodegen.h"
 #include "pfloatobject.h"
 #include "plongobject.h"
-#include "pstringobject.h"
 
 DEFINEFN
 vinfo_t *PsycoMember_GetOne(PsycoObject *po, vinfo_t *addr, PyMemberDef *l) {
@@ -64,10 +62,10 @@ vinfo_t *PsycoMember_GetOne(PsycoObject *po, vinfo_t *addr, PyMemberDef *l) {
 
     if (runtime_condition_t(po, cc)) {
       /* the char* is not NULL */
-      v = psyco_generic_call(po, NiCompatStr_FromString, CfCommonNewRefPyObject,
+      v = psyco_generic_call(po, PyUnicode_FromString, CfCommonNewRefPyObject,
                              "v", w);
       if (v != NULL)
-        Psyco_AssertType(po, v, &NiCompatStr_Type);
+        Psyco_AssertType(po, v, &PyUnicode_Type);
     } else {
       v = psyco_vi_None();
     }

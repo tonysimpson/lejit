@@ -1,7 +1,6 @@
 #include "pbltinmodule.h"
 #include "../Objects/plistobject.h"
 #include "../Objects/plongobject.h"
-#include "../Objects/pstringobject.h"
 #include "../Objects/ptupleobject.h"
 
 static PyCFunction cimpl_range;

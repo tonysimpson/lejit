@@ -1,6 +1,5 @@
 #include "Python/frames.h"
 #include "codemanager.h"
-#include "compat2to3.h"
 #include "mergepoints.h"
 #include <Python.h>
 

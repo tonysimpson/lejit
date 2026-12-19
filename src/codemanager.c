@@ -1,5 +1,4 @@
 #include "codemanager.h"
-#include "compat2to3.h"
 #include "platform.h"
 #include <ipyencoding.h>
 
@@ -204,8 +203,8 @@ void psyco_trash_object(PyObject *obj) {
 /*****************************************************************/
 
 static PyObject *codebuf_repr(CodeBufferObject *self) {
-  return NiCompatStr_FromFormat("<code buffer ptr %p at %p>", self->codestart,
-                                self);
+  return PyUnicode_FromFormat("<code buffer ptr %p at %p>", self->codestart,
+                              self);
 }
 
 static void codebuf_dealloc(CodeBufferObject *self) {

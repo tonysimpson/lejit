@@ -9,7 +9,6 @@
 #include <Python.h>
 #include <structmember.h>   /* for offsetof() */
 #include <stdint.h>
-#include "compat2to3.h"
 
 typedef int8_t byte_t;
 typedef int16_t word_t;
@@ -165,7 +164,7 @@ typedef struct {
 
 
 /* to display code object names */
-#define PyCodeObject_NAME(co)   (co->co_name ? NiCompatStr_AS_STRING(co->co_name)  \
+#define PyCodeObject_NAME(co)   (co->co_name ? PyUnicode_AsUTF8(co->co_name)  \
                                  : "<anonymous code object>")
 
 

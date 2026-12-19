@@ -1,7 +1,6 @@
 #include "Python/frames.h"
 #include "Python/pycompiler.h"
 #include "codemanager.h"
-#include "compat2to3.h"
 #include "dispatcher.h"
 #include "mergepoints.h"
 #include "psyco.h"
@@ -118,7 +117,7 @@ static struct PyModuleDef ni_module = {PyModuleDef_HEAD_INIT, MODULE_NAME, NULL,
 
 PyMODINIT_FUNC PyInit_lejit(void) {
   PyObject *module;
-  thread_dict_key = NiCompatStr_InternFromString("PsycoT");
+  thread_dict_key = PyUnicode_InternFromString("PsycoT");
   if (thread_dict_key == NULL) {
     return NULL;
   }

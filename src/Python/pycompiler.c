@@ -14,8 +14,6 @@
 #include "../Objects/pboolobject.h"
 #include "../Objects/ptupleobject.h"
 
-#include "../compat2to3.h"
-
 #include "pycinternal.h"
 #include <eval.h>
 #include <ipyencoding.h>
@@ -41,9 +39,9 @@ void Psyco_DefineMeta(void *c_function, void *psyco_function) {
     /* should not occur */
     return;
   }
-  key = NiCompatInt_FromLong((long)c_function);
+  key = PyLong_FromLong((long)c_function);
   if (key != NULL) {
-    value = NiCompatInt_FromLong((long)psyco_function);
+    value = PyLong_FromLong((long)psyco_function);
     if (value != NULL) {
       PyDict_SetItem(Psyco_Meta_Dict, key, value);
       Py_DECREF(value);
@@ -208,7 +206,7 @@ DEFINEVAR source_virtual_t EInline;   /* request to inline a function */
 
 DEFINEFN
 void PycException_SetString(PsycoObject *po, PyObject *e, const char *text) {
-  PyObject *s = NiCompatStr_FromString(text);
+  PyObject *s = PyUnicode_FromString(text);
   if (s == NULL)
     OUT_OF_MEMORY();
   PycException_SetObject(po, e, s);
@@ -244,7 +242,7 @@ void PycException_SetFormat(PsycoObject *po, PyObject *e, const char *fmt,
 #else
   va_start(vargs);
 #endif
-  s = NiCompatStr_FromFormatV(fmt, vargs);
+  s = PyUnicode_FromFormatV(fmt, vargs);
   va_end(vargs);
 
   if (s == NULL)
@@ -578,7 +576,7 @@ static PyObject *s_builtin_object; /* intern string '__builtins__' */
 
 INITIALIZATIONFN
 void psyco_pycompiler_init(void) {
-  s_builtin_object = NiCompatStr_InternFromString("__builtins__");
+  s_builtin_object = PyUnicode_InternFromString("__builtins__");
 
   psyco_skZero.refcount1_flags = SkFlagFixed;
   psyco_skZero.value = (long)0;
@@ -691,8 +689,8 @@ static int cimpl_pydict_setitem_new(PyObject *mp, PyObject *key,
                                     PyObject *item) {
   if (PyDict_GetItem(mp, key) != NULL) {
     const char *argname;
-    if (NiCompatStr_Check(key))
-      argname = NiCompatStr_AS_STRING(key);
+    if (PyUnicode_Check(key))
+      argname = PyUnicode_AsUTF8(key);
     else
       argname = "?";
     PyErr_Format(PyExc_TypeError,
@@ -847,7 +845,7 @@ static PyObject *cimpl_load_global(PyObject *globals, PyObject *w) {
   if (x == NULL) {
     x = PyDict_GetItem(psy_get_builtins(globals), w);
     if (x == NULL) {
-      const char *obj_str = NiCompatStr_AsString(w);
+      const char *obj_str = PyUnicode_AsUTF8(w);
       if (obj_str)
         PyErr_Format(PyExc_NameError, GLOBAL_NAME_ERROR_MSG, obj_str);
       RECLIMIT_SAFE_LEAVE();
@@ -981,7 +979,7 @@ static void cimpl_do_raise(PyObject *type, PyObject *value, PyObject *tb) {
     Py_DECREF(tmp);
   }
 
-  if (NiCompatStr_CheckExact(type))
+  if (PyUnicode_CheckExact(type))
     /* warning skipped */;
 
   else if (PyExceptionClass_Check(type))
@@ -1037,7 +1035,7 @@ static PyObject *cimpl_import_name(PyObject *globals, PyObject *name,
     return NULL;
   }
 #if VERYCONVOLUTED_IMPORT_NAME
-  if (NiCompatInt_AsLong(fitharg) != -1 || PyErr_Occurred())
+  if (PyLong_AsLong(fitharg) != -1 || PyErr_Occurred())
     w = PyTuple_Pack(5, name, globals, Py_None, fromlist, fitharg);
   else
 #endif
@@ -1083,8 +1081,8 @@ static int cimpl_import_all_from(PyObject *locals, PyObject *v) {
         PyErr_Clear();
       break;
     }
-    if (skip_leading_underscores && NiCompatStr_Check(name) &&
-        NiCompatStr_AS_STRING(name)[0] == '_') {
+    if (skip_leading_underscores && PyUnicode_Check(name) &&
+        PyUnicode_AsUTF8(name)[0] == '_') {
       Py_DECREF(name);
       continue;
     }
@@ -1647,7 +1645,7 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
                                                       CfReturnTypeInt, "vl",
                                                       LOC_GLOBALS, w))) {
           PycException_SetFormat(po, PyExc_NameError, GLOBAL_NAME_ERROR_MSG,
-                                 NiCompatStr_AsString(w));
+                                 PyUnicode_AsUTF8(w));
           break;
         }
         goto fine;
@@ -1698,7 +1696,7 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
           namev = PyTuple_GetItem(co->co_varnames, oparg);
           PycException_SetFormat(po, PyExc_UnboundLocalError,
                                  UNBOUNDLOCAL_ERROR_MSG,
-                                 NiCompatStr_AsString(namev));
+                                 PyUnicode_AsUTF8(namev));
           break;
         }
         vinfo_incref(x);
@@ -1720,7 +1718,7 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
           namev = PyTuple_GetItem(co->co_varnames, oparg);
           PycException_SetFormat(po, PyExc_UnboundLocalError,
                                  UNBOUNDLOCAL_ERROR_MSG,
-                                 NiCompatStr_AsString(namev));
+                                 PyUnicode_AsUTF8(namev));
           break;
         }
 
@@ -1890,7 +1888,7 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
           if (runtime_NON_NULL_t(po, v) == true) {
             PycException_SetFormat(po, PyExc_ImportError,
                                    "cannot import name %.230s",
-                                   NiCompatStr_AsString(name));
+                                   PyUnicode_AsUTF8(name));
           }
           break;
         }

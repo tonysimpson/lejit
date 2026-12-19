@@ -1,8 +1,6 @@
 #include "pobject.h"
-#include "../compat2to3.h"
 #include "../pycodegen.h"
 #include "pboolobject.h"
-#include "pstringobject.h"
 
 DEFINEFN
 PyTypeObject *Psyco_NeedType(PsycoObject *po, vinfo_t *vi) {
@@ -63,7 +61,7 @@ vinfo_t *PsycoObject_Repr(PsycoObject *po, vinfo_t *vi) {
     return NULL;
 
   /* the result is a string */
-  Psyco_AssertType(po, vstr, &NiCompatStr_Type);
+  Psyco_AssertType(po, vstr, &PyUnicode_Type);
   return vstr;
 }
 
@@ -90,25 +88,13 @@ bool PsycoObject_SetAttr(PsycoObject *po, vinfo_t *o, vinfo_t *vattrname,
     return false;
 
   name = (PyObject *)CompileTime_Get(vattrname->source)->value;
-  if (!NiCompatStr_Check(name)) {
-#ifdef IS_PY3K
-    /* The Unicode to string conversion is done here because the
-       existing tp_setattro slots expect a string object as name
-       and we wouldn't want to break those. */
-    if (PyUnicode_Check(name)) {
-      goto generic;
-    } else {
-#endif
-      PycException_SetString(po, PyExc_TypeError,
-                             "attribute name must be string");
-      return false;
-#ifdef IS_PY3K
-    }
-#endif
-  } else
-    Py_INCREF(name);
+  if (!PyUnicode_Check(name)) {
+    PycException_SetString(po, PyExc_TypeError, "attribute name must be string");
+    return false;
+  }
+  Py_INCREF(name);
 
-  NiCompatStr_InternInPlace(&name);
+  PyUnicode_InternInPlace(&name);
   if (tp->tp_setattro != NULL) {
     vresult = Psyco_META3(po, tp->tp_setattro, CfCommonIntZeroOk,
                           v ? "vlv" : "vll", o, name, v);
@@ -118,7 +104,7 @@ bool PsycoObject_SetAttr(PsycoObject *po, vinfo_t *o, vinfo_t *vattrname,
   if (tp->tp_setattr != NULL) {
     vresult =
         Psyco_META3(po, tp->tp_setattr, CfCommonIntZeroOk, v ? "vlv" : "vll", o,
-                    (long)NiCompatStr_AS_STRING(name), v);
+                    (long)PyUnicode_AsUTF8(name), v);
     Py_DECREF(name);
     return vresult != NULL;
   }
@@ -212,7 +198,7 @@ static vinfo_t *collect_undeletable_vars(vinfo_t *vi, vinfo_t *link) {
       break; /* already seen or not holding a ref */
     tp = Psyco_KnownType(vi);
     if (tp &&
-        (tp == &NiCompatStr_Type || tp == &PyBool_Type || tp == &PyFloat_Type ||
+        (tp == &PyUnicode_Type || tp == &PyBool_Type || tp == &PyFloat_Type ||
          tp == &PyLong_Type || tp == Py_None->ob_type || tp == &PyRange_Type))
       break; /* known safe type */
     /* make a linked list of results */
