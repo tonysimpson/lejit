@@ -1127,8 +1127,7 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
   int saved_rec_limit;
 
   /* save and restore the current Python exception throughout compilation */
-  PyObject *old_py_exc, *old_py_val, *old_py_tb;
-  PyErr_Fetch(&old_py_exc, &old_py_val, &old_py_tb);
+  PyObject *old_py_exc = PyErr_GetRaisedException();
 
   /* hack: protection against obscure failures during compilation caused by
      the CPython recursion depth being very close to the limit */
@@ -2258,6 +2257,6 @@ finished:
 
   Py_SetRecursionLimit(saved_rec_limit);
 
-  PyErr_Restore(old_py_exc, old_py_val, old_py_tb);
+  PyErr_SetRaisedException(old_py_exc);
   return code1;
 }
