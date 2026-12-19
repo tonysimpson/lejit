@@ -73,7 +73,6 @@ EXTERNFN void psy_tupleobject_init(void);   /* Objects/ptupleobject.c */
 EXTERNFN void psyco_initmath(void);         /* Modules/pmath.c */
 EXTERNFN int ni_eval_hook_init(void);       /* eval_hook.c */
 EXTERNFN void codemanager_init();           /* codemanager.c */
-EXTERNFN void psycofunction_init();         /* psyfunc.c */
 #endif /* !ALL_STATIC */
 
 PSY_INLINE void initialize_all_files(void) {
@@ -97,7 +96,6 @@ PSY_INLINE void initialize_all_files(void) {
   psyco_initmath();         /* Modules/pmath.c */
   ni_eval_hook_init();      /* eval_hook.c */
   codemanager_init();       /* codemanager.c */
-  psycofunction_init();     /* psyfunc.c */
 }
 
 #endif /* PSYCO_INITIALIZATION */

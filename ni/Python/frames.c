@@ -156,9 +156,9 @@ static PyObject *pvisitframes(PyObject *(*callback)(PyObject *, void *),
      the outermost to the innermost frames. Note that the list does
      not contain the first Psyco frame, the one directly run by a
      call to psyco_processor_run(). This still gives the expected
-     result, because PsycoFunctionObjects are only supposed to be
-     called by proxy codes (see psyco_proxycode()). This proxy
-     code itself has a frame. It replaces the missing Psyco frame.
+     result, because the eval hook (see eval_hook.c) registers the
+     Python frame CPython made for the function. That frame replaces
+     the missing Psyco frame.
      XXX this would no longer work if we filled the emulated frames
          with more information, like local variables */
 
@@ -235,8 +235,8 @@ static PyObject *pvisitframes(PyObject *(*callback)(PyObject *, void *),
         break;
 
       /* there is still the real Python frame
-         which is shadowed by a Psyco frame, i.e. a
-         proxy function. Represented as
+         which is shadowed by a Psyco frame, i.e. the
+         function the eval hook ran. Represented as
          (co, globals, f) */
       o = Py_BuildValue("OOO", fstart->psy_code, fstart->psy_globals, f);
       if (o == NULL)
