@@ -178,7 +178,7 @@ static vinfo_t *pfloat_richcompare(PsycoObject *po, vinfo_t *v, vinfo_t *w,
   /* Python >= 2.4 */
   /* TypeSwitch */
   PyTypeObject *wtp;
-  vinfo_t *a, *b, *r;
+  vinfo_t *a, *b, *r, *result;
   void *fn;
 
   wtp = Psyco_NeedType(po, w);
@@ -230,12 +230,14 @@ static vinfo_t *pfloat_richcompare(PsycoObject *po, vinfo_t *v, vinfo_t *w,
     }
 #undef SWAP_A_B
     r = psyco_generic_call(po, fn, CfReturnTypeInt | CfPure, "dd", a, b);
-    if (r != NULL) {
-      r = psyco_generic_call(po, PyBool_FromLong, CfCommonNewRefPyObject, "v",
-                             r);
-      Psyco_AssertType(po, r, &PyBool_Type);
-    }
-    return r;
+    if (r == NULL)
+      return NULL;
+    result = psyco_generic_call(po, PyBool_FromLong, CfCommonNewRefPyObject,
+                                "v", r);
+    vinfo_decref(r, po);
+    if (result != NULL)
+      Psyco_AssertType(po, result, &PyBool_Type);
+    return result;
   }
 
   return psyco_vi_NotImplemented();

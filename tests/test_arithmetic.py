@@ -94,3 +94,13 @@ def test_multiply_overflow(run_compiled):
         return a * b
 
     assert run_compiled(multiply, 2**40, 2**40) == 2**80
+
+
+@pytest.mark.parametrize(
+    "a, b, expected", [(1.0, 2.0, True), (2.0, 1.0, False), (1.0, 1.0, False)]
+)
+def test_compare_floats(run_compiled, a, b, expected):
+    def less_than(a, b):
+        return a < b
+
+    assert run_compiled(less_than, a, b) == expected
