@@ -1,4 +1,5 @@
 build
+.venv
 .vscode
 *.py[cod]
 *.so

@@ -1,0 +1,48 @@
+import sys
+
+import pytest
+
+
+@pytest.mark.parametrize(
+    "a, b, expected",
+    [
+        (1, 2, 3),
+        (1.5, 2.0, 3.5),
+        ("a", "b", "ab"),
+        ([1], [2], [1, 2]),
+    ],
+)
+def test_add(run_compiled, a, b, expected):
+    def add(a, b):
+        return a + b
+
+    assert run_compiled(add, a, b) == expected
+
+
+@pytest.mark.xfail(strict=True, reason="raises TypeError")
+def test_add_int_and_float(run_compiled):
+    def add(a, b):
+        return a + b
+
+    assert run_compiled(add, 1.5, 2) == 3.5
+
+
+@pytest.mark.parametrize(
+    "a, b, expected",
+    [
+        (sys.maxsize, 1, 2**63),
+        (-sys.maxsize, -2, -(2**63) - 1),
+    ],
+)
+def test_add_overflow(run_compiled, a, b, expected):
+    def add(a, b):
+        return a + b
+
+    assert run_compiled(add, a, b) == expected
+
+
+def test_multiply_overflow(run_compiled):
+    def multiply(a, b):
+        return a * b
+
+    assert run_compiled(multiply, 2**40, 2**40) == 2**80
