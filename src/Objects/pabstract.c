@@ -395,12 +395,6 @@ vinfo_t *PsycoNumber_Absolute(PsycoObject *po, vinfo_t *vi) {
   return type_error(po, "bad operand type for abs()");
 }
 
-#ifdef Py_TPFLAGS_CHECKTYPES
-#define NEW_STYLE_NUMBER(otp) PyType_HasFeature((otp), Py_TPFLAGS_CHECKTYPES)
-#else
-#define NEW_STYLE_NUMBER(otp) 0
-#endif
-
 #define NB_SLOT(x) offsetof(PyNumberMethods, x)
 #define NB_BINOP(nb_methods, slot) ((binaryfunc *)(&((char *)nb_methods)[slot]))
 #define NB_TERNOP(nb_methods, slot)                                            \
@@ -421,9 +415,9 @@ static vinfo_t *binary_op1(PsycoObject *po, vinfo_t *v, vinfo_t *w,
   if (wtp == NULL)
     return NULL;
 
-  if (vtp->tp_as_number != NULL && NEW_STYLE_NUMBER(vtp))
+  if (vtp->tp_as_number != NULL)
     slotv = *NB_BINOP(vtp->tp_as_number, op_slot);
-  if (wtp != vtp && wtp->tp_as_number != NULL && NEW_STYLE_NUMBER(wtp)) {
+  if (wtp != vtp && wtp->tp_as_number != NULL) {
     slotw = *NB_BINOP(wtp->tp_as_number, op_slot);
     if (slotw == slotv)
       slotw = NULL;
@@ -446,21 +440,6 @@ static vinfo_t *binary_op1(PsycoObject *po, vinfo_t *v, vinfo_t *w,
     if (IS_IMPLEMENTED(x))
       return x;
     vinfo_decref(x, po); /* can't do it */
-  }
-  if (!NEW_STYLE_NUMBER(vtp) || !NEW_STYLE_NUMBER(wtp)) {
-    /* inline a bit of PyNumber_CoerceEx */
-    if (vtp == wtp) {
-      /* PyNumber_CoerceEx returns 0 in this case */
-      PyNumberMethods *mv = vtp->tp_as_number;
-      if (mv) {
-        binaryfunc slot;
-        slot = *NB_BINOP(mv, op_slot);
-        if (slot) {
-          x = Psyco_META2(po, slot, CfCommonNewRefPyObject, "vv", v, w);
-          return x;
-        }
-      }
-    }
   }
   return psyco_vi_NotImplemented();
 }

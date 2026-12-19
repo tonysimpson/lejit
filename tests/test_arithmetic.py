@@ -19,12 +19,26 @@ def test_add(run_compiled, a, b, expected):
     assert run_compiled(add, a, b) == expected
 
 
-@pytest.mark.xfail(strict=True, reason="raises TypeError")
-def test_add_int_and_float(run_compiled):
+@pytest.mark.parametrize(
+    "a, b, expected",
+    [
+        (1.5, 2, 3.5),
+        (2, 1.5, 3.5),
+        (True, 2, 3),
+    ],
+)
+def test_add_different_types(run_compiled, a, b, expected):
     def add(a, b):
         return a + b
 
-    assert run_compiled(add, 1.5, 2) == 3.5
+    assert run_compiled(add, a, b) == expected
+
+
+def test_format_string(run_compiled):
+    def format_number(n):
+        return "v%d" % n
+
+    assert run_compiled(format_number, 3) == "v3"
 
 
 @pytest.mark.parametrize(
