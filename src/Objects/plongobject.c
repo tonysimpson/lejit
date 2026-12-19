@@ -11,8 +11,8 @@ DEFINEFN
 bool PsycoLong_AsDouble(PsycoObject *po, vinfo_t *v, vinfo_t **vd) {
   /* XXX implement me */
   if ((*vd = psyco_generic_call(po, PyLong_AsDouble,
-                                CfPyErrCheck | CfReturnTypeDouble, "v", v)) ==
-      NULL) {
+                                CfPyErrCheckMinus1 | CfReturnTypeDouble, "v",
+                                v)) == NULL) {
     return false;
   }
   return true;

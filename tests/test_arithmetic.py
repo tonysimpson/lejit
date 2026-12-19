@@ -34,6 +34,13 @@ def test_add_different_types(run_compiled, a, b, expected):
     assert run_compiled(add, a, b) == expected
 
 
+def test_result_of_minus_one_is_not_an_error(run_compiled):
+    def weighted_sum(a, b):
+        return a * 3.0 + b * 1.0
+
+    assert run_compiled(weighted_sum, 2.5, -1) == 6.5
+
+
 def test_format_string(run_compiled):
     def format_number(n):
         return "v%d" % n

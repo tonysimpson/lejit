@@ -59,6 +59,23 @@ psyco_call_code_builder(PsycoObject *po, void *fn, int restore,
     return (void *)block_start;
 }
 
+/* the bits a result of -1 has in RAX */
+static long
+minus_1_bits(int flags)
+{
+    union {
+        double d;
+        long l;
+    } result;
+    if ((flags & CfReturnTypeMask) == CfReturnTypeDouble) {
+        result.d = -1.0;
+    }
+    else {
+        result.l = -1;
+    }
+    return result.l;
+}
+
 static vinfo_t *
 compile_time_check(PsycoObject *po, long result, int flags)
 {
@@ -91,7 +108,7 @@ compile_time_check(PsycoObject *po, long result, int flags)
             }
             break;
         case CfPyErrCheckMinus1:
-            if (result == -1 && PyErr_Occurred()) {
+            if (result == minus_1_bits(flags) && PyErr_Occurred()) {
                 goto error;
             }
             break;
@@ -225,6 +242,7 @@ static vinfo_t *
 run_time_result_check(PsycoObject *po, int flags)
 {
     condition_code_t error_cc;
+    int result_pos;
 #define CMP_RETURN_MINUS_1()                                 \
     do {                                                     \
         BEGIN_CODE                                           \
@@ -232,7 +250,7 @@ run_time_result_check(PsycoObject *po, int flags)
             CMP_I8_DR(-1, REG_X64_RAX);                      \
         }                                                    \
         else {                                               \
-            CMP_I8_R(-1, REG_X64_RAX);                       \
+            CMP_I_R(minus_1_bits(flags), REG_X64_RAX);       \
         }                                                    \
         END_CODE                                             \
     } while (0)
@@ -314,15 +332,15 @@ test_condition_and_pyerr_occured:
     if (!runtime_condition_f(po, error_cc)) {
         return VINFO_OK;
     }
-    /* XXX tony: We need to preserve RAX over this call.
-    This means we will end up pushing+poping RAX twice which is dumb.
-    It would be nice if the compiler knew to do this automatically. */
+    /* keep the result in the stack, the call may push other registers */
     BEGIN_CODE
     PUSH_R(REG_FUNCTIONS_RETURN);
     END_CODE
+    psyco_inc_stackdepth(po);
+    result_pos = po->stack_depth;
     error_cc = integer_NON_NULL(po, psyco_PyErr_Occurred(po));
     BEGIN_CODE
-    POP_R(REG_FUNCTIONS_RETURN);
+    LOAD_REG_FROM_EBP_BASE(REG_FUNCTIONS_RETURN, result_pos);
     END_CODE
 test_condition:
     if (!runtime_condition_f(po, error_cc)) {
@@ -360,9 +378,6 @@ run_time_result(PsycoObject *po, int flags)
                 rg,
                 REG_X64_RAX); /* mov signed (sign extended) from EAX to rg */
         }
-    }
-    else if ((flags & CfReturnTypeMask) == CfReturnTypeDouble) {
-        MOVQ_QR_XMM(rg, REG_X64_XMM0);
     }
     else {
         MOV_R_R(rg, REG_X64_RAX);
@@ -430,6 +445,10 @@ run_time_call(PsycoObject *po, void *c_function, int flags, int arg_count,
         }
     }
     END_CALL_I(c_function);
+    if ((flags & CfReturnTypeMask) == CfReturnTypeDouble) {
+        /* RAX is preserved by run_time_result_check, XMM0 isn't */
+        MOVQ_QR_XMM(REG_X64_RAX, REG_X64_XMM0);
+    }
     END_CODE
     vresult = run_time_result_check(po, flags);
     if (vresult != VINFO_OK) {
