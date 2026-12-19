@@ -187,7 +187,7 @@ EXTERNFN PyObject* psyco_thread_dict(void);
 EXTERNFN void PsycoObject_EmergencyCodeRoom(PsycoObject* po);
 
 #if LE_TRACE
-/* Calls hooked by nianalyser to collect compiler behaviour */
+/* Calls hooked by tools/analyser to collect compiler behaviour */
 EXTERNFN void le_trace_begin_simple_code(code_t *code);
 EXTERNFN void le_trace_end_simple_code(code_t *code);
 EXTERNFN void le_trace_begin_code(PsycoObject* po);
