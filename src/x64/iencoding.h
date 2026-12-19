@@ -18,10 +18,6 @@
 
 #define COMPACT_ENCODING 1
 
-/* everything before args, including finfo which is the last thing before args
- */
-#define INITIAL_STACK_DEPTH 8
-
 /* Define to 0 to use RBP as any other register, or to 1 to reserve it
  * useful for debugging to set this to 1 */
 #ifndef RBP_IS_RESERVED
@@ -1466,10 +1462,5 @@ EXTERNFN code_t *psyco_compute_cc(PsycoObject *po, code_t *code,
 #else
 #define ALIGN_NO_FILL() ALIGN_PAD_CODE_PTR()
 #endif
-
-#define ABOUT_TO_CALL_SUBFUNCTION(finfo)                                       \
-  SAVE_IMMED_TO_EBP_BASE((long)(finfo), INITIAL_STACK_DEPTH)
-#define RETURNED_FROM_SUBFUNCTION()                                            \
-  SAVE_IMM8_TO_EBP_BASE(-1, INITIAL_STACK_DEPTH)
 
 #endif /* _IENCODING_H */

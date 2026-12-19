@@ -1,6 +1,5 @@
 #include "codegen.h"
 #include <iencoding.h>
-#include "Python/frames.h"
 #include "Python/pycompiler.h"
 #include "codemanager.h"
 #include "pycodegen.h"
@@ -25,9 +24,6 @@ psyco_emit_header(PsycoObject *po, int nframelocal)
         array->items[j] = vinfo_new(RunTime_NewStack(
             po->stack_depth - sizeof(long) * j, false, false));
 }
-
-#define INITIAL_STACK_DEPTH_INUSE \
-    (INITIAL_STACK_DEPTH + (!NEED_STACK_FRAME_HACK) * sizeof(long))
 
 DEFINEFN
 code_t *
@@ -347,25 +343,6 @@ psyco_generic_call(PsycoObject *po, void *c_function, int flags,
         }
     }
     return vresult;
-}
-
-DEFINEFN
-void
-psyco_inline_enter(PsycoObject *po)
-{
-    struct stack_frame_info_s *finfo = psyco_finfo(NULL, po);
-    BEGIN_CODE
-    ABOUT_TO_CALL_SUBFUNCTION((long)finfo);
-    END_CODE
-}
-
-DEFINEFN
-void
-psyco_inline_exit(PsycoObject *po)
-{
-    BEGIN_CODE
-    RETURNED_FROM_SUBFUNCTION();
-    END_CODE
 }
 
 /*****************************************************************/

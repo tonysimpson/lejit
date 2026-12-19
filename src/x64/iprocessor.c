@@ -1,12 +1,10 @@
-#include "../Python/frames.h"
 #include "../codemanager.h"
 #include "../dispatcher.h"
 #include "../processor.h"
 #include "iencoding.h"
 
 typedef PyObject *(*glue_run_code_fn)(code_t *code_target, long *stack_end,
-                                      long *initial_stack,
-                                      struct stack_frame_info_s ***finfo);
+                                      long *initial_stack);
 
 static glue_run_code_fn glue_run_code_aligned;
 
@@ -26,8 +24,6 @@ static void write_glue_run_code_fn(PsycoObject *po, bool aligned) {
   if (!aligned) {
     SUB_R_I8(REG_X64_RSP, 8);
   }
-  PUSH_I(-1); /* finfo */
-  MOV_A_R(REG_X64_RCX, REG_X64_RSP);
   BEGIN_SHORT_JUMP(0);
   BEGIN_REVERSE_SHORT_JUMP(1);
   SUB_R_I8(REG_X64_RSI, 8);
@@ -36,7 +32,9 @@ static void write_glue_run_code_fn(PsycoObject *po, bool aligned) {
   CMP_R_R(REG_X64_RDX, REG_X64_RSI);
   END_REVERSE_SHORT_COND_JUMP(1, CC_NE);
   CALL_R(REG_X64_RDI);
-  ADD_R_I8(REG_X64_RSP, (1 + (aligned ? 0 : 1)) * sizeof(long));
+  if (!aligned) {
+    ADD_R_I8(REG_X64_RSP, 8);
+  }
   POP_R(REG_X64_R15);
   POP_R(REG_X64_R14);
   POP_R(REG_X64_R13);
@@ -48,11 +46,9 @@ static void write_glue_run_code_fn(PsycoObject *po, bool aligned) {
 }
 
 DEFINEFN
-PyObject *psyco_processor_run(CodeBufferObject *codebuf, long initial_stack[],
-                              struct stack_frame_info_s ***finfo) {
+PyObject *psyco_processor_run(CodeBufferObject *codebuf, long initial_stack[]) {
   int argc = RUN_ARGC(codebuf);
   int regs_saved = 6;
-  int finfo_pushed = 1;
   int return_address = 1;
   /* we need to work out if the call to psyco code would be made with the stack
    * 16 bytes aligned and adjust accordingly - we assume everything pushed to
@@ -60,12 +56,12 @@ PyObject *psyco_processor_run(CodeBufferObject *codebuf, long initial_stack[],
    * call (in the call it is off by 8 due to return address), so we only need to
    * know if an odd number of this is pushed to the stack before the call.
    */
-  if ((argc + regs_saved + finfo_pushed + return_address) & 1) {
+  if ((argc + regs_saved + return_address) & 1) {
     return glue_run_code_unaligned(codebuf->codestart, initial_stack + argc,
-                                   initial_stack, finfo);
+                                   initial_stack);
   } else {
     return glue_run_code_aligned(codebuf->codestart, initial_stack + argc,
-                                 initial_stack, finfo);
+                                 initial_stack);
   }
 }
 

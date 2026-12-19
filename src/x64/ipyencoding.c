@@ -5,7 +5,6 @@ DEFINEFN void function_return(PsycoObject *po, Source retval, int nframelocal,
                               long retpos) {
   int post_return_stack_depth = 0;
   int pre_return_stack_correction = 0;
-  int return_depth = sizeof(long) + INITIAL_STACK_DEPTH;
   BEGIN_CODE
   /* load the return value into EAX for regular functions, EBX for functions
    * with a prologue */
@@ -35,12 +34,12 @@ DEFINEFN void function_return(PsycoObject *po, Source retval, int nframelocal,
     POP_R(REG_X64_RBP);
     psyco_dec_stackdepth(po);
   }
-  post_return_stack_depth = po->stack_depth - return_depth;
+  post_return_stack_depth = po->stack_depth - sizeof(long);
   if (post_return_stack_depth >= 0x8000) {
     POP_R(REG_TRANSIENT_1);
     STACK_CORRECTION(-post_return_stack_depth);
     PUSH_R(REG_TRANSIENT_1);
-    po->stack_depth = return_depth;
+    po->stack_depth = sizeof(long);
     RET();
   } else {
     RET_N(post_return_stack_depth);

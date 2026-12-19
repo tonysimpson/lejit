@@ -2160,8 +2160,6 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
       extra_assert(LOC_INLINING == NULL);
       LOC_INLINING = v;
       po->pr.is_inlining = true;
-      /* mark this point as an inline frame entry */
-      psyco_inline_enter(po);
       /* go on with compilation */
       clear_pseudo_exception(po);
       continue;
@@ -2186,8 +2184,6 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
       stack_a = po->vlocals.items + po->pr.stack_base;
       vinfo_decref(v, po);
       po->pr.is_inlining = false;
-      /* mark this point as an inline frame exit */
-      psyco_inline_exit(po);
 
       if (PycException_Is(po, &EReturn)) {
         /* caught EReturn from the inlined frame */

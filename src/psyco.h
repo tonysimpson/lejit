@@ -137,7 +137,6 @@ typedef struct FrozenPsycoObject_s FrozenPsycoObject; /* def in dispatcher.h */
 typedef struct CodeBufferObject_s CodeBufferObject;  /* def in codemanager.h */
 typedef struct global_entries_s global_entries_t;  /* def in dispatcher.h */
 typedef struct mergepoint_s mergepoint_t;   /* defined in mergepoint.h */
-typedef struct stack_frame_info_s stack_frame_info_t; /* def in pycompiler.h */
 
 EXTERNVAR PyObject* co_to_mp;
 EXTERNVAR PyObject* co_to_entry_point;

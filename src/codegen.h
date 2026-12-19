@@ -91,18 +91,13 @@ EXTERNFN vinfo_t* psyco_generic_call(PsycoObject* po, void* c_function,
    the run-time sources for the arguments, as specified by
    psyco_build_frame(). */
 EXTERNFN vinfo_t* psyco_call_psyco(PsycoObject* po, CodeBufferObject* codebuf,
-				   Source argsources[], int argcount,
-				   struct stack_frame_info_s* finfo);
+				   Source argsources[], int argcount);
 
 PSY_INLINE int get_arguments_count(vinfo_array_t* vlocals) {
 	int retpos = getstack(vlocals->items[INDEX_LOC_CONTINUATION]->source);
 	extra_assert(retpos != RunTime_StackNone);
-	return (retpos-(INITIAL_STACK_DEPTH+sizeof(long))) / sizeof(long);
+	return (retpos-sizeof(long)) / sizeof(long);
 }
-
-/* Emit the code to mark the presence of an inlined frame */
-EXTERNFN void psyco_inline_enter(PsycoObject* po);
-EXTERNFN void psyco_inline_exit (PsycoObject* po);
 
 
 /*****************************************************************/

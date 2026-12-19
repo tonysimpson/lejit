@@ -1,7 +1,6 @@
 
 #include "iencoding.h"
 #include <ffi.h>
-#include "../Python/frames.h"
 #include "../Python/pycompiler.h"
 #include "../cf_flags.h"
 #include "../codegen.h"
@@ -466,8 +465,7 @@ run_time_call(PsycoObject *po, void *c_function, int flags, int arg_count,
 DEFINEFN
 vinfo_t *
 psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
-                 Source argsources[], int argcount,
-                 struct stack_frame_info_s *finfo)
+                 Source argsources[], int argcount)
 {
     /* this is a simplified version of psyco_generic_call() which
         assumes Psyco's calling convention instead of the C's. */
@@ -496,21 +494,12 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
     /* add 16 byte aligned stack */
     do {
         stack_correction =
-            (16 - (((argcount * sizeof(long)) + STACK_DEPTH_SINCE_CALL() +
-                    INITIAL_STACK_DEPTH) %
-                   16)) %
+            (16 - (((argcount * sizeof(long)) + STACK_DEPTH_SINCE_CALL()) % 16)) %
             16;
         STACK_CORRECTION(stack_correction);
         po->stack_depth += stack_correction;
     } while (0);
 
-    PUSH_I(-1); /* finfo */
-    psyco_inc_stackdepth(po);
-
-    ABOUT_TO_CALL_SUBFUNCTION(finfo);
-    /* offset in stack to this this finfo */
-    finfo_last(finfo)->link_stack_depth =
-        po->stack_depth - INITIAL_STACK_DEPTH;
     initial_stack_depth = po->stack_depth;
     /* We assume that compiler register state is not changed by the call macros
      */
@@ -531,9 +520,6 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
     CALL_I(codebuf->codestart);
     /* psyco callees remove args :| */
     po->stack_depth = initial_stack_depth;
-    RETURNED_FROM_SUBFUNCTION();
-    ADD_R_I8(REG_X64_RSP, sizeof(long));
-    psyco_dec_stackdepth(po);
     /* remove stack correction */
     STACK_CORRECTION(-stack_correction);
     po->stack_depth -= stack_correction;

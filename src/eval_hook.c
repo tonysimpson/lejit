@@ -1,17 +1,15 @@
-#include "Python/frames.h"
 #include "codemanager.h"
 #include "mergepoints.h"
 #include <Python.h>
+#include <frameobject.h>
 
 static _PyFrameEvalFunction original_eval_frame = NULL;
 
 static PyObject *LeCode_Run(PyObject *codebuf, PyFrameObject *f) {
-  stack_frame_info_t **finfo;
   PyObject *result;
 
-  /* tdict arg is NULL here as it is not used - not sure why */
   result = psyco_processor_run((CodeBufferObject *)codebuf,
-                               (long *)f->f_localsplus, &finfo);
+                               (long *)f->f_localsplus);
   psyco_trash_object(NULL); /* free any trashed object now */
   return result;
 }

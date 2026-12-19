@@ -9,7 +9,6 @@
 #include "../codegen.h"
 #include "iencoding.h"
 
-#define NEED_STACK_FRAME_HACK    1
 
 
 /***************************************************************/

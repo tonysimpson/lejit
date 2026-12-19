@@ -1,6 +1,5 @@
 #include "psyfunc.h"
 #include "Objects/ptupleobject.h"
-#include "Python/frames.h"
 #include "Python/pycompiler.h"
 #include "codemanager.h"
 #include "mergepoints.h"
@@ -22,7 +21,7 @@ static void fix_run_time_args(PsycoObject *po, vinfo_array_t *target,
         if (target->items[i] == NULL)
           continue; /* item was removed by psyco_simplify_array() */
         if (sources != NULL) {
-          int argc = (po->stack_depth - INITIAL_STACK_DEPTH) / sizeof(long);
+          int argc = po->stack_depth / sizeof(long);
           sources[argc] = a->source;
         }
         po->stack_depth += sizeof(long);
@@ -157,7 +156,6 @@ static PsycoObject *psyco_build_frame(struct fncall_arg_s *fncall,
   RunTimeSource *source1;
 
   po = PsycoObject_New(fncall->po_size);
-  po->stack_depth = INITIAL_STACK_DEPTH;
   po->vlocals.count = fncall->po_size;
   INIT_PROCESSOR_PSYCOOBJECT(po);
   po->pr.auto_recursion = AUTO_RECURSION(recursion);
@@ -309,7 +307,6 @@ vinfo_t *psyco_call_pyfunc(PsycoObject *po, PyCodeObject *co, vinfo_t *vglobals,
   PsycoObject *mypo;
   Source *sources;
   vinfo_t *result;
-  stack_frame_info_t *finfo;
   int tuple_size, argcount, defcount = -2;
   struct fncall_arg_s fncall;
 
@@ -361,14 +358,13 @@ vinfo_t *psyco_call_pyfunc(PsycoObject *po, PyCodeObject *co, vinfo_t *vglobals,
     if (mypo == NULL)
       goto pyerr;
     argcount = get_arguments_count(&mypo->vlocals);
-    finfo = psyco_finfo(po, mypo);
 
     /* compile the function (this frees mypo) */
     codebuf = psyco_compile_code(mypo, PsycoObject_Ready(mypo));
 
     /* get the run-time argument sources and push them on the stack
        and write the actual CALL */
-    result = psyco_call_psyco(po, codebuf, sources, argcount, finfo);
+    result = psyco_call_psyco(po, codebuf, sources, argcount);
     PyMem_FREE(sources);
   }
   return result;

@@ -944,7 +944,6 @@ PsycoObject *PsycoObject_FromCode(PyCodeObject *co, PyObject *globals,
   extras = co->co_stacksize + co->co_nlocals + ncells + nfrees;
 
   po = PsycoObject_New(INDEX_LOC_LOCALS_PLUS + extras);
-  po->stack_depth = INITIAL_STACK_DEPTH;
   po->vlocals.count = INDEX_LOC_LOCALS_PLUS + extras;
   INIT_PROCESSOR_PSYCOOBJECT(po);
   po->pr.auto_recursion = AUTO_RECURSION(recursion);
