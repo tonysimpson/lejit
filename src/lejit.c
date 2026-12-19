@@ -9,29 +9,6 @@
 #define PSYCO_INITIALIZATION
 #include "initialize.h"
 
-static PyObject *thread_dict_key;
-
-DEFINEFN
-PyObject *psyco_thread_dict() {
-  PyObject *dict = PyThreadState_GetDict();
-  PyObject *result;
-  bool err;
-
-  if (dict == NULL)
-    return NULL;
-  result = PyDict_GetItem(dict, thread_dict_key);
-  if (result == NULL) {
-    result = PyDict_New();
-    if (result == NULL)
-      return NULL;
-    err = PyDict_SetItem(dict, thread_dict_key, result);
-    Py_DECREF(result); /* one reference left in 'dict' */
-    if (err)
-      result = NULL;
-  }
-  return result;
-}
-
 DEFINEFN
 void psyco_out_of_memory(char *filename, int lineno) {
   char *msg;
@@ -116,12 +93,7 @@ static struct PyModuleDef le_module = {PyModuleDef_HEAD_INIT, MODULE_NAME, NULL,
                                        -1, module_methods};
 
 PyMODINIT_FUNC PyInit_lejit(void) {
-  PyObject *module;
-  thread_dict_key = PyUnicode_InternFromString("PsycoT");
-  if (thread_dict_key == NULL) {
-    return NULL;
-  }
-  module = PyModule_Create(&le_module);
+  PyObject *module = PyModule_Create(&le_module);
   /* XXX tony: make this code handle errors properly */
   if (module) {
     co_to_mp = PyDict_New();

@@ -9,17 +9,10 @@ static PyObject *LeCode_Run(PyObject *codebuf, PyFrameObject *f) {
   stack_frame_info_t **finfo;
   PyObject *result;
 
-  if (!psyco_frame_start_register(f, &finfo)) {
-    return NULL;
-  }
   /* tdict arg is NULL here as it is not used - not sure why */
   result = psyco_processor_run((CodeBufferObject *)codebuf,
                                (long *)f->f_localsplus, &finfo);
   psyco_trash_object(NULL); /* free any trashed object now */
-  if (!psyco_frame_start_unregister(f)) {
-    Py_XDECREF(result);
-    return NULL;
-  }
   return result;
 }
 

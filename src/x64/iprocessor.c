@@ -82,14 +82,6 @@ void write_psyco_int_mul_ovf(PsycoObject *po) {
   END_CODE
 }
 
-DEFINEFN struct stack_frame_info_s **
-psyco_next_stack_frame(struct stack_frame_info_s **finfo) {
-  /* Hack to pick directly from the machine stack the stored
-     "stack_frame_info_t*" pointers */
-  return (struct stack_frame_info_s **)(((char *)finfo) -
-                                        finfo_last(*finfo)->link_stack_depth);
-}
-
 INITIALIZATIONFN
 void psyco_processor_init(void) {
   code_t *limit;

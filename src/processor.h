@@ -29,9 +29,4 @@ EXTERNFN PyObject *psyco_processor_run(CodeBufferObject *codebuf,
 /* check for signed integer multiplication overflow */
 EXTERNVAR char (*psyco_int_mul_ovf)(long a, long b);
 
-/* find the next stack frame
-   ("next" = more recent in time = towards innermost frames) */
-EXTERNFN struct stack_frame_info_s **
-psyco_next_stack_frame(struct stack_frame_info_s **finfo);
-
 #endif /* _PROCESSOR_H */

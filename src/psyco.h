@@ -180,9 +180,6 @@ EXTERNFN code_t* psyco_pycompiler_mainloop(PsycoObject* po);
 EXTERNFN void psyco_out_of_memory(char *filename, int lineno);
 #define OUT_OF_MEMORY()      psyco_out_of_memory(__FILE__, __LINE__)
 
-/* Thread-specific state */
-EXTERNFN PyObject* psyco_thread_dict(void);
-
 /* defined in dispatcher.c */
 EXTERNFN void PsycoObject_EmergencyCodeRoom(PsycoObject* po);
 

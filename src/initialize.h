@@ -31,7 +31,6 @@
 EXTERNFN void psyco_compiler_init(void);    /* vcompiler.c */
 EXTERNFN void psyco_codegen_init(void);     /* codegen.c */
 EXTERNFN void psyco_pycompiler_init(void);  /* Python/pycompiler.c */
-EXTERNFN void psyco_frames_init(void);      /* Python/frames.c */
 EXTERNFN void psyco_bltinmodule_init(void); /* Python/pbltinmodule.c */
 EXTERNFN void psy_object_init(void);        /* Objects/pobject.c */
 EXTERNFN void psy_classobject_init(void);   /* Objects/pclassobject.c */
@@ -53,7 +52,6 @@ PSY_INLINE void initialize_all_files(void) {
   psyco_compiler_init();    /* vcompiler.c */
   psyco_codegen_init();     /* codegen.c */
   psyco_pycompiler_init();  /* Python/pycompiler.c */
-  psyco_frames_init();      /* Python/frames.c */
   psyco_bltinmodule_init(); /* Python/pbltinmodule.c */
   psy_object_init();        /* Objects/pobject.c */
   psy_classobject_init();   /* Objects/pclassobject.c */
