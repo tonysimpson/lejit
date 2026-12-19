@@ -102,7 +102,7 @@ vinfo_t *PsycoCFunction_Call(PsycoObject *po, vinfo_t *func, vinfo_t *args,
 
   /* default, slow version */
 use_proxy:
-  return psyco_generic_call(po, PyCFunction_Call, CfCommonNewRefPyObject, "vvv",
+  return psyco_generic_call(po, PyObject_Call, CfCommonNewRefPyObject, "vvv",
                             func, args, kwargs);
 }
 

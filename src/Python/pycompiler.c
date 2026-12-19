@@ -15,7 +15,6 @@
 #include "../Objects/ptupleobject.h"
 
 #include "pycinternal.h"
-#include <eval.h>
 #include <ipyencoding.h>
 
 #define KNOWN_VAR(type, varname, loc)                                          \
@@ -237,11 +236,7 @@ void PycException_SetFormat(PsycoObject *po, PyObject *e, const char *fmt,
   PyObject *s;
   va_list vargs;
 
-#ifdef HAVE_STDARG_PROTOTYPES
   va_start(vargs, fmt);
-#else
-  va_start(vargs);
-#endif
   s = PyUnicode_FromFormatV(fmt, vargs);
   va_end(vargs);
 
@@ -1042,7 +1037,7 @@ static PyObject *cimpl_import_name(PyObject *globals, PyObject *name,
     w = Py_BuildValue("(OOOO)", name, globals, Py_None, fromlist);
   if (w == NULL)
     return NULL;
-  x = PyEval_CallObject(x, w);
+  x = PyObject_CallObject(x, w);
   Py_DECREF(w);
   return x;
 }

@@ -6,8 +6,6 @@
 #include "mergepoints.h"
 #include "vcompiler.h"
 
-#include <eval.h> /* for PyEval_EvalCodeEx() */
-
 /***************************************************************/
 /***   Frame and arguments building                            ***/
 /***************************************************************/
