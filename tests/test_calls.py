@@ -1,8 +1,4 @@
-import os
-
 import pytest
-
-TRACE = os.environ.get("LEJIT_DEV_TRACE") == "1"
 
 
 def test_call(run_compiled):
@@ -55,7 +51,6 @@ def test_call_inner_function(run_compiled):
     assert run_compiled(call_inner) == 6
 
 
-@pytest.mark.xfail(TRACE, strict=True, reason="fails an assertion in vcompiler.c")
 def test_pass_inner_function(run_compiled):
     def map_inner():
         def add_5(a):
@@ -64,3 +59,18 @@ def test_pass_inner_function(run_compiled):
         return list(map(add_5, [1]))
 
     assert run_compiled(map_inner) == [6]
+
+
+def test_inner_functions_keep_their_defaults(run_compiled):
+    def make_function(x):
+        def get_default(a=x):
+            return a
+
+        return get_default
+
+    def call_functions(count):
+        functions = list(map(make_function, range(count)))
+        return [function() for function in functions]
+
+    result = run_compiled(call_functions, 100, uses=[make_function])
+    assert result == list(range(100))

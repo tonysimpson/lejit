@@ -34,12 +34,13 @@ compute_function(PsycoObject *po, vinfo_t *v)
     if (newobj == NULL)
         return false;
 
-#define SET_FIELD(def)                                   \
-    do {                                                 \
-        other = vinfo_getitem(v, FIELD_INDEX(def));      \
-        if (other != NULL || !psyco_known_NULL(other)) { \
-            psyco_put_field(po, newobj, def, other);     \
-        }                                                \
+#define SET_FIELD(def)                                                  \
+    do {                                                                \
+        other = vinfo_getitem(v, FIELD_INDEX(def));                     \
+        if (other != NULL && !psyco_known_NULL(other) &&                \
+            !psyco_put_field(po, newobj, FMUT(FPYREF(def)), other)) {   \
+            return false;                                               \
+        }                                                               \
     } while (0)
 
     SET_FIELD(FUNC_closure);
