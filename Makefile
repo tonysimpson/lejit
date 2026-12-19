@@ -11,15 +11,14 @@
 PYTHON ?= PYENV_VERSION=3.7.17 python3.7
 PY = .venv/bin/python
 
-# --force because distutils doesn't rebuild when only a header changes
-BUILD_EXT = $(PY) setup.py build_ext --force
+BUILD_EXT = $(PY) setup.py build_ext
 # -rx lists the known bugs
 RUN_TESTS = $(PY) -m pytest -q -rx tests
 
 .venv/.done:
 	echo "Creating .venv"
 	$(PYTHON) -m venv --clear .venv
-	$(PY) -m pip install -q --disable-pip-version-check pytest black
+	$(PY) -m pip install -q --disable-pip-version-check setuptools pytest black
 	touch $@
 
 .PHONY: test

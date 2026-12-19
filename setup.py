@@ -1,96 +1,40 @@
-#! /usr/bin/env python
+"""Builds the C extension, pyproject.toml has everything else."""
+import os
+import platform
+import sys
+from glob import glob
 
-"""
-LeJIT aims to be a module that just makes Python faster.
+from setuptools import Extension, setup
 
-LeJIT is a fork of an unmaintained JIT for Python 2.6. The authors of that JIT moved on
-to PyPy which is a high performance implementation of Python (http://pypy.org).
-Please don't bother the original authors.
-"""
-from __future__ import print_function
+if not sys.platform.startswith("linux") or platform.machine() != "x86_64":
+    sys.exit("LeJIT only supports x86-64 Linux")
 
-import os, sys
-import glob
-from distutils.core import setup
-from distutils.extension import Extension
+# LEJIT_DEV_TRACE=1 builds with debugger trace points and extra checks
+TRACE = os.environ.get("LEJIT_DEV_TRACE") == "1"
 
-####################################################################
-# Settings for developing LeJIT, from the environment:
-# > LEJIT_DEV_TRACE=1 pip install -e .
-
-# LEJIT_DEV_TRACE=1: debugger trace points and extra checks
-LE_TRACE = ALL_CHECKS = int(os.environ.get('LEJIT_DEV_TRACE', 0))
-
-####################################################################
-
-macros = [
-    ('LE_TRACE', str(LE_TRACE)),
-    ('ALL_CHECKS', str(ALL_CHECKS)),
+compile_args = [
+    "-Wall",
+    "-Werror",
+    # pyenv turns these errors into warnings, which -Werror doesn't undo
+    "-Werror=implicit-function-declaration",
+    "-Werror=incompatible-pointer-types",
+    "-Werror=int-conversion",
 ]
-
-class ProcessorAutodetectError(Exception):
-    pass
-
-def autodetect():
-    platform = sys.platform.lower()
-    if platform.startswith('win'):   # assume an Intel Windows
-        mach = 'win'
-    else:
-        mach = os.popen('uname -m', 'r').read().strip()
-    if not mach:
-        raise ProcessorAutodetectError("cannot run 'uname -m'")
-    try:
-        return {
-                'x86_64': 'x64',
-                }[mach]
-    except KeyError:
-        raise ProcessorAutodetectError("unsupported processor '%s'" % mach)
-
-PROCESSOR = autodetect()
-
-def find_sources(processor):
-    result = glob.glob('./src/*.c')
-    result += glob.glob('./src/Python/*.c')
-    result += glob.glob('./src/Modules/*.c')
-    result += glob.glob('./src/Objects/*.c')
-    result += glob.glob('./src/%s/*.c' % (processor,))
-    return result
-
-if LE_TRACE:
-    extra_compile_args = ['-O0', '-g3', '-Wall', '-fno-stack-protector']
+if TRACE:
+    compile_args += ["-O0", "-g3", "-fno-stack-protector"]
 else:
-    extra_compile_args = ['-O3']
-extra_link_args = []
-sources = find_sources(PROCESSOR)
-processor_dir = os.path.join('./src', PROCESSOR)
+    compile_args += ["-O3"]
 
-CLASSIFIERS = [
-    'Development Status :: 2 - Pre-Alpha',
-    'Intended Audience :: Developers',
-    'License :: OSI Approved :: MIT License',
-    'Operating System :: OS Independent',
-    'Programming Language :: Python',
-    'Programming Language :: C',
-    'Topic :: Software Development :: Compilers',
-    'Topic :: Software Development :: Interpreters',
-    ]
-
-setup( 
-    name             = "lejit",
-    version          = "0.1a2",
-    description      = "Plugin JIT for CPython",
-    maintainer       = "Tony Simpson",
-    maintainer_email = "agjasimpson@gmail.com",
-    url              = "http://github.com/tonysimpson/lejit",
-    license          = "MIT License",
-    long_description = __doc__,
-    ext_modules=[Extension(name = 'lejit',
-                           sources = sources,
-                           extra_compile_args = extra_compile_args,
-                           extra_link_args = extra_link_args,
-                           define_macros = macros,
-                           include_dirs = [processor_dir],
-                           libraries = ['ffi'],
-    )],
-    classifiers=CLASSIFIERS,
+setup(
+    ext_modules=[
+        Extension(
+            name="lejit",
+            sources=sorted(glob("src/**/*.c", recursive=True)),
+            depends=["setup.py"] + sorted(glob("src/**/*.h", recursive=True)),
+            include_dirs=["src/x64"],
+            define_macros=[("LE_TRACE", int(TRACE)), ("ALL_CHECKS", int(TRACE))],
+            libraries=["ffi"],
+            extra_compile_args=compile_args,
+        )
+    ],
 )
