@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,11 +8,12 @@ version = "0.1a2"
 description = "Plugin JIT for CPython"
 readme = "README.md"
 requires-python = ">=3.15"
+license = "MIT"
+license-files = ["LICENSE"]
 maintainers = [{ name = "Tony Simpson", email = "agjasimpson@gmail.com" }]
 classifiers = [
     "Development Status :: 2 - Pre-Alpha",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: C",
     "Programming Language :: Python :: Implementation :: CPython",
