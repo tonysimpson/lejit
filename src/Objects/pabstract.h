@@ -38,11 +38,14 @@ EXTERNFN vinfo_t* PsycoNumber_Lshift(PsycoObject* po, vinfo_t* v, vinfo_t* w);
 EXTERNFN vinfo_t* PsycoNumber_Rshift(PsycoObject* po, vinfo_t* v, vinfo_t* w);
 EXTERNFN vinfo_t* PsycoNumber_Subtract(PsycoObject* po, vinfo_t* v, vinfo_t* w);
 EXTERNFN vinfo_t* PsycoNumber_Multiply(PsycoObject* po, vinfo_t* v, vinfo_t* w);
-EXTERNFN vinfo_t* PsycoNumber_Divide(PsycoObject* po, vinfo_t* v, vinfo_t* w);
 EXTERNFN vinfo_t* PsycoNumber_Divmod(PsycoObject* po, vinfo_t* v, vinfo_t* w);
 EXTERNFN vinfo_t* PsycoNumber_Remainder(PsycoObject* po, vinfo_t* v,vinfo_t* w);
 EXTERNFN vinfo_t* PsycoNumber_Power(PsycoObject* po, vinfo_t* v1, vinfo_t* v2,
                                     vinfo_t* v3);
+EXTERNFN
+vinfo_t* PsycoNumber_PowerNoMod(PsycoObject* po, vinfo_t* v, vinfo_t* w);
+EXTERNFN
+vinfo_t* PsycoNumber_MatrixMultiply(PsycoObject* po, vinfo_t* v, vinfo_t* w);
 
 EXTERNFN
 vinfo_t* PsycoNumber_FloorDivide(PsycoObject* po, vinfo_t* v, vinfo_t* w);
@@ -70,12 +73,15 @@ vinfo_t* PsycoNumber_InPlaceSubtract(PsycoObject* po, vinfo_t* v, vinfo_t* w);
 EXTERNFN
 vinfo_t* PsycoNumber_InPlaceMultiply(PsycoObject* po, vinfo_t* v, vinfo_t* w);
 EXTERNFN
-vinfo_t* PsycoNumber_InPlaceDivide(PsycoObject* po, vinfo_t* v, vinfo_t* w);
-EXTERNFN
 vinfo_t* PsycoNumber_InPlaceRemainder(PsycoObject* po, vinfo_t* v,vinfo_t* w);
 EXTERNFN
 vinfo_t* PsycoNumber_InPlacePower(PsycoObject* po, vinfo_t* v1, vinfo_t* v2,
                                   vinfo_t* v3);
+EXTERNFN
+vinfo_t* PsycoNumber_InPlacePowerNoMod(PsycoObject* po, vinfo_t* v, vinfo_t* w);
+EXTERNFN
+vinfo_t* PsycoNumber_InPlaceMatrixMultiply(PsycoObject* po, vinfo_t* v,
+                                           vinfo_t* w);
 
    /* Attention! This does not catch PyExc_StopIteration.
       As with all meta-functions, when it returns NULL there is

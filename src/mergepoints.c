@@ -119,9 +119,8 @@ _build_merge_points(PyCodeObject *co, int module)
             case UNARY_NEGATIVE:
             case UNARY_NOT:
             case UNARY_INVERT:
-            case BINARY_POWER:
+            case BINARY_OP:
             case LIST_APPEND:
-            case INPLACE_POWER:
             case STORE_SUBSCR:
             case DELETE_SUBSCR:
             case RAISE_VARARGS:
@@ -157,29 +156,6 @@ _build_merge_points(PyCodeObject *co, int module)
             case JUMP_ABSOLUTE:
             case GET_ITER:
             case FOR_ITER:
-            case BINARY_MULTIPLY:
-            case BINARY_MODULO:
-            case BINARY_ADD:
-            case BINARY_SUBTRACT:
-            case BINARY_SUBSCR:
-            case BINARY_LSHIFT:
-            case BINARY_RSHIFT:
-            case BINARY_AND:
-            case BINARY_XOR:
-            case BINARY_OR:
-            case BINARY_TRUE_DIVIDE:
-            case BINARY_FLOOR_DIVIDE:
-            case INPLACE_TRUE_DIVIDE:
-            case INPLACE_FLOOR_DIVIDE:
-            case INPLACE_MULTIPLY:
-            case INPLACE_MODULO:
-            case INPLACE_ADD:
-            case INPLACE_SUBTRACT:
-            case INPLACE_LSHIFT:
-            case INPLACE_RSHIFT:
-            case INPLACE_AND:
-            case INPLACE_XOR:
-            case INPLACE_OR:
             case CALL_FUNCTION:
             case MAKE_FUNCTION:
             case BUILD_SLICE:

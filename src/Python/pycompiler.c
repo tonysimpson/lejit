@@ -744,6 +744,36 @@ static PyObject *cimpl_import_name(PyObject *globals, PyObject *name,
   return x;
 }
 
+static vinfo_t *(*const binary_ops[])(PsycoObject *, vinfo_t *, vinfo_t *) = {
+    [NB_ADD] = PsycoNumber_Add,
+    [NB_AND] = PsycoNumber_And,
+    [NB_FLOOR_DIVIDE] = PsycoNumber_FloorDivide,
+    [NB_LSHIFT] = PsycoNumber_Lshift,
+    [NB_MATRIX_MULTIPLY] = PsycoNumber_MatrixMultiply,
+    [NB_MULTIPLY] = PsycoNumber_Multiply,
+    [NB_REMAINDER] = PsycoNumber_Remainder,
+    [NB_OR] = PsycoNumber_Or,
+    [NB_POWER] = PsycoNumber_PowerNoMod,
+    [NB_RSHIFT] = PsycoNumber_Rshift,
+    [NB_SUBTRACT] = PsycoNumber_Subtract,
+    [NB_TRUE_DIVIDE] = PsycoNumber_TrueDivide,
+    [NB_XOR] = PsycoNumber_Xor,
+    [NB_INPLACE_ADD] = PsycoNumber_InPlaceAdd,
+    [NB_INPLACE_AND] = PsycoNumber_InPlaceAnd,
+    [NB_INPLACE_FLOOR_DIVIDE] = PsycoNumber_InPlaceFloorDivide,
+    [NB_INPLACE_LSHIFT] = PsycoNumber_InPlaceLshift,
+    [NB_INPLACE_MATRIX_MULTIPLY] = PsycoNumber_InPlaceMatrixMultiply,
+    [NB_INPLACE_MULTIPLY] = PsycoNumber_InPlaceMultiply,
+    [NB_INPLACE_REMAINDER] = PsycoNumber_InPlaceRemainder,
+    [NB_INPLACE_OR] = PsycoNumber_InPlaceOr,
+    [NB_INPLACE_POWER] = PsycoNumber_InPlacePowerNoMod,
+    [NB_INPLACE_RSHIFT] = PsycoNumber_InPlaceRshift,
+    [NB_INPLACE_SUBTRACT] = PsycoNumber_InPlaceSubtract,
+    [NB_INPLACE_TRUE_DIVIDE] = PsycoNumber_InPlaceTrueDivide,
+    [NB_INPLACE_XOR] = PsycoNumber_InPlaceXor,
+    [NB_SUBSCR] = PsycoObject_GetItem,
+};
+
 /***************************************************************/
 /***                         Main loop                         ***/
 /***************************************************************/
@@ -924,10 +954,10 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
         goto fine;
       }
 
-      case BINARY_POWER: {
-        vinfo_t *none = psyco_vi_None();
-        vinfo_t *result = PsycoNumber_Power(po, NTOP(2), NTOP(1), none);
-        vinfo_decref(none, po);
+      case BINARY_OP: {
+        vinfo_t *left = NTOP(2);
+        vinfo_t *right = NTOP(1);
+        vinfo_t *result = binary_ops[instr.oparg](po, left, right);
         if (result == NULL)
           break;
         POP_DECREF();
@@ -935,32 +965,6 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
         PUSH(result);
         goto fine;
       }
-
-#define BINARY_OPCODE(opcode, psycofn)                                         \
-  case opcode: {                                                               \
-    vinfo_t *result = psycofn(po, NTOP(2), NTOP(1));                           \
-    if (result == NULL)                                                        \
-      break;                                                                   \
-    POP_DECREF();                                                              \
-    POP_DECREF();                                                              \
-    PUSH(result);                                                              \
-    goto fine;                                                                 \
-  }
-
-      BINARY_OPCODE(BINARY_MULTIPLY, PsycoNumber_Multiply)
-      BINARY_OPCODE(BINARY_MODULO, PsycoNumber_Remainder)
-      BINARY_OPCODE(BINARY_ADD, PsycoNumber_Add)
-      BINARY_OPCODE(BINARY_SUBTRACT, PsycoNumber_Subtract)
-      BINARY_OPCODE(BINARY_SUBSCR, PsycoObject_GetItem)
-      BINARY_OPCODE(BINARY_LSHIFT, PsycoNumber_Lshift)
-      BINARY_OPCODE(BINARY_RSHIFT, PsycoNumber_Rshift)
-      BINARY_OPCODE(BINARY_AND, PsycoNumber_And)
-      BINARY_OPCODE(BINARY_XOR, PsycoNumber_Xor)
-      BINARY_OPCODE(BINARY_OR, PsycoNumber_Or)
-      BINARY_OPCODE(BINARY_TRUE_DIVIDE, PsycoNumber_TrueDivide)
-      BINARY_OPCODE(BINARY_FLOOR_DIVIDE, PsycoNumber_FloorDivide)
-      BINARY_OPCODE(INPLACE_TRUE_DIVIDE, PsycoNumber_InPlaceTrueDivide)
-      BINARY_OPCODE(INPLACE_FLOOR_DIVIDE, PsycoNumber_InPlaceFloorDivide)
 
       case LIST_APPEND: {
         vinfo_t *item = NTOP(1);
@@ -970,28 +974,6 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
         POP_DECREF();
         goto fine;
       }
-
-      case INPLACE_POWER: {
-        vinfo_t *none = psyco_vi_None();
-        vinfo_t *result = PsycoNumber_InPlacePower(po, NTOP(2), NTOP(1), none);
-        vinfo_decref(none, po);
-        if (result == NULL)
-          break;
-        POP_DECREF();
-        POP_DECREF();
-        PUSH(result);
-        goto fine;
-      }
-
-      BINARY_OPCODE(INPLACE_MULTIPLY, PsycoNumber_InPlaceMultiply)
-      BINARY_OPCODE(INPLACE_MODULO, PsycoNumber_InPlaceRemainder)
-      BINARY_OPCODE(INPLACE_ADD, PsycoNumber_InPlaceAdd)
-      BINARY_OPCODE(INPLACE_SUBTRACT, PsycoNumber_InPlaceSubtract)
-      BINARY_OPCODE(INPLACE_LSHIFT, PsycoNumber_InPlaceLshift)
-      BINARY_OPCODE(INPLACE_RSHIFT, PsycoNumber_InPlaceRshift)
-      BINARY_OPCODE(INPLACE_AND, PsycoNumber_InPlaceAnd)
-      BINARY_OPCODE(INPLACE_XOR, PsycoNumber_InPlaceXor)
-      BINARY_OPCODE(INPLACE_OR, PsycoNumber_InPlaceOr)
 
       case STORE_SUBSCR: {
         vinfo_t *key = NTOP(1);

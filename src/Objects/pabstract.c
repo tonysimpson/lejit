@@ -514,6 +514,14 @@ fallback:
                             v1, v2, v3);
 }
 
+DEFINEFN
+vinfo_t *PsycoNumber_PowerNoMod(PsycoObject *po, vinfo_t *v, vinfo_t *w) {
+  vinfo_t *none = psyco_vi_None();
+  vinfo_t *result = PsycoNumber_Power(po, v, w, none);
+  vinfo_decref(none, po);
+  return result;
+}
+
 static vinfo_t *binary_iop1(PsycoObject *po, vinfo_t *v, vinfo_t *w,
                             const int iop_slot, const int op_slot) {
   PyNumberMethods *mv;
@@ -624,6 +632,28 @@ vinfo_t *PsycoNumber_InPlacePower(PsycoObject *po, vinfo_t *v1, vinfo_t *v2,
   /* XXX implement the ternary operators */
   return psyco_generic_call(po, PyNumber_InPlacePower, CfCommonNewRefPyObject,
                             "vvv", v1, v2, v3);
+}
+
+DEFINEFN
+vinfo_t *PsycoNumber_InPlacePowerNoMod(PsycoObject *po, vinfo_t *v,
+                                       vinfo_t *w) {
+  vinfo_t *none = psyco_vi_None();
+  vinfo_t *result = PsycoNumber_InPlacePower(po, v, w, none);
+  vinfo_decref(none, po);
+  return result;
+}
+
+DEFINEFN
+vinfo_t *PsycoNumber_MatrixMultiply(PsycoObject *po, vinfo_t *v, vinfo_t *w) {
+  return psyco_generic_call(po, PyNumber_MatrixMultiply, CfCommonNewRefPyObject,
+                            "vv", v, w);
+}
+
+DEFINEFN
+vinfo_t *PsycoNumber_InPlaceMatrixMultiply(PsycoObject *po, vinfo_t *v,
+                                           vinfo_t *w) {
+  return psyco_generic_call(po, PyNumber_InPlaceMatrixMultiply,
+                            CfCommonNewRefPyObject, "vv", v, w);
 }
 
 DEFINEFN
