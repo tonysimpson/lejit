@@ -304,7 +304,7 @@ EXTERNVAR const long psyco_zero;
 
 struct vinfo_array_s {
   int count;
-  vinfo_t *items[7]; /* always variable-sized */
+  vinfo_t *items[];
 };
 
 /* construction */

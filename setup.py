@@ -89,7 +89,6 @@ setup(
                            extra_compile_args = extra_compile_args,
                            extra_link_args = extra_link_args,
                            define_macros = macros,
-                           debug = True,
                            include_dirs = [processor_dir],
                            libraries = ['ffi'],
     )],

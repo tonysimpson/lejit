@@ -302,17 +302,16 @@ static vinfo_t *nonnull_refcount(vinfo_array_t *source) {
 
 DEFINEFN
 void psyco_assert_coherent1(PsycoObject *po, bool full) {
-  vinfo_array_t debug_extra_refs;
+  vinfo_array_t *debug_extra_refs = array_new(2);
   int found[REG_TOTAL + HAVE_CCREG];
   int i;
   vinfo_t *err;
   for (i = 0; i < REG_TOTAL + HAVE_CCREG; i++)
     found[i] = 0;
-  debug_extra_refs.count = 2;
-  debug_extra_refs.items[0] = po->pr.exc; /* normally private to pycompiler.c,*/
-  debug_extra_refs.items[1] = po->pr.val; /* but this is for debugging only */
+  debug_extra_refs->items[0] = po->pr.exc; /* normally private to pycompiler.c,*/
+  debug_extra_refs->items[1] = po->pr.val; /* but this is for debugging only */
   coherent_array(&po->vlocals, po, found, true);
-  coherent_array(&debug_extra_refs, po, found, true);
+  coherent_array(debug_extra_refs, po, found, true);
   if (full) {
     RTVINFO_CHECKED(po, found);
 #if HAVE_CCREG
@@ -321,12 +320,13 @@ void psyco_assert_coherent1(PsycoObject *po, bool full) {
         extra_assert(po->ccregs[i] == NULL);
 #endif
     hack_refcounts(&po->vlocals, -1, 0);
-    hack_refcounts(&debug_extra_refs, -1, 0);
+    hack_refcounts(debug_extra_refs, -1, 0);
     err = nonnull_refcount(&po->vlocals);
-    hack_refcounts(&debug_extra_refs, +1, 0x10000);
+    hack_refcounts(debug_extra_refs, +1, 0x10000);
     hack_refcounts(&po->vlocals, +1, 0x10000);
     extra_assert(!err); /* see nonnull_refcounts() */
   }
+  array_release(debug_extra_refs);
 }
 #endif /* ALL_CHECKS */
 

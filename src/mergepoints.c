@@ -149,7 +149,6 @@ _build_merge_points(PyCodeObject *co, int module)
 {
     const _Py_CODEUNIT *next_instr;
     int opcode; /* Current opcode */
-    int oparg;  /* Current opcode argument, if any */
     const _Py_CODEUNIT *first_instr;
     const _Py_CODEUNIT *instr_end;
     co_report_t *report;
@@ -170,8 +169,8 @@ _build_merge_points(PyCodeObject *co, int module)
     instr_end =
         first_instr + (PyBytes_Size(co->co_code) / sizeof(_Py_CODEUNIT));
 
-    for (; next_instr < instr_end;) {
-        NEXTOPARG();
+    for (; next_instr < instr_end; next_instr++) {
+        opcode = _Py_OPCODE(*next_instr);
 
         switch (opcode) {
             case POP_TOP:

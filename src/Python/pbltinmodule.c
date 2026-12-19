@@ -3,74 +3,11 @@
 #include "../Objects/plongobject.h"
 #include "../Objects/ptupleobject.h"
 
-static PyCFunction cimpl_range;
 static PyCFunction cimpl_id;
 static PyCFunction cimpl_len;
 static PyCFunction cimpl_abs;
 static PyCFunction cimpl_apply;
 static PyCFunction cimpl_divmod;
-
-static vinfo_t *get_len_of_range(PsycoObject *po, vinfo_t *lo, vinfo_t *hi
-                                 /*, vinfo_t* step == 1 currently*/) {
-  /* translated from bltinmodule.c */
-  condition_code_t cc = integer_cmp(po, lo, hi, Py_LT);
-  if (cc == CC_ERROR)
-    return NULL;
-  if (runtime_condition_t(po, cc)) {
-    vinfo_t *vresult = integer_sub(po, hi, lo, false);
-    assert_nonneg(vresult);
-    return vresult;
-  } else
-    return psyco_vi_Zero();
-}
-
-static vinfo_t *longobj_as_long(PsycoObject *po, vinfo_t *v) {
-  if (Psyco_VerifyType(po, v, &PyLong_Type) == 1)
-    return PsycoLong_AsLong(po, v);
-  else
-    return NULL;
-}
-
-static bool parse_range_args(PsycoObject *po, vinfo_t *vargs, vinfo_t **iistart,
-                             vinfo_t **iilen) {
-  vinfo_t *ilow;
-  vinfo_t *ihigh;
-  int tuplesize = PsycoTuple_Load(vargs); /* -1 if unknown */
-
-  switch (tuplesize) {
-  case 1:
-    ihigh = longobj_as_long(po, PsycoTuple_GET_ITEM(vargs, 0));
-    if (ihigh == NULL)
-      return false;
-    ilow = psyco_vi_Zero();
-    vinfo_incref(ihigh);
-    break;
-    /*case 3:
-            istep = intobj_as_long(po, PsycoTuple_GET_ITEM(vargs, 2));
-            if (istep == NULL) return NULL;*/
-    /* fall through */
-  case 2:
-    ilow = longobj_as_long(po, PsycoTuple_GET_ITEM(vargs, 0));
-    if (ilow == NULL)
-      return false;
-    ihigh = longobj_as_long(po, PsycoTuple_GET_ITEM(vargs, 1));
-    if (ihigh == NULL)
-      return false;
-    vinfo_incref(ilow);
-    vinfo_incref(ihigh);
-    break;
-  default:
-    return false;
-  }
-  *iilen = get_len_of_range(po, ilow, ihigh);
-  vinfo_decref(ihigh, po);
-  if (*iilen == NULL) {
-    vinfo_decref(ilow, po);
-    return false;
-  }
-  *iistart = ilow;
-  return true;
-}
 
 static vinfo_t *pbuiltin_id(PsycoObject *po, vinfo_t *vself, vinfo_t *vobj) {
   return psyco_generic_call(po, PyLong_FromVoidPtr, CfCommonNewRefPyObject, "v",

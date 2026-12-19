@@ -1028,12 +1028,12 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
                      ? -1                                                      \
                      : ((po->stack_depth -                                     \
                          getstack(LOC_CONTINUATION->source)) +                 \
-                        sizeof(long)))                                         \
+                        (int)sizeof(long)))                                    \
               : ((po->stack_depth -                                            \
                   getstack(LOC_INLINING->array->items[2]->source)) +           \
-                 sizeof(long)))                                                \
+                 (int)sizeof(long)))                                           \
        : ((po->stack_depth - getstack(LOC_CONTINUATION->source)) +             \
-          sizeof(long)))
+          (int)sizeof(long)))
 
 #define BEGIN_CALL(_num_args)                                                  \
   do {                                                                         \
@@ -1042,8 +1042,7 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
     /* align stack to 16 byte */                                               \
     int _stack_correction = 0;                                                 \
     int _args_depth = 0;                                                       \
-    int _double_arg_index = 0;                                                 \
-    if (_num_args > argument_reg_table_len) {                                  \
+    if ((_num_args) > argument_reg_table_len) {                                \
       _args_depth = (((int)(_num_args) - (int)(argument_reg_table_len)) *      \
                      (int)sizeof(long));                                       \
     }                                                                          \
@@ -1064,8 +1063,7 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
     CALL_R(r);                                                                 \
     STACK_CORRECTION(_initial_stack_depth - po->stack_depth);                  \
     po->stack_depth = _initial_stack_depth;                                    \
-    _last_arg_index = 0;   /* suppress warning */                              \
-    _double_arg_index = 0; /* suppress warning */                              \
+    _last_arg_index = 0; /* suppress warning */                                \
   } while (0);                                                                 \
   }                                                                            \
   while (0)
@@ -1074,8 +1072,7 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
     CALL_I(immed);                                                             \
     STACK_CORRECTION(_initial_stack_depth - po->stack_depth);                  \
     po->stack_depth = _initial_stack_depth;                                    \
-    _last_arg_index = 0;   /* suppress warning */                              \
-    _double_arg_index = 0; /* suppress warning */                              \
+    _last_arg_index = 0; /* suppress warning */                                \
   } while (0);                                                                 \
   }                                                                            \
   while (0)
