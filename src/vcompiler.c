@@ -933,15 +933,13 @@ mergepoint_t *PsycoObject_Ready(PsycoObject *po) {
 DEFINEFN
 PsycoObject *PsycoObject_FromCode(PyCodeObject *co, PyObject *globals,
                                   PyObject *merge_points, int recursion) {
-  int i, argc, ncells, nfrees, extras;
+  int i, argc, extras;
   PsycoObject *po;
   Source rsrc;
   source_known_t *sk;
   vinfo_t *v;
 
-  ncells = PyTuple_GET_SIZE(co->co_cellvars);
-  nfrees = PyTuple_GET_SIZE(co->co_freevars);
-  extras = co->co_stacksize + co->co_nlocals + ncells + nfrees;
+  extras = co->co_stacksize + co->co_nlocalsplus;
 
   po = PsycoObject_New(INDEX_LOC_LOCALS_PLUS + extras);
   po->vlocals.count = INDEX_LOC_LOCALS_PLUS + extras;
@@ -960,8 +958,8 @@ PsycoObject *PsycoObject_FromCode(PyCodeObject *co, PyObject *globals,
     argc++;
 
   /* initialize the free and cell vars */
-  i = co->co_nlocals + ncells + nfrees;
-  if (ncells || nfrees) {
+  i = co->co_nlocalsplus;
+  if (i > co->co_nlocals) {
     while (i > co->co_nlocals) {
       po->stack_depth += sizeof(long);
       /* borrowed references from the frame object */

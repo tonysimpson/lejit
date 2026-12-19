@@ -1298,7 +1298,7 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
            or virtual value is always non-NULL. */
         if (psyco_knowntobe(x, 0)) {
           PyObject *namev;
-          namev = PyTuple_GetItem(co->co_varnames, oparg);
+          namev = PyTuple_GET_ITEM(co->co_localsplusnames, oparg);
           PycException_SetFormat(po, PyExc_UnboundLocalError,
                                  UNBOUNDLOCAL_ERROR_MSG,
                                  PyUnicode_AsUTF8(namev));
@@ -1320,7 +1320,7 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
            or virtual value is always non-NULL. */
         if (psyco_knowntobe(x, 0)) {
           PyObject *namev;
-          namev = PyTuple_GetItem(co->co_varnames, oparg);
+          namev = PyTuple_GET_ITEM(co->co_localsplusnames, oparg);
           PycException_SetFormat(po, PyExc_UnboundLocalError,
                                  UNBOUNDLOCAL_ERROR_MSG,
                                  PyUnicode_AsUTF8(namev));

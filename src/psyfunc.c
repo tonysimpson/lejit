@@ -44,12 +44,10 @@ struct fncall_arg_s {
 };
 
 static bool fncall_init(struct fncall_arg_s *fncall, PyCodeObject *co) {
-  int ncells = PyTuple_GET_SIZE(co->co_cellvars);
-  int nfrees = PyTuple_GET_SIZE(co->co_freevars);
   if (co->co_flags & CO_VARKEYWORDS) {
     return false;
   }
-  if (ncells != 0 || nfrees != 0) {
+  if (co->co_ncellvars != 0 || co->co_nfreevars != 0) {
     return false;
   }
   fncall->co = co;
