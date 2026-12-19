@@ -153,35 +153,6 @@ EXTERNFN void decref_create_new_ref(PsycoObject *po, vinfo_t *w);
    'false' does not mean failure. */
 EXTERNFN bool decref_create_new_lastref(PsycoObject *po, vinfo_t *w);
 
-/* called by psyco_emit_header() */
-#define INITIALIZE_FRAME_LOCALS(nframelocal)                                   \
-  do {                                                                         \
-    if (RBP_IS_RESERVED) {                                                     \
-      PUSH_R(REG_X64_RBP);                                                     \
-      psyco_inc_stackdepth(po);                                                \
-      MOV_R_R(REG_X64_RBP, REG_X64_RSP);                                       \
-    }                                                                          \
-    STACK_CORRECTION(sizeof(long) * ((nframelocal)-1));                        \
-    PUSH_IMMED(0); /* f_exc_type, initially NULL */                            \
-  } while (0)
-
-/* called by psyco_finish_return() */
-#define FINALIZE_FRAME_LOCALS()                                                \
-  do {                                                                         \
-    CMP_I8_A(0, REG_X64_RSP);                                                  \
-    BEGIN_SHORT_COND_JUMP(0, CC_E);                                            \
-    BEGIN_CALL(3);                                                             \
-    CALL_SET_ARG_FROM_RT(LOC_CONTINUATION->array->items[2]->source, 2);        \
-    CALL_SET_ARG_FROM_RT(LOC_CONTINUATION->array->items[1]->source, 1);        \
-    CALL_SET_ARG_FROM_RT(LOC_CONTINUATION->array->items[0]->source, 0);        \
-    END_CALL_I(cimpl_finalize_frame_locals);                                   \
-    END_SHORT_JUMP(0);                                                         \
-  } while (0)
-
-/* implemented in pycompiler.c */
-EXTERNFN void cimpl_finalize_frame_locals(PyObject *, PyObject *, PyObject *);
-
-EXTERNFN void function_return(PsycoObject *po, Source retval, int nframelocal,
-                              long retpos);
+EXTERNFN void function_return(PsycoObject *po, Source retval, long retpos);
 
 #endif /* _IPYENCODING_H */

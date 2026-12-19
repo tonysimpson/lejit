@@ -60,7 +60,6 @@ typedef enum {
 
 #define REG_LOOP_START REG_X64_R13
 
-#define REG_ANY_CALLEE_SAVED REG_X64_RBX /* saved by C functions */
 #define REG_FUNCTIONS_RETURN REG_X64_RAX
 #define REG_TRANSIENT_1 REG_X64_R10
 #define REG_TRANSIENT_2 REG_X64_R11

@@ -1,28 +1,12 @@
 #include "ipyencoding.h"
 #include "../pycodegen.h"
 
-DEFINEFN void function_return(PsycoObject *po, Source retval, int nframelocal,
-                              long retpos) {
+DEFINEFN void function_return(PsycoObject *po, Source retval, long retpos) {
   int post_return_stack_depth = 0;
   int pre_return_stack_correction = 0;
   BEGIN_CODE
-  /* load the return value into EAX for regular functions, EBX for functions
-   * with a prologue */
-  if (retval != SOURCE_DUMMY) {
-    reg_t rg = nframelocal > 0 ? REG_ANY_CALLEE_SAVED : REG_FUNCTIONS_RETURN;
-    LOAD_REG_FROM(retval, rg);
-  }
-
-  if (nframelocal > 0) {
-    /* psyco_emit_header() was used; first clear the stack only up to and not
-     * including the frame-local data */
-    int framelocpos = getstack(LOC_CONTINUATION->array->items[0]->source);
-    STACK_CORRECTION(framelocpos - po->stack_depth);
-    po->stack_depth = framelocpos;
-    /* perform Python-specific cleanup */
-    FINALIZE_FRAME_LOCALS();
-    MOV_R_R(REG_FUNCTIONS_RETURN, REG_ANY_CALLEE_SAVED);
-  }
+  if (retval != SOURCE_DUMMY)
+    LOAD_REG_FROM(retval, REG_FUNCTIONS_RETURN);
 
   pre_return_stack_correction = retpos - po->stack_depth;
   if (RBP_IS_RESERVED) {

@@ -60,7 +60,6 @@ _find_merge_points(PyCodeObject *co)
     Py_ssize_t mergepoint_count = 0;
     Py_ssize_t mergepoint_index = 0;
     co_report_t *report;
-    int flags = 0;
     Py_ssize_t entry_count_index = -1;
     Py_ssize_t entry_count_len =
         (PyBytes_Size(co->co_code) / sizeof(_Py_CODEUNIT)) + 1;
@@ -90,16 +89,6 @@ _find_merge_points(PyCodeObject *co)
             case JUMP_ABSOLUTE:
                 ENTER_JUMP_TO(oparg);
                 break;
-            case SETUP_EXCEPT:
-                flags |= MP_FLAGS_HAS_EXCEPT;
-                MP_HERE();
-                ENTER_NEXT();
-                break;
-            case SETUP_FINALLY:
-                flags |= MP_FLAGS_HAS_FINALLY;
-                MP_HERE();
-                ENTER_NEXT();
-                break;
             case POP_JUMP_IF_FALSE:
                 ENTER_JUMP_TO(oparg);
                 ENTER_NEXT();
@@ -124,11 +113,8 @@ _find_merge_points(PyCodeObject *co)
 
     report = (co_report_t *)PyMem_Malloc(
         sizeof(co_report_t) + (sizeof(mergepoint_t) * mergepoint_count));
-    report->flags = flags;
+    report->flags = mergepoint_count == 1 ? MP_FLAGS_INLINABLE : 0;
     report->mergepoint_count = mergepoint_count;
-    if (mergepoint_count == 1 && flags == 0) {
-        report->flags = MP_FLAGS_INLINABLE;
-    }
     for (entry_count_index = 0; entry_count_index < entry_count_len;
          entry_count_index++) {
         if (entry_count[entry_count_index] > 1) {
@@ -186,13 +172,9 @@ _build_merge_points(PyCodeObject *co, int module)
             case INPLACE_POWER:
             case STORE_SUBSCR:
             case DELETE_SUBSCR:
-            case BREAK_LOOP:
-            case CONTINUE_LOOP:
             case RAISE_VARARGS:
             case RETURN_VALUE:
             case NOP:
-            case POP_BLOCK:
-            case END_FINALLY:
             case UNPACK_SEQUENCE:
             case STORE_ATTR:
             case DELETE_ATTR:
@@ -226,7 +208,6 @@ _build_merge_points(PyCodeObject *co, int module)
             case JUMP_ABSOLUTE:
             case GET_ITER:
             case FOR_ITER:
-            case SETUP_LOOP:
             case BINARY_MULTIPLY:
             case BINARY_MODULO:
             case BINARY_ADD:
@@ -250,8 +231,6 @@ _build_merge_points(PyCodeObject *co, int module)
             case INPLACE_AND:
             case INPLACE_XOR:
             case INPLACE_OR:
-            case SETUP_EXCEPT:
-            case SETUP_FINALLY:
             case CALL_FUNCTION:
             case MAKE_FUNCTION:
             case BUILD_SLICE:

@@ -51,10 +51,8 @@ typedef struct {
   int next_instr;       /* next instruction to compile, maybe |NEXT_INSTR_POP */
   short auto_recursion; /* # levels to auto-compile calls to Python functions */
   char is_inlining;     /* true when compiling a code inlined in a parent */
-  unsigned char iblock; /* index in blockstack */
-  PyTryBlock blockstack[CO_MAXBLOCKS]; /* for try and loop blocks */
-  
-  /* fields after 'blockstack' are not saved in a FrozenPsycoObject */
+
+  /* the fields from here on are not saved in a FrozenPsycoObject */
   int stack_base;       /* number of items before the stack in LOC_LOCALS_PLUS */
   int stack_level;      /* see note below */
   PyObject* merge_points;   /* see mergepoints.h */

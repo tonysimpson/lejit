@@ -7,33 +7,13 @@
 /*** The processor-independent part of the code generator. ***/
 
 DEFINEFN
-void
-psyco_emit_header(PsycoObject *po, int nframelocal)
-{
-    int j = nframelocal;
-    vinfo_array_t *array;
-    extra_assert(LOC_CONTINUATION->array->count == 0);
-
-    BEGIN_CODE
-    INITIALIZE_FRAME_LOCALS(nframelocal);
-    po->stack_depth += sizeof(long) * nframelocal;
-    END_CODE
-
-    array = LOC_CONTINUATION->array = array_new(nframelocal);
-    while (j--)
-        array->items[j] = vinfo_new(RunTime_NewStack(
-            po->stack_depth - sizeof(long) * j, false, false));
-}
-
-DEFINEFN
 code_t *
 psyco_finish_return(PsycoObject *po, Source retval)
 {
     code_t *code;
-    int nframelocal = LOC_CONTINUATION->array->count;
     int retpos = getstack(LOC_CONTINUATION->source);
     extra_assert(retpos != RunTime_StackNone);
-    function_return(po, retval, nframelocal, retpos);
+    function_return(po, retval, retpos);
     code = po->code;
     PsycoObject_Delete(po);
     return code;

@@ -56,8 +56,6 @@ DEF_SK_AND_VI(NotImplemented) /* 'Py_NotImplemented' */
  */
 EXTERNVAR source_virtual_t ERtPython; /* Exception raised by Python */
 EXTERNVAR source_virtual_t EReturn;   /* 'return' statement */
-EXTERNVAR source_virtual_t EBreak;    /* 'break' statement */
-EXTERNVAR source_virtual_t EContinue; /* 'continue' statement */
 EXTERNVAR source_virtual_t EInline;   /* inline a frame inside a parent frame */
 
 /* Check whether a pseudo-exception is currently set */
@@ -94,9 +92,8 @@ PSY_INLINE bool PycException_Is(PsycoObject *po, source_virtual_t *sv) {
 PSY_INLINE bool PycException_IsPython(PsycoObject *po) {
   Source src = po->pr.exc->source;
   if (is_virtualtime(src)) {
-    return !(
-        src == VirtualTime_New(&EReturn) || src == VirtualTime_New(&EBreak) ||
-        src == VirtualTime_New(&EContinue) || psyco_vsource_is_promotion(src));
+    return !(src == VirtualTime_New(&EReturn) ||
+             psyco_vsource_is_promotion(src));
   } else
     return true;
 }
@@ -104,10 +101,6 @@ PSY_INLINE bool PycException_IsPython(PsycoObject *po) {
 /* fetch a Python exception set at compile-time (that is, now) and turn into
    a pseudo-exception (typically to be re-raised at run-time). */
 EXTERNFN void psyco_virtualize_exception(PsycoObject *po);
-
-/* fetch a Python exception set at run-time (that is, a ERtPython) and turn into
-   a pseudo-exception. This is a no-op if !PycException_Is(po, &ERtPython). */
-EXTERNFN void PycException_Fetch(PsycoObject *po);
 
 /*****************************************************************/
 /***   Promotion                                               ***/
@@ -296,14 +289,12 @@ PSY_INLINE void pyc_data_duplicate(pyc_data_t *target, pyc_data_t *source) {
 }
 
 /* construction for frozen snapshots */
-PSY_INLINE size_t frozen_size(pyc_data_t *pyc) {
-  return offsetof(pyc_data_t, blockstack) + pyc->iblock * sizeof(PyTryBlock);
-}
+#define FROZEN_SIZE offsetof(pyc_data_t, stack_base)
 PSY_INLINE void frozen_copy(pyc_data_t *target, pyc_data_t *source) {
-  memcpy(target, source, frozen_size(source));
+  memcpy(target, source, FROZEN_SIZE);
 }
 PSY_INLINE pyc_data_t *pyc_data_new(pyc_data_t *original) {
-  pyc_data_t *pyc = (pyc_data_t *)PyMem_MALLOC(frozen_size(original));
+  pyc_data_t *pyc = (pyc_data_t *)PyMem_MALLOC(FROZEN_SIZE);
   if (pyc == NULL)
     OUT_OF_MEMORY();
   frozen_copy(pyc, original);

@@ -176,31 +176,11 @@ void pyc_data_build(PsycoObject *po, PyObject *merge_points) {
   po->pr.merge_points = merge_points;
 }
 
-static void block_setup(PsycoObject *po, int type, int handler, int level) {
-  PyTryBlock *b;
-  extra_assert(!po->pr.is_inlining);
-  if (po->pr.iblock >= CO_MAXBLOCKS)
-    Py_FatalError("block stack overflow");
-  b = &po->pr.blockstack[(int)(po->pr.iblock++)];
-  b->b_type = type;
-  b->b_level = level;
-  b->b_handler = handler;
-}
-
-static PyTryBlock *block_pop(PsycoObject *po) {
-  extra_assert(!po->pr.is_inlining);
-  if (po->pr.iblock <= 0)
-    Py_FatalError("block stack underflow");
-  return &po->pr.blockstack[(int)(--po->pr.iblock)];
-}
-
 /*****************************************************************/
 /***   Compile-time Pseudo exceptions                          ***/
 
 DEFINEVAR source_virtual_t ERtPython; /* Exception raised by Python */
 DEFINEVAR source_virtual_t EReturn;   /* 'return' statement */
-DEFINEVAR source_virtual_t EBreak;    /* 'break' statement */
-DEFINEVAR source_virtual_t EContinue; /* 'continue' statement */
 DEFINEVAR source_virtual_t EInline;   /* request to inline a function */
 
 DEFINEFN
@@ -301,176 +281,6 @@ void psyco_virtualize_exception(PsycoObject *po) {
   args = PyException_GetArgs(raised);
   PycException_SetObject(po, (PyObject *)Py_TYPE(raised), args);
   Py_DECREF(raised);
-}
-
-static void cimpl_pyerr_fetch(PyObject *target[]) {
-  extra_assert(PyErr_Occurred());
-  PyErr_Fetch(target + 0, target + 1, target + 2);
-  if (target[0] == NULL) {
-    target[0] = Py_None;
-    Py_INCREF(Py_None);
-  }
-  if (target[1] == NULL) {
-    target[1] = Py_None;
-    Py_INCREF(Py_None);
-  }
-  if (target[2] == NULL) {
-    target[2] = Py_None;
-    Py_INCREF(Py_None);
-  }
-}
-
-DEFINEFN
-void cimpl_finalize_frame_locals(PyObject *f_exc_type, PyObject *f_exc_value,
-                                 PyObject *f_exc_traceback) {
-  /* Called by code emitted by pycencoding.h when a function exits,
-     but only if f_exc_type!=NULL. Works like reset_exc_info() of
-     Python. */
-  PyThreadState *tstate = PyThreadState_GET();
-  PyObject *tmp_type, *tmp_value, *tmp_tb;
-
-  /* This frame caught an exception */
-  tmp_type = tstate->curexc_type;
-  tmp_value = tstate->curexc_value;
-  tmp_tb = tstate->curexc_traceback;
-  tstate->curexc_type = f_exc_type; /* references are transferred */
-  tstate->curexc_value = f_exc_value;
-  tstate->curexc_traceback = f_exc_traceback;
-  Py_XDECREF(tmp_type);
-  Py_XDECREF(tmp_value);
-  Py_XDECREF(tmp_tb);
-  /* For b/w compatibility */
-  PySys_SetObject("exc_type", f_exc_type);
-  PySys_SetObject("exc_value", f_exc_value);
-  PySys_SetObject("exc_traceback", f_exc_traceback);
-}
-
-PSY_INLINE void cimpl_set_exc_info(PyObject *target[], PyObject **f_exc_type,
-                                   PyObject **f_exc_value,
-                                   PyObject **f_exc_traceback) {
-  /* Equivalent of PyErr_NormalizeException() + set_exc_info() */
-  PyThreadState *tstate = PyThreadState_GET();
-  PyObject *type, *value, *tb;
-  PyObject *tmp_type, *tmp_value, *tmp_tb;
-
-  PyErr_NormalizeException(target + 0, target + 1, target + 2);
-  type = target[0];
-  value = target[1];
-  tb = target[2];
-
-  if (*f_exc_type == NULL) {
-    /* This frame didn't catch an exception before */
-    /* Save previous exception of this thread in this frame */
-    Py_INCREF(tstate->curexc_type);
-    Py_XINCREF(tstate->curexc_value);
-    Py_XINCREF(tstate->curexc_traceback);
-    *f_exc_type = tstate->curexc_type;
-    *f_exc_value = tstate->curexc_value;
-    *f_exc_traceback = tstate->curexc_traceback;
-  }
-  /* Set new exception for this thread */
-  tmp_type = tstate->curexc_type;
-  tmp_value = tstate->curexc_value;
-  tmp_tb = tstate->curexc_traceback;
-  Py_XINCREF(type);
-  Py_XINCREF(value);
-  Py_XINCREF(tb);
-  tstate->curexc_type = type;
-  tstate->curexc_value = value;
-  tstate->curexc_traceback = tb;
-  Py_XDECREF(tmp_type);
-  Py_XDECREF(tmp_value);
-  Py_XDECREF(tmp_tb);
-  /* For b/w compatibility */
-  PySys_SetObject("exc_type", type);
-  PySys_SetObject("exc_value", value);
-  PySys_SetObject("exc_traceback", tb);
-}
-
-static void cimpl_pyerr_fetch_and_normalize(PyObject *target[],
-                                            PyObject **f_exc_type,
-                                            PyObject **f_exc_value,
-                                            PyObject **f_exc_traceback) {
-  extra_assert(PyErr_Occurred());
-  PyErr_Fetch(target + 0, target + 1, target + 2);
-  cimpl_set_exc_info(target, f_exc_type, f_exc_value, f_exc_traceback);
-}
-
-static void cimpl_pyerr_normalize(PyObject *exc, PyObject *val, PyObject *tb,
-                                  PyObject *target[], PyObject **f_exc_type,
-                                  PyObject **f_exc_value,
-                                  PyObject **f_exc_traceback) {
-  target[0] = exc;
-  Py_INCREF(exc);
-  target[1] = val;
-  Py_XINCREF(val);
-  target[2] = tb;
-  Py_XINCREF(tb);
-  cimpl_set_exc_info(target, f_exc_type, f_exc_value, f_exc_traceback);
-}
-
-DEFINEFN
-void PycException_Fetch(PsycoObject *po) {
-  if (PycException_Is(po, &ERtPython)) {
-    /* 		vinfo_t* exc = vinfo_new(SOURCE_DUMMY_WITH_REF); */
-    /* 		vinfo_t* val = vinfo_new(SOURCE_DUMMY_WITH_REF); */
-    /* 		vinfo_t* tb  = vinfo_new(SOURCE_DUMMY_WITH_REF); */
-    /* 		psyco_generic_call(po, PyErr_Fetch, CfNoReturnValue, */
-    /* 				   "rrr", exc, val, tb); */
-    /* 		vinfo_decref(tb, po); */
-    vinfo_array_t *array = array_new(3);
-    psyco_generic_call(po, cimpl_pyerr_fetch, CfNoReturnValue, "A", array);
-    clear_pseudo_exception(po);
-    po->pr.exc = array->items[0];
-    po->pr.val = array->items[1]; /* po->pr.val!=NULL after this */
-    po->pr.tb = array->items[2];  /* po->pr.tb!=NULL after this */
-    array_release(array);
-  }
-}
-
-PSY_INLINE bool PycException_FetchNormalize(PsycoObject *po) {
-  vinfo_t *result;
-  vinfo_array_t *array = array_new(3);
-  vinfo_array_t *f_exc = LOC_CONTINUATION->array;
-
-  /* At runtime, we load the following data into the array:
-
-     array[0] -- exc_type       new exception, normalized
-     array[1] -- exc_value      new exception, normalized
-     array[2] -- exc_traceback  new exception, normalized
-  */
-  extra_assert(f_exc->count >= 3);
-  if (PycException_Is(po, &ERtPython)) {
-    /* fetch and normalize the exception */
-    result = psyco_generic_call(po, cimpl_pyerr_fetch_and_normalize,
-                                CfNoReturnValue, "Arrr", array, f_exc->items[0],
-                                f_exc->items[1], f_exc->items[2]);
-  } else {
-    char args[8];
-    args[0] = 'v';
-    args[1] = po->pr.val == NULL ? 'l' : 'v';
-    args[2] = po->pr.tb == NULL ? 'l' : 'v';
-    args[3] = 'A';
-    args[4] = 'r';
-    args[5] = 'r';
-    args[6] = 'r';
-    args[7] = 0;
-    /* normalize the already-given exception */
-    result =
-        psyco_generic_call(po, cimpl_pyerr_normalize, CfNoReturnValue, args,
-                           po->pr.exc, po->pr.val, po->pr.tb, array,
-                           f_exc->items[0], f_exc->items[1], f_exc->items[2]);
-  }
-  if (result == NULL) {
-    array_release(array);
-    return false;
-  }
-  clear_pseudo_exception(po);
-  po->pr.exc = array->items[0];
-  po->pr.val = array->items[1]; /* po->pr.val!=NULL after this */
-  po->pr.tb = array->items[2];  /* po->pr.tb!=NULL after this */
-  array_release(array);
-  return true;
 }
 
 static PyFrameObject *cimpl_new_frame(PyThreadState *tstate, PyCodeObject *code,
@@ -585,8 +395,6 @@ void psyco_pycompiler_init(void) {
 
   ERtPython = psyco_vsource_not_important;
   EReturn = psyco_vsource_not_important;
-  EContinue = psyco_vsource_not_important;
-  EBreak = psyco_vsource_not_important;
   EInline = psyco_vsource_not_important;
 }
 
@@ -1134,15 +942,6 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
   saved_rec_limit = Py_GetRecursionLimit();
   Py_SetRecursionLimit(saved_rec_limit + 50);
 
-  if ((psyco_mp_flags(po->pr.merge_points) & MP_FLAGS_HAS_EXCEPT) != 0 &&
-      (LOC_CONTINUATION->array == NullArray)) {
-    /* for functions that have "try: except:" blocks, we reserve some room
-       in the stack to store the previous tstate->curexc_xxx if an exception
-       is raised and catched. This space plays the role of Python's
-       PyFrameObject::f_exc_xxx fields. */
-    psyco_emit_header(po, 3);
-  }
-
 #if HAVE_NEXT_INSTR_POP
   if (po->pr.next_instr < -1) {
     /* there is a pending POP operation to be done */
@@ -1352,15 +1151,6 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
         POP_DECREF();
         goto fine;
 
-      case BREAK_LOOP:
-        PycException_Raise(po, vinfo_new(VirtualTime_New(&EBreak)), NULL);
-        break;
-
-      case CONTINUE_LOOP:
-        PycException_Raise(po, vinfo_new(VirtualTime_New(&EContinue)),
-                           vinfo_new(CompileTime_New(oparg)));
-        break;
-
       case RAISE_VARARGS:
         switch (oparg) {
         case 0:
@@ -1381,7 +1171,6 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
         break;
 
         /*MISSING_OPCODE(LOAD_LOCALS);*/
-        /*MISSING_OPCODE(WITH_CLEANUP);*/
 
       case RETURN_VALUE:
         POP(v);
@@ -1405,54 +1194,6 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
 
         /*MISSING_OPCODE(YIELD_VALUE);*/
         /*MISSING_OPCODE(EXEC_STMT);*/
-
-      case POP_BLOCK: {
-        PyTryBlock *b = block_pop(po);
-        while (STACK_LEVEL() > b->b_level) {
-          POP(v);
-          vinfo_decref(v, po);
-        }
-        goto fine;
-      }
-
-      case END_FINALLY:
-        /* First make extra sure no exception is pending */
-        if (PycException_Occurred(po))
-          Py_FatalError("psyco: undetected exception "
-                        "in END_FINALLY");
-        POP(v);
-        if (psyco_knowntobe(v, (long)Py_None)) {
-          /* 'None' on the stack, it is the end of a finally
-             block with no exception raised */
-          vinfo_decref(v, po);
-          goto fine;
-        }
-        if (Psyco_KnownType(v) == &PyTuple_Type && PsycoTuple_Load(v) == 3) {
-          /* 'v' is a 3- tuple. As no real Python exception is
-             a tuple object we are sure it comes from a
-             finally block (see the SETUP_FINALLY stack unwind
-             code at the end of pycompiler.c) */
-          /* Re-raise the pseudo exception. This will re-raise
-             exceptions like EReturn as well. */
-          po->pr.exc = PsycoTuple_GET_ITEM(v, 0);
-          PsycoTuple_GET_ITEM(v, 0) = NULL;
-          po->pr.val = PsycoTuple_GET_ITEM(v, 1);
-          PsycoTuple_GET_ITEM(v, 1) = NULL;
-          po->pr.tb = PsycoTuple_GET_ITEM(v, 2);
-          PsycoTuple_GET_ITEM(v, 2) = NULL;
-          vinfo_decref(v, po);
-          break;
-        } else {
-          /* end of an EXCEPT block, re-raise the exception
-             stored in the stack. As in Python, no extra
-             traceback is recorded, but instead of the
-             WHY_RERAISE trick we simply record no traceback
-             if the opcode is END_FINALLY. */
-          po->pr.exc = v;
-          POP(po->pr.val);
-          POP(po->pr.tb);
-          break;
-        }
 
       case UNPACK_SEQUENCE: {
         int i;
@@ -1929,14 +1670,6 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
         }
         goto fine;
 
-      case SETUP_LOOP:
-      case SETUP_EXCEPT:
-      case SETUP_FINALLY:
-        block_setup(po, opcode, INSTR_OFFSET() + oparg, STACK_LEVEL());
-        goto fine;
-
-        /*MISSING_OPCODE(SETUP_WITH);*/
-
       case CALL_FUNCTION:
       case CALL_FUNCTION_KW: {
         int i, stack_to_pop;
@@ -2108,9 +1841,8 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
 
     /* At this point, we got a real pseudo-exception. */
 
-    if (PycException_IsPython(po) && opcode != END_FINALLY) {
-      /* log traceback info for real Python exceptions,
-         unless re-raised by END_FINALLY */
+    if (PycException_IsPython(po)) {
+      /* log traceback info for real Python exceptions */
       PsycoTraceBack_Here(po, po->pr.next_instr);
     }
 
@@ -2147,7 +1879,6 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
         continue;
       }
 
-      /* stack unwind goes on in the parent frame */
       if (PycException_IsPython(po) && compute_and_raise_exception(po)) {
         /* force the exception to be recorded on inner frame
            before we can record its traceback on the parent frame */
@@ -2157,85 +1888,8 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
       }
     }
 
-    /* Unwind the Python stack until we find a handler for
-       the (pseudo) exception. You will recognize here
-       ceval.c's stack unwinding code. */
-
-    while (po->pr.iblock > 0) {
-      PyTryBlock *b = block_pop(po);
-
-      if (b->b_type == SETUP_LOOP && PycException_Is(po, &EContinue)) {
-        /* For a continue inside a try block,
-           don't pop the block for the loop. */
-        int next_instr;
-        block_setup(po, b->b_type, b->b_handler, b->b_level);
-        JUMPTO(CompileTime_Get(po->pr.val->source)->value);
-        clear_pseudo_exception(po);
-        SAVE_NEXT_INSTR(next_instr);
-        break;
-      }
-
-      /* clear the stack up to b->b_level */
-      while (STACK_LEVEL() > b->b_level) {
-        POP_DECREF(); /* no NULLs here */
-      }
-      if (b->b_type == SETUP_LOOP && PycException_Is(po, &EBreak)) {
-        int next_instr;
-        clear_pseudo_exception(po);
-        JUMPTO(b->b_handler);
-        SAVE_NEXT_INSTR(next_instr);
-        break;
-      }
-      if (b->b_type == SETUP_FINALLY) {
-        /* SETUP_FINALLY always pushes on the stack either a
-           single compile-time None object or three objects
-           (exc, value, traceback). Unlike Python, the latter
-           might represent a pseudo-exception like EReturn. */
-        int next_instr;
-        vinfo_t *exc_info = PsycoTuple_New(3, NULL);
-        PycException_Fetch(po);
-        PsycoTuple_SET_ITEM(exc_info, 0, po->pr.exc);
-        PsycoTuple_SET_ITEM(exc_info, 1, po->pr.val);
-        PsycoTuple_SET_ITEM(exc_info, 2, po->pr.tb);
-        po->pr.exc = NULL;
-        po->pr.val = NULL;
-        po->pr.tb = NULL;
-        PUSH(exc_info);
-        JUMPTO(b->b_handler);
-        SAVE_NEXT_INSTR(next_instr);
-        break;
-      }
-      if (b->b_type == SETUP_EXCEPT && PycException_IsPython(po)) {
-        /* SETUP_EXCEPT pushes three objects individually as in
-           ceval.c, as needed for bytecode compatibility. See tricks
-           in END_FINALLY to distinguish between the end of a FINALLY
-           and the end of an EXCEPT block. */
-        int next_instr;
-        while (!PycException_FetchNormalize(po)) {
-          /* got an exception while initializing the EXCEPT
-             block... Consider this new exception as overriding
-             the previous one, so that we just re-enter the same
-             EXCEPT block. */
-          /* XXX check that this empty loop cannot be endless */
-        }
-        extra_assert(po->pr.val != NULL);
-        extra_assert(po->pr.tb != NULL);
-        PUSH(po->pr.tb);
-        po->pr.tb = NULL;
-        PUSH(po->pr.val);
-        po->pr.val = NULL;
-        PUSH(po->pr.exc);
-        po->pr.exc = NULL;
-        JUMPTO(b->b_handler);
-        SAVE_NEXT_INSTR(next_instr);
-        break;
-      }
-    } /* end of unwind stack */
-
-    /* End the function if we still have a (pseudo) exception */
-    if (PycException_Occurred(po)) {
-      break;
-    }
+    /* End the function */
+    break;
   }
 
   /* function return (either by RETURN or by exception). */
