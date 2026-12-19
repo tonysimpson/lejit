@@ -40,3 +40,33 @@ def test_for_loop(run_compiled, items, expected):
         return t
 
     assert run_compiled(total, items) == expected
+
+
+@pytest.mark.parametrize(
+    "start, stop, step, expected",
+    [
+        (0, 5, 1, [0, 1, 2, 3, 4]),
+        (0, 10, 3, [0, 3, 6, 9]),
+        (3, 0, -1, [3, 2, 1]),
+        (5, 0, 1, []),
+    ],
+)
+def test_range(run_compiled, start, stop, step, expected):
+    def make_list(start, stop, step):
+        result = []
+        for i in range(start, stop, step):
+            result = result + [i]
+        return result
+
+    assert run_compiled(make_list, start, stop, step) == expected
+
+
+def test_nested_range(run_compiled):
+    def count(n):
+        total = 0
+        for i in range(n):
+            for j in range(i):
+                total = total + 1
+        return total
+
+    assert run_compiled(count, 6) == 15
