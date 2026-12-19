@@ -8,8 +8,8 @@ version = "0.1a2"
 description = "Plugin JIT for CPython"
 readme = "README.md"
 requires-python = ">=3.15"
-license = "MIT"
-license-files = ["LICENSE"]
+license = "MIT AND PSF-2.0"
+license-files = ["LICENSE", "LICENSE-CPython"]
 maintainers = [{ name = "Tony Simpson", email = "agjasimpson@gmail.com" }]
 classifiers = [
     "Development Status :: 2 - Pre-Alpha",
