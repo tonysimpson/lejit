@@ -139,7 +139,7 @@ _find_merge_points(PyCodeObject *co)
             mergepoint_index++;
         }
     }
-    report->mergepoints[mergepoint_count].bytecode_position = -1;
+    report->mergepoints[mergepoint_count].bytecode_position = INT_MAX;
     report->mergepoints[mergepoint_count].entries.fatlist = NULL;
     return report;
 }
