@@ -8,6 +8,7 @@
 #include <Python.h>
 
 #define Py_BUILD_CORE
+#include <internal/pycore_frame.h>
 #include <internal/pycore_interpframe.h>
 #undef Py_BUILD_CORE
 

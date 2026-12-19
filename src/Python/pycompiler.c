@@ -15,6 +15,7 @@
 #include "../Objects/ptupleobject.h"
 
 #include "pycinternal.h"
+#include "pyframe.h"
 #include <ipyencoding.h>
 
 #define KNOWN_VAR(type, varname, loc)                                          \
@@ -247,10 +248,6 @@ vinfo_t *PycException_Matches(PsycoObject *po, PyObject *e) {
 
 PSY_INLINE void clear_pseudo_exception(PsycoObject *po) {
   extra_assert(PycException_Occurred(po));
-  if (po->pr.tb != NULL) {
-    vinfo_decref(po->pr.tb, po);
-    po->pr.tb = NULL;
-  }
   if (po->pr.val != NULL) {
     vinfo_decref(po->pr.val, po);
     po->pr.val = NULL;
@@ -283,84 +280,40 @@ void psyco_virtualize_exception(PsycoObject *po) {
   Py_DECREF(raised);
 }
 
-static PyFrameObject *cimpl_new_frame(PyThreadState *tstate, PyCodeObject *code,
-                                      PyObject *globals, int lasti,
-                                      int lineno) {
-  /* Make a minimalistic frame object, working around the specific
-     expectations of PyFrame_New(), which is the only reasonable way
-     to create frame objects (because of free lists etc) */
-  PyFrameObject *result;
-  PyFrameObject *back = tstate->frame;
-  tstate->frame = NULL; /* frame objects are not created in stack order
-                           with Psyco, so it's probably better not to
-                           create plain wrong chained lists */
-  result = PyFrame_New(tstate, code, globals, NULL);
-  tstate->frame = back;
-  if (result != NULL) {
-    result->f_lasti = lasti;
-    result->f_lineno = lineno;
+/* If the current Python exception is virtual, raise it for real */
+static bool raise_virtual_exception(PsycoObject *po) {
+  if (!PycException_Is(po, &ERtPython)) {
+    if (psyco_generic_call(po, PyErr_SetObject, CfNoReturnValue,
+                           po->pr.val == NULL ? "vl" : "vv", po->pr.exc,
+                           po->pr.val) == NULL)
+      return false;
+    clear_pseudo_exception(po);
+    PycException_Raise(po, vinfo_new(VirtualTime_New(&ERtPython)), NULL);
   }
-  return result;
+  return true;
 }
 
-static void cimpl_rt_traceback(PyCodeObject *code, PyObject *globals, int lasti,
-                               int lineno) {
-  PyThreadState *tstate = PyThreadState_GET();
-  PyFrameObject *f = cimpl_new_frame(tstate, code, globals, lasti, lineno);
-  /* an out-of-memory error just replaces the current exception */
-  if (f != NULL) {
-    PyTraceBack_Here(f);
-    Py_DECREF(f);
-  }
-}
-
-static PyObject *cimpl_vt_traceback(PyCodeObject *code, PyObject *globals,
-                                    int lasti, int lineno) {
-  /* This is a hack around the limited interface to tracebacks.
-     PyTraceBack_Here() seems to be the only clean way to create new
-     traceback objects. */
-  PyObject *oldtb;
-  PyObject *newtb;
-  PyThreadState *tstate = PyThreadState_GET();
-  PyFrameObject *f = cimpl_new_frame(tstate, code, globals, lasti, lineno);
+static void cimpl_add_traceback(PyCodeObject *code, PyObject *globals,
+                                int lasti) {
+  PyObject *raised = PyErr_GetRaisedException();
+  PyFrameObject *f = PyFrame_New(PyThreadState_Get(), code, globals, NULL);
   if (f == NULL) {
-    /* out-of-memory error */
-    Py_INCREF(Py_None);
-    return Py_None;
+    /* the new error replaces the exception */
+    Py_DECREF(raised);
+    return;
   }
-  oldtb = tstate->curexc_traceback; /* might be NULL */
-  Py_XINCREF(oldtb);
-  if (PyTraceBack_Here(f)) {
-    /* out-of-memory error */
-    Py_XDECREF(oldtb);
-    Py_DECREF(f);
-    Py_INCREF(Py_None);
-    return Py_None;
-  }
-  /* the new traceback is now in curexc_traceback */
-  newtb = tstate->curexc_traceback; /* extracts the reference */
-  tstate->curexc_traceback = oldtb; /* consumes the reference */
+  f->f_frame->instr_ptr =
+      _PyFrame_GetBytecode(f->f_frame) + lasti / sizeof(_Py_CODEUNIT);
+  PyErr_SetRaisedException(raised);
+  PyTraceBack_Here(f);
   Py_DECREF(f);
-  return newtb;
 }
 
-/* record a traceback entry for the current virtual Python exception */
+/* record a traceback entry for the current Python exception */
 PSY_INLINE void PsycoTraceBack_Here(PsycoObject *po, int lasti) {
-  int lineno = PyCode_Addr2Line(po->pr.co, lasti);
-
-  if (PycException_Is(po, &ERtPython)) {
-    /* Python exception is actually set at run-time */
-    psyco_generic_call(po, cimpl_rt_traceback, CfNoReturnValue, "lvll",
-                       (long)po->pr.co, LOC_GLOBALS, lasti, lineno);
-  } else {
-    /* We only have a virtual-time exception (not set in Python),
-       so we build po->pr.tb without actually setting it either */
-    vinfo_t *tb = psyco_generic_call(
-        po, cimpl_vt_traceback, CfCommonNewRefPyObjectNoError, "lvll",
-        (long)po->pr.co, LOC_GLOBALS, lasti, lineno);
-    vinfo_xdecref(po->pr.tb, po);
-    po->pr.tb = tb;
-  }
+  if (raise_virtual_exception(po))
+    psyco_generic_call(po, cimpl_add_traceback, CfNoReturnValue, "lvl",
+                       (long)po->pr.co, LOC_GLOBALS, (long)lasti);
 }
 
 /***************************************************************/
@@ -853,34 +806,6 @@ static int cimpl_import_all_from(PyObject *locals, PyObject *v) {
 /***                         Main loop                         ***/
 /***************************************************************/
 
-static void cimpl_raise_virtual(PyObject *exc, PyObject *val, PyObject *tb) {
-  PyErr_SetObject(exc, val);
-  if (tb != NULL) {
-    PyObject *raised = PyErr_GetRaisedException();
-    PyException_SetTraceback(raised, tb);
-    PyErr_SetRaisedException(raised);
-  }
-}
-
-static bool compute_and_raise_exception(PsycoObject *po) {
-  /* &ERtPython is the case where the code that raised
-     the Python exception is already written, e.g. when
-     we called a function in the Python interpreter which
-     raised an exception. */
-  if (!PycException_Is(po, &ERtPython)) {
-    /* In the other cases (virtual exception),
-       compute and raise the exception now. */
-    char args[] = "vvv";
-    if (po->pr.val == NULL)
-      args[1] = 'l';
-    if (po->pr.tb == NULL)
-      args[2] = 'l';
-    return psyco_generic_call(po, cimpl_raise_virtual, CfNoReturnValue, args,
-                              po->pr.exc, po->pr.val, po->pr.tb) != NULL;
-  } else
-    return true;
-}
-
 static code_t *exit_function(PsycoObject *po) {
   vinfo_t **locals_plus;
   vinfo_t **pp;
@@ -909,7 +834,7 @@ static code_t *exit_function(PsycoObject *po) {
     }
     retsource = retval->source;
   } else {
-    if (!compute_and_raise_exception(po))
+    if (!raise_virtual_exception(po))
       return NULL;
     clear_pseudo_exception(po);
     sk_incref(&psyco_skZero);
@@ -1879,13 +1804,9 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
         continue;
       }
 
-      if (PycException_IsPython(po) && compute_and_raise_exception(po)) {
-        /* force the exception to be recorded on inner frame
-           before we can record its traceback on the parent frame */
-        clear_pseudo_exception(po);
-        PycException_Raise(po, vinfo_new(VirtualTime_New(&ERtPython)), NULL);
+      /* the exception goes on in the parent frame */
+      if (PycException_IsPython(po))
         PsycoTraceBack_Here(po, po->pr.next_instr);
-      }
     }
 
     /* End the function */
