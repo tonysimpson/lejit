@@ -49,54 +49,54 @@ void psyco_out_of_memory(char *filename, int lineno) {
  * LeJIT Debug Trace hooks
  *************************************************************/
 DEFINEFN
-void ni_trace_begin_simple_code(code_t *code) {}
+void le_trace_begin_simple_code(code_t *code) {}
 
 DEFINEFN
-void ni_trace_end_simple_code(code_t *code) {}
+void le_trace_end_simple_code(code_t *code) {}
 
 DEFINEFN
-void ni_trace_begin_code(PsycoObject *po) {}
+void le_trace_begin_code(PsycoObject *po) {}
 
 DEFINEFN
-void ni_trace_end_code(PsycoObject *po) {}
+void le_trace_end_code(PsycoObject *po) {}
 
 DEFINEFN
-void ni_trace_jump(code_t *location, code_t *target) {}
+void le_trace_jump(code_t *location, code_t *target) {}
 
 DEFINEFN
-void ni_trace_jump_update(code_t *location, code_t *target) {}
+void le_trace_jump_update(code_t *location, code_t *target) {}
 
 DEFINEFN
-void ni_trace_jump_reg(code_t *location, int reg_target) {}
+void le_trace_jump_reg(code_t *location, int reg_target) {}
 
 DEFINEFN
-void ni_trace_jump_cond(code_t *location, code_t *not_taken, code_t *taken) {}
+void le_trace_jump_cond(code_t *location, code_t *not_taken, code_t *taken) {}
 
 DEFINEFN
-void ni_trace_jump_cond_update(code_t *location, code_t *not_taken,
+void le_trace_jump_cond_update(code_t *location, code_t *not_taken,
                                code_t *taken) {}
 
 DEFINEFN
-void ni_trace_jump_cond_reg(code_t *location, code_t *not_taken,
+void le_trace_jump_cond_reg(code_t *location, code_t *not_taken,
                             int reg_taken) {}
 
 DEFINEFN
-void ni_trace_call(code_t *location, code_t *call_target) {}
+void le_trace_call(code_t *location, code_t *call_target) {}
 
 DEFINEFN
-void ni_trace_call_reg(code_t *location, int reg_call_target) {}
+void le_trace_call_reg(code_t *location, int reg_call_target) {}
 
 DEFINEFN
-void ni_trace_return(code_t *location, int stack_adjust) {}
+void le_trace_return(code_t *location, int stack_adjust) {}
 
 DEFINEFN
-void ni_trace_unsupported_opcode(PyCodeObject *co, int bytecode_index) {}
+void le_trace_unsupported_opcode(PyCodeObject *co, int bytecode_index) {}
 
 DEFINEFN
-void ni_trace_run_fail(PyCodeObject *co, char *reason) {}
+void le_trace_run_fail(PyCodeObject *co, char *reason) {}
 
 DEFINEFN
-void ni_trace_unify(PsycoObject *po, CodeBufferObject *match) {}
+void le_trace_unify(PsycoObject *po, CodeBufferObject *match) {}
 #endif
 DEFINEVAR PyObject *co_to_mp;
 DEFINEVAR PyObject *co_to_entry_point;
@@ -112,7 +112,7 @@ const static char MODULE_NAME[] = "lejit";
 
 static PyMethodDef module_methods[] = {{NULL, NULL, 0, NULL}};
 
-static struct PyModuleDef ni_module = {PyModuleDef_HEAD_INIT, MODULE_NAME, NULL,
+static struct PyModuleDef le_module = {PyModuleDef_HEAD_INIT, MODULE_NAME, NULL,
                                        -1, module_methods};
 
 PyMODINIT_FUNC PyInit_lejit(void) {
@@ -121,7 +121,7 @@ PyMODINIT_FUNC PyInit_lejit(void) {
   if (thread_dict_key == NULL) {
     return NULL;
   }
-  module = PyModule_Create(&ni_module);
+  module = PyModule_Create(&le_module);
   /* XXX tony: make this code handle errors properly */
   if (module) {
     co_to_mp = PyDict_New();

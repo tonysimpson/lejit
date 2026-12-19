@@ -188,47 +188,47 @@ EXTERNFN void PsycoObject_EmergencyCodeRoom(PsycoObject* po);
 
 #if LE_TRACE
 /* Calls hooked by nianalyser to collect compiler behaviour */
-EXTERNFN void ni_trace_begin_simple_code(code_t *code);
-EXTERNFN void ni_trace_end_simple_code(code_t *code);
-EXTERNFN void ni_trace_begin_code(PsycoObject* po);
-EXTERNFN void ni_trace_end_code(PsycoObject* po);
-EXTERNFN void ni_trace_jump(code_t *location, code_t *target);
-EXTERNFN void ni_trace_jump_update(code_t *location, code_t *target);
-EXTERNFN void ni_trace_jump_reg(code_t *location, int reg_target);
-EXTERNFN void ni_trace_jump_cond(code_t *location, code_t *not_taken, code_t *taken);
-EXTERNFN void ni_trace_jump_cond_update(code_t *location, code_t *not_taken, code_t *taken);
-EXTERNFN void ni_trace_jump_cond_reg(code_t *location, code_t *not_taken, int reg_taken);
-EXTERNFN void ni_trace_call(code_t *location, code_t *call_target);
-EXTERNFN void ni_trace_call_reg(code_t *location, int reg_call_target);
-EXTERNFN void ni_trace_return(code_t *location, int stack_adjust);
-EXTERNFN void ni_trace_unsupported_opcode(PyCodeObject *co, int bytecode_index);
-EXTERNFN void ni_trace_run_fail(PyCodeObject *co, char *reason);
-EXTERNFN void ni_trace_unify(PsycoObject* po, CodeBufferObject *match);
+EXTERNFN void le_trace_begin_simple_code(code_t *code);
+EXTERNFN void le_trace_end_simple_code(code_t *code);
+EXTERNFN void le_trace_begin_code(PsycoObject* po);
+EXTERNFN void le_trace_end_code(PsycoObject* po);
+EXTERNFN void le_trace_jump(code_t *location, code_t *target);
+EXTERNFN void le_trace_jump_update(code_t *location, code_t *target);
+EXTERNFN void le_trace_jump_reg(code_t *location, int reg_target);
+EXTERNFN void le_trace_jump_cond(code_t *location, code_t *not_taken, code_t *taken);
+EXTERNFN void le_trace_jump_cond_update(code_t *location, code_t *not_taken, code_t *taken);
+EXTERNFN void le_trace_jump_cond_reg(code_t *location, code_t *not_taken, int reg_taken);
+EXTERNFN void le_trace_call(code_t *location, code_t *call_target);
+EXTERNFN void le_trace_call_reg(code_t *location, int reg_call_target);
+EXTERNFN void le_trace_return(code_t *location, int stack_adjust);
+EXTERNFN void le_trace_unsupported_opcode(PyCodeObject *co, int bytecode_index);
+EXTERNFN void le_trace_run_fail(PyCodeObject *co, char *reason);
+EXTERNFN void le_trace_unify(PsycoObject* po, CodeBufferObject *match);
 #else
-#define ni_trace_begin_simple_code(code) do {} while(0)
-#define ni_trace_end_simple_code(code) do {} while(0)
-#define ni_trace_begin_code(po) do {} while(0)
-#define ni_trace_end_code(po) do {} while(0)
-#define ni_trace_jump(location, target) do {} while(0)
-#define ni_trace_jump_update(location, target) do {} while(0)
-#define ni_trace_jump_reg(location, target) do {} while(0)
-#define ni_trace_jump_cond(location, not_taken, taken) do {} while(0)
-#define ni_trace_jump_cond_update(location, not_taken, taken) do {} while(0)
-#define ni_trace_jump_cond_reg(location, not_taken, taken) do {} while(0)
-#define ni_trace_call(location, call_target) do {} while(0)
-#define ni_trace_call_reg(location, reg_call_target) do {} while(0)
-#define ni_trace_return(location, stack_adjust) do {} while(0)
-#define ni_trace_unsupported_opcode(co, bytecode_index) do {} while(0)
-#define ni_trace_run_fail(co, reason) do {} while(0)
-#define ni_trace_unify(po, match) do {} while (0)
+#define le_trace_begin_simple_code(code) do {} while(0)
+#define le_trace_end_simple_code(code) do {} while(0)
+#define le_trace_begin_code(po) do {} while(0)
+#define le_trace_end_code(po) do {} while(0)
+#define le_trace_jump(location, target) do {} while(0)
+#define le_trace_jump_update(location, target) do {} while(0)
+#define le_trace_jump_reg(location, target) do {} while(0)
+#define le_trace_jump_cond(location, not_taken, taken) do {} while(0)
+#define le_trace_jump_cond_update(location, not_taken, taken) do {} while(0)
+#define le_trace_jump_cond_reg(location, not_taken, taken) do {} while(0)
+#define le_trace_call(location, call_target) do {} while(0)
+#define le_trace_call_reg(location, reg_call_target) do {} while(0)
+#define le_trace_return(location, stack_adjust) do {} while(0)
+#define le_trace_unsupported_opcode(co, bytecode_index) do {} while(0)
+#define le_trace_run_fail(co, reason) do {} while(0)
+#define le_trace_unify(po, match) do {} while (0)
 #endif
 
 #define BEGIN_CODE do {\
     code_t* code = po->code;\
-    ni_trace_begin_code(po);
+    le_trace_begin_code(po);
 #define END_CODE\
     po->code = code;\
-    ni_trace_end_code(po);\
+    le_trace_end_code(po);\
     if (code >= po->codelimit) {\
         PsycoObject_EmergencyCodeRoom(po);\
     }\

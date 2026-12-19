@@ -5,7 +5,7 @@
 
 static _PyFrameEvalFunction original_eval_frame = NULL;
 
-static PyObject *NiCode_Run(PyObject *codebuf, PyFrameObject *f) {
+static PyObject *LeCode_Run(PyObject *codebuf, PyFrameObject *f) {
   stack_frame_info_t **finfo;
   PyObject *result;
 
@@ -25,7 +25,7 @@ static PyObject *NiCode_Run(PyObject *codebuf, PyFrameObject *f) {
 
 #define DEFAULT_RECURSION 10
 
-static PyObject *NiEval_EvalFrame(PyFrameObject *frame, int throwflag) {
+static PyObject *LeEval_EvalFrame(PyFrameObject *frame, int throwflag) {
   /* Don't compile modules - buggy */
   if (frame->f_globals != frame->f_locals) {
     PyCodeObject *co;
@@ -49,7 +49,7 @@ static PyObject *NiEval_EvalFrame(PyFrameObject *frame, int throwflag) {
       }
       if (entry_point != Py_None &&
           PyTuple_GET_ITEM(entry_point, 1) == frame->f_globals) {
-        return NiCode_Run(PyTuple_GET_ITEM(entry_point, 0), frame);
+        return LeCode_Run(PyTuple_GET_ITEM(entry_point, 0), frame);
       }
     }
   }
@@ -57,11 +57,11 @@ static PyObject *NiEval_EvalFrame(PyFrameObject *frame, int throwflag) {
 }
 
 INITIALIZATIONFN
-int ni_eval_hook_init(void) {
+int le_eval_hook_init(void) {
   PyThreadState *tstate = PyThreadState_Get();
   if (original_eval_frame == NULL) {
     original_eval_frame = tstate->interp->eval_frame;
-    tstate->interp->eval_frame = NiEval_EvalFrame;
+    tstate->interp->eval_frame = LeEval_EvalFrame;
   }
   return 0;
 }
