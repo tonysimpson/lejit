@@ -835,7 +835,6 @@ fail:
 
 static PyObject *cimpl_load_global(PyObject *globals, PyObject *w) {
   PyObject *x;
-  RECLIMIT_SAFE_ENTER();
   x = PyDict_GetItem(globals, w);
   if (x == NULL) {
     x = PyDict_GetItem(psy_get_builtins(globals), w);
@@ -843,11 +842,9 @@ static PyObject *cimpl_load_global(PyObject *globals, PyObject *w) {
       const char *obj_str = PyUnicode_AsUTF8(w);
       if (obj_str)
         PyErr_Format(PyExc_NameError, GLOBAL_NAME_ERROR_MSG, obj_str);
-      RECLIMIT_SAFE_LEAVE();
       return NULL;
     }
   }
-  RECLIMIT_SAFE_LEAVE();
   Py_INCREF(x);
   return x;
 }

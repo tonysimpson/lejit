@@ -7,15 +7,15 @@
 # don't print each command before running it
 .SILENT:
 
-# PYENV_VERSION lets pyenv find python3.7 when it isn't the default
-PYTHON ?= PYENV_VERSION=3.7.17 python3.7
+# PYENV_VERSION lets pyenv find python3.15 when it isn't the default
+PYTHON ?= PYENV_VERSION=3.15.2 python3.15
 PY = .venv/bin/python
 
 BUILD_EXT = $(PY) setup.py build_ext
 # -rx lists the known bugs
 RUN_TESTS = $(PY) -m pytest -q -rx tests
 
-.venv/.done:
+.venv/.done: Makefile
 	echo "Creating .venv"
 	$(PYTHON) -m venv --clear .venv
 	$(PY) -m pip install -q --disable-pip-version-check setuptools pytest black

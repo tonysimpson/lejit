@@ -1,27 +1,21 @@
 #include "codemanager.h"
 #include "mergepoints.h"
-#include <Python.h>
-#include <frameobject.h>
+#include "Python/pyframe.h"
 
 static _PyFrameEvalFunction original_eval_frame = NULL;
 
-static PyObject *LeCode_Run(PyObject *codebuf, PyFrameObject *f) {
-  PyObject *result;
-
-  result = psyco_processor_run((CodeBufferObject *)codebuf,
-                               (long *)f->f_localsplus);
-  psyco_trash_object(NULL); /* free any trashed object now */
-  return result;
+static PyObject *LeCode_Run(PyObject *codebuf, _PyInterpreterFrame *frame) {
+  Py_FatalError("LeJIT can't run compiled code on Python 3.15 yet");
 }
 
 #define DEFAULT_RECURSION 10
 
-static PyObject *LeEval_EvalFrame(PyFrameObject *frame, int throwflag) {
-  /* Don't compile modules - buggy */
-  if (frame->f_globals != frame->f_locals) {
-    PyCodeObject *co;
+static PyObject *LeEval_EvalFrame(PyThreadState *tstate,
+                                  _PyInterpreterFrame *frame, int throwflag) {
+  PyCodeObject *co = _PyFrame_GetCode(frame);
+  /* only functions, not modules or class bodies */
+  if (co->co_flags & CO_OPTIMIZED) {
     PyObject *mergepoints;
-    co = frame->f_code;
     mergepoints = psyco_get_merge_points(co, 0);
     if (mergepoints != Py_None) {
       PyObject *entry_point;
@@ -45,15 +39,15 @@ static PyObject *LeEval_EvalFrame(PyFrameObject *frame, int throwflag) {
       }
     }
   }
-  return original_eval_frame(frame, throwflag);
+  return original_eval_frame(tstate, frame, throwflag);
 }
 
 INITIALIZATIONFN
 int le_eval_hook_init(void) {
-  PyThreadState *tstate = PyThreadState_Get();
+  PyInterpreterState *interp = PyInterpreterState_Get();
   if (original_eval_frame == NULL) {
-    original_eval_frame = tstate->interp->eval_frame;
-    tstate->interp->eval_frame = LeEval_EvalFrame;
+    original_eval_frame = _PyInterpreterState_GetEvalFrameFunc(interp);
+    _PyInterpreterState_SetEvalFrameFunc(interp, LeEval_EvalFrame);
   }
   return 0;
 }
