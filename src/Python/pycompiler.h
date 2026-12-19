@@ -190,14 +190,14 @@ PSY_INLINE vinfo_t *psyco_PyErr_Occurred(PsycoObject *po) {
   } else {
     /* inline PyErr_Occurred */
     vinfo_t *vtstate;
-    vinfo_t *vcurexc;
+    vinfo_t *vexc;
     /* XXX Can we get _PyThreadState_Current to make this quicker ? */
     vtstate = psyco_generic_call(po, PyThreadState_Get, CfReturnTypePtr, "");
-    vcurexc =
-        v_mem_mov(po, NULL, vtstate, NULL, offsetof(PyThreadState, curexc_type),
-                  V_MEM_MOV_SCALE_POINTER, false);
+    vexc = v_mem_mov(po, NULL, vtstate, NULL,
+                     offsetof(PyThreadState, current_exception),
+                     V_MEM_MOV_SCALE_POINTER, false);
     vinfo_decref(vtstate, po);
-    return vcurexc;
+    return vexc;
   }
 }
 
