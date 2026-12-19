@@ -47,7 +47,7 @@ void psyco_out_of_memory(char *filename, int lineno) {
 
 #if NI_TRACE
 /**************************************************************
- * Ni Debug Trace hooks
+ * LeJIT Debug Trace hooks
  *************************************************************/
 DEFINEFN
 void ni_trace_begin_simple_code(code_t *code) {}
@@ -111,14 +111,14 @@ int psyco_fatal_error(char *msg, char *filename, int lineno) {
   return 0;
 }
 
-const static char MODULE_NAME[] = "ni";
+const static char MODULE_NAME[] = "lejit";
 
 static PyMethodDef module_methods[] = {{NULL, NULL, 0, NULL}};
 
 static struct PyModuleDef ni_module = {PyModuleDef_HEAD_INIT, MODULE_NAME, NULL,
                                        -1, module_methods};
 
-PyMODINIT_FUNC PyInit_ni(void) {
+PyMODINIT_FUNC PyInit_lejit(void) {
   PyObject *module;
   thread_dict_key = NiCompatStr_InternFromString("PsycoT");
   if (thread_dict_key == NULL) {
@@ -147,7 +147,7 @@ PyMODINIT_FUNC PyInit_ni(void) {
       Py_DECREF(module);
       return NULL;
     }
-    PyExc_PsycoError = PyErr_NewException("ni.error", NULL, NULL);
+    PyExc_PsycoError = PyErr_NewException("lejit.error", NULL, NULL);
     if (PyExc_PsycoError == NULL) {
       Py_DECREF(module);
       return NULL;

@@ -1,11 +1,11 @@
 #! /usr/bin/env python
 
 """
-Ni aims to provide a module that just makes Python faster.
+LeJIT aims to be a module that just makes Python faster.
 
-Ni is based on a fork of Armin Rigo's Psyco, Armin and the other Psyco
-developers moved onto PyPy so go check that out if you want a high performance
-implementation of Python (http://pypy.org).
+LeJIT is a fork of an unmaintained JIT for Python 2.6. The authors of that JIT moved on
+to PyPy which is a high performance implementation of Python (http://pypy.org).
+Please don't bother the original authors.
 """
 from __future__ import print_function
 
@@ -93,16 +93,15 @@ CLASSIFIERS = [
     ]
 
 setup( 
-    name             = "ni",
+    name             = "lejit",
     version          = "0.1a2",
     description      = "Plugin JIT for CPython",
     maintainer       = "Tony Simpson",
     maintainer_email = "agjasimpson@gmail.com",
-    url              = "http://github.com/tonysimpson/ni",
+    url              = "http://github.com/tonysimpson/lejit",
     license          = "MIT License",
     long_description = __doc__,
-    packages         = ['ni'],
-    ext_modules=[Extension(name = 'ni',
+    ext_modules=[Extension(name = 'lejit',
                            sources = sources,
                            extra_compile_args = extra_compile_args,
                            extra_link_args = extra_link_args,
