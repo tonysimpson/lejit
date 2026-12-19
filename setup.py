@@ -20,7 +20,7 @@ from distutils.extension import Extension
 # > NI_TRACE=1 pip install -e .
 #
 # If the following is set to 1, Psyco is compiled by #including all .c
-# files into ni.c.
+# files into lejit.c.
 # It provides a version of _psyco.so whose only exported (non-static)
 # symbol is init_psyco(). It also seems that the GDB debugger doesn't locate
 # too well non-static symbols in shared libraries. Recompiling after minor
@@ -64,13 +64,13 @@ PROCESSOR = autodetect()
 
 def find_sources(processor, all_static):
     if all_static:
-        return ['./ni/ni.c']
+        return ['./src/lejit.c']
     else:
-        result = glob.glob('./ni/*.c')
-        result += glob.glob('./ni/Python/*.c')
-        result += glob.glob('./ni/Modules/*.c')
-        result += glob.glob('./ni/Objects/*.c')
-        result += glob.glob('./ni/%s/*.c' % (processor,))
+        result = glob.glob('./src/*.c')
+        result += glob.glob('./src/Python/*.c')
+        result += glob.glob('./src/Modules/*.c')
+        result += glob.glob('./src/Objects/*.c')
+        result += glob.glob('./src/%s/*.c' % (processor,))
         return result
 
 if NI_TRACE:
@@ -79,7 +79,7 @@ else:
     extra_compile_args = ['-O3']
 extra_link_args = []
 sources = find_sources(PROCESSOR, ALL_STATIC==1)
-processor_dir = os.path.join('./ni', PROCESSOR)
+processor_dir = os.path.join('./src', PROCESSOR)
 
 CLASSIFIERS = [
     'Development Status :: 2 - Pre-Alpha',
