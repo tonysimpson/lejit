@@ -18,14 +18,6 @@ from distutils.extension import Extension
 # Override defaults using environment variables e.g. dev mode
 # install with debug trace points:
 # > NI_TRACE=1 pip install -e .
-#
-# If the following is set to 1, Psyco is compiled by #including all .c
-# files into lejit.c.
-# It provides a version of _psyco.so whose only exported (non-static)
-# symbol is init_psyco(). It also seems that the GDB debugger doesn't locate
-# too well non-static symbols in shared libraries. Recompiling after minor
-# changes is faster if ALL_STATIC=0.
-ALL_STATIC = int(os.environ.get('NI_ALL_STATIC', 0))
 
 # Enable debugger trace points and compiler with debug options by 
 # setting to 1
@@ -37,7 +29,6 @@ ALL_CHECKS = int(os.environ.get('NI_ALL_CHECKS', 0))
 ####################################################################
 
 macros = [
-    ('ALL_STATIC', str(ALL_STATIC)),
     ('NI_TRACE', str(NI_TRACE)),
     ('ALL_CHECKS', str(ALL_CHECKS)),
 ]
@@ -62,23 +53,20 @@ def autodetect():
 
 PROCESSOR = autodetect()
 
-def find_sources(processor, all_static):
-    if all_static:
-        return ['./src/lejit.c']
-    else:
-        result = glob.glob('./src/*.c')
-        result += glob.glob('./src/Python/*.c')
-        result += glob.glob('./src/Modules/*.c')
-        result += glob.glob('./src/Objects/*.c')
-        result += glob.glob('./src/%s/*.c' % (processor,))
-        return result
+def find_sources(processor):
+    result = glob.glob('./src/*.c')
+    result += glob.glob('./src/Python/*.c')
+    result += glob.glob('./src/Modules/*.c')
+    result += glob.glob('./src/Objects/*.c')
+    result += glob.glob('./src/%s/*.c' % (processor,))
+    return result
 
 if NI_TRACE:
     extra_compile_args = ['-O0', '-g3', '-Wall', '-fno-stack-protector']
 else:
     extra_compile_args = ['-O3']
 extra_link_args = []
-sources = find_sources(PROCESSOR, ALL_STATIC==1)
+sources = find_sources(PROCESSOR)
 processor_dir = os.path.join('./src', PROCESSOR)
 
 CLASSIFIERS = [

@@ -88,23 +88,11 @@ typedef int64_t qword_t;
 #endif
 
 
-#ifndef ALL_STATIC
-#define ALL_STATIC  0   /* make all functions static; set to 1 by hack.c */
-#endif
-
-#if ALL_STATIC
-# define EXTERNVAR   staticforward
-# define EXTERNFN    static
-# define DEFINEVAR   statichere
-# define DEFINEFN    static
-# define INITIALIZATIONFN  PSY_INLINE
-#else
-# define EXTERNVAR   extern
-# define EXTERNFN
-# define DEFINEVAR
-# define DEFINEFN
-# define INITIALIZATIONFN  DEFINEFN
-#endif
+#define EXTERNVAR   extern
+#define EXTERNFN
+#define DEFINEVAR
+#define DEFINEFN
+#define INITIALIZATIONFN  DEFINEFN
 
 #define psyco_assert(x) ((void)((x) || psyco_fatal_msg("assertion failed")))
 #define psyco_fatal_msg(msg)  psyco_fatal_error(msg, __FILE__, __LINE__)

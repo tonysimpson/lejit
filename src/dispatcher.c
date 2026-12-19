@@ -410,13 +410,6 @@ PSY_INLINE void fz_restore_invariant(FrozenPsycoObject *fpo) {}
 
 #endif /* VLOCALS_OPC */
 
-#if !ALL_STATIC
-DEFINEFN int psyco_top_array_count(FrozenPsycoObject *fpo) /*for psyco.c*/
-{
-  return fz_top_array_count(fpo);
-}
-#endif
-
 /***************************************************************/
 
 DEFINEFN

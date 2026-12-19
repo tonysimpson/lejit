@@ -28,32 +28,6 @@
 #include <iinitialize.h> /* processor-specific initialization */
 
 /* internal part for psyco.c */
-#if ALL_STATIC
-#include "Modules/pmath.c"
-#include "Objects/pabstract.c"
-#include "Objects/pclassobject.c"
-#include "Objects/pdescrobject.c"
-#include "Objects/pdictobject.c"
-#include "Objects/pfloatobject.c"
-#include "Objects/pfuncobject.c"
-#include "Objects/piterobject.c"
-#include "Objects/plistobject.c"
-#include "Objects/plongobject.c"
-#include "Objects/pmethodobject.c"
-#include "Objects/pobject.c"
-#include "Objects/pstructmember.c"
-#include "Objects/ptupleobject.c"
-#include "Python/frames.c"
-#include "Python/pbltinmodule.c"
-#include "Python/pycompiler.c"
-#include "codegen.c"
-#include "codemanager.c"
-#include "dispatcher.c"
-#include "eval_hook.c"
-#include "mergepoints.c"
-#include "psyfunc.c"
-#include "vcompiler.c"
-#else  /* if !ALL_STATIC */
 EXTERNFN void psyco_compiler_init(void);    /* vcompiler.c */
 EXTERNFN void psyco_codegen_init(void);     /* codegen.c */
 EXTERNFN void psyco_pycompiler_init(void);  /* Python/pycompiler.c */
@@ -73,7 +47,6 @@ EXTERNFN void psy_tupleobject_init(void);   /* Objects/ptupleobject.c */
 EXTERNFN void psyco_initmath(void);         /* Modules/pmath.c */
 EXTERNFN int ni_eval_hook_init(void);       /* eval_hook.c */
 EXTERNFN void codemanager_init();           /* codemanager.c */
-#endif /* !ALL_STATIC */
 
 PSY_INLINE void initialize_all_files(void) {
   initialize_processor_files();
