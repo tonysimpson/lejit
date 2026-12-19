@@ -102,11 +102,6 @@ compile_time_check(PsycoObject *po, long result, int flags)
                 goto error;
             }
             break;
-        case CfPyErrCheck:
-            if (PyErr_Occurred()) {
-                goto error;
-            }
-            break;
         case CfPyErrCheckMinus1:
             if (result == minus_1_bits(flags) && PyErr_Occurred()) {
                 goto error;
@@ -283,9 +278,6 @@ run_time_result_check(PsycoObject *po, int flags)
         case CfPyErrIfMinus1: /* only -1 means an error */
             CMP_RETURN_MINUS_1();
             error_cc = CC_E;
-            goto test_condition;
-        case CfPyErrCheck: /* always check with PyErr_Occurred() */
-            error_cc = integer_NON_NULL(po, psyco_PyErr_Occurred(po));
             goto test_condition;
         case CfPyErrCheckMinus1: /* use PyErr_Occurred() if return is -1 */
             CMP_RETURN_MINUS_1();

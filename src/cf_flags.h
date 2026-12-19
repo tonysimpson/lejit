@@ -51,7 +51,6 @@
 #define CfPyErrIfNonNull      0x200 /* a return != 0 means an error */
 #define CfPyErrIfNeg          0x300 /* a return < 0 means an error */
 #define CfPyErrIfMinus1       0x400 /* only -1 means an error */
-#define CfPyErrCheck          0x500 /* always check with PyErr_Occurred() */
 #define CfPyErrCheckMinus1    0x600 /* use PyErr_Occurred() if return is -1 */
 #define CfPyErrCheckNeg       0x700 /* use PyErr_Occurred() if return is < 0 */
 #define CfPyErrNotImplemented 0x800 /* test for a Py_NotImplemented result */
