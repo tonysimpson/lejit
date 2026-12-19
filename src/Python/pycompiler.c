@@ -292,18 +292,15 @@ DEFINEFN
 void psyco_virtualize_exception(PsycoObject *po) {
   /* fetch a Python exception set at compile-time (that is, now)
      and turn into a pseudo-exception (typically to be re-raised
-     at run-time). */
-  PyObject *exc, *val, *tb;
-  vinfo_t *vexc, *vval, *vtb;
-  PyErr_Fetch(&exc, &val, &tb);
-  extra_assert(exc != NULL);
+     at run-time). Only its class and arguments are kept, so that
+     a new exception object is made each time it is raised. */
+  PyObject *raised = PyErr_GetRaisedException();
+  PyObject *args;
+  extra_assert(raised != NULL);
 
-  vexc = vinfo_new(CompileTime_NewSk(sk_new((long)exc, SkFlagPyObj)));
-  vval = vinfo_new(CompileTime_NewSk(sk_new((long)val, SkFlagPyObj)));
-  vtb = tb == NULL
-            ? NULL
-            : vinfo_new(CompileTime_NewSk(sk_new((long)tb, SkFlagPyObj)));
-  PycException_Restore(po, vexc, vval, vtb);
+  args = PyException_GetArgs(raised);
+  PycException_SetObject(po, (PyObject *)Py_TYPE(raised), args);
+  Py_DECREF(raised);
 }
 
 static void cimpl_pyerr_fetch(PyObject *target[]) {
@@ -1048,6 +1045,15 @@ static int cimpl_import_all_from(PyObject *locals, PyObject *v) {
 /***                         Main loop                         ***/
 /***************************************************************/
 
+static void cimpl_raise_virtual(PyObject *exc, PyObject *val, PyObject *tb) {
+  PyErr_SetObject(exc, val);
+  if (tb != NULL) {
+    PyObject *raised = PyErr_GetRaisedException();
+    PyException_SetTraceback(raised, tb);
+    PyErr_SetRaisedException(raised);
+  }
+}
+
 static bool compute_and_raise_exception(PsycoObject *po) {
   /* &ERtPython is the case where the code that raised
      the Python exception is already written, e.g. when
@@ -1056,24 +1062,13 @@ static bool compute_and_raise_exception(PsycoObject *po) {
   if (!PycException_Is(po, &ERtPython)) {
     /* In the other cases (virtual exception),
        compute and raise the exception now. */
-    char args[4];
-    args[3] = 0;
-    if (po->pr.tb == NULL)
-      args[2] = 'l';
-    else {
-      args[2] = 'v';
-      consume_reference(po, po->pr.tb);
-    }
+    char args[] = "vvv";
     if (po->pr.val == NULL)
       args[1] = 'l';
-    else {
-      args[1] = 'v';
-      consume_reference(po, po->pr.val);
-    }
-    args[0] = 'v';
-    consume_reference(po, po->pr.exc);
-    return (psyco_generic_call(po, PyErr_Restore, CfNoReturnValue, args,
-                               po->pr.exc, po->pr.val, po->pr.tb) != NULL);
+    if (po->pr.tb == NULL)
+      args[2] = 'l';
+    return psyco_generic_call(po, cimpl_raise_virtual, CfNoReturnValue, args,
+                              po->pr.exc, po->pr.val, po->pr.tb) != NULL;
   } else
     return true;
 }

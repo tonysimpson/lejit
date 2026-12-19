@@ -74,11 +74,6 @@ PSY_INLINE void PycException_Raise(PsycoObject *po, vinfo_t *exc,
   po->pr.exc = exc;
   po->pr.val = val;
 }
-PSY_INLINE void PycException_Restore(PsycoObject *po, vinfo_t *exc,
-                                     vinfo_t *val, vinfo_t *tb) {
-  PycException_Raise(po, exc, val);
-  po->pr.tb = tb;
-}
 
 /* for Python exceptions detected at compile-time */
 EXTERNFN void PycException_SetString(PsycoObject *po, PyObject *e,
