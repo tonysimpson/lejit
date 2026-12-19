@@ -908,109 +908,61 @@ static int cimpl_unpack_list(PyObject *listobject, int argcnt, PyObject **sp) {
   return 0;
 }
 
-/* Logic for the raise statement.
-   XXX a meta-implementation would be nice (e.g. to know at compile-time
-   which exception class we got, so that we can know at compile-time which
-   except: statements match) */
-static void cimpl_do_raise(PyObject *type, PyObject *value, PyObject *tb) {
-  if (type == NULL) {
-    /* Reraise */
-    PyThreadState *tstate = PyThreadState_Get();
-    type = tstate->curexc_type == NULL ? Py_None : tstate->curexc_type;
-    value = tstate->curexc_value;
-    tb = tstate->curexc_traceback;
+/* A new reference to 'exc', or to a new instance if it is a class */
+static PyObject *raised_instance(PyObject *exc, const char *error) {
+  PyObject *value;
+  if (PyExceptionInstance_Check(exc)) {
+    Py_INCREF(exc);
+    return exc;
   }
-
-  /* unlike the ceval.c version, this never consumes a reference
-     to its arguments (psyco_generic_call cannot handle this). */
-  Py_XINCREF(type);
-  Py_XINCREF(value);
-  Py_XINCREF(tb);
-
-  /* We support the following forms of raise:
-     raise <class>, <classinstance>
-     raise <class>, <argument tuple>
-     raise <class>, None
-     raise <class>, <argument>
-     raise <classinstance>, None
-     raise <string>, <object>
-     raise <string>, None
-
-     An omitted second argument is the same as None.
-
-     In addition, raise <tuple>, <anything> is the same as
-     raising the tuple's first item (and it better have one!);
-     this rule is applied recursively.
-
-     Finally, an optional third argument can be supplied, which
-     gives the traceback to be substituted (useful when
-     re-raising an exception after examining it).  */
-
-  /* First, check the traceback argument, replacing None with
-     NULL. */
-  if (tb == Py_None) {
-    Py_DECREF(tb);
-    tb = NULL;
-  } else if (tb != NULL && !PyTraceBack_Check(tb)) {
-    PyErr_SetString(PyExc_TypeError,
-                    "raise: arg 3 must be a traceback or None");
-    goto raise_error;
+  if (!PyExceptionClass_Check(exc)) {
+    PyErr_SetString(PyExc_TypeError, error);
+    return NULL;
   }
-
-  /* Next, replace a missing value with None */
-  if (value == NULL) {
-    value = Py_None;
-    Py_INCREF(value);
-  }
-
-  /* Next, repeatedly, replace a tuple exception with its first item */
-  while (PyTuple_Check(type) && PyTuple_Size(type) > 0) {
-    PyObject *tmp = type;
-    type = PyTuple_GET_ITEM(type, 0);
-    Py_INCREF(type);
-    Py_DECREF(tmp);
-  }
-
-  if (PyUnicode_CheckExact(type))
-    /* warning skipped */;
-
-  else if (PyExceptionClass_Check(type))
-    PyErr_NormalizeException(&type, &value, &tb);
-
-  else if (PyExceptionInstance_Check(type)) {
-    /* Raising an instance.  The value should be a dummy. */
-    if (value != Py_None) {
-      PyErr_SetString(PyExc_TypeError,
-                      "instance exception may not have a separate value");
-      goto raise_error;
-    } else {
-      /* Normalize to raise <class>, <instance> */
-      Py_DECREF(value);
-      value = type;
-      type = PyExceptionInstance_Class(type);
-      Py_INCREF(type);
-    }
-  } else {
-    /* Not something you can raise.  You get an exception
-       anyway, just not what you specified :-) */
+  value = PyObject_CallNoArgs(exc);
+  if (value != NULL && !PyExceptionInstance_Check(value)) {
     PyErr_Format(PyExc_TypeError,
-                 "exceptions must be classes, instances, or "
-                 "strings (deprecated), not %s",
-                 type->ob_type->tp_name);
-    goto raise_error;
+                 "calling %R should have returned an instance of "
+                 "BaseException, not %R",
+                 exc, Py_TYPE(value));
+    Py_CLEAR(value);
   }
-  PyErr_Restore(type, value, tb);
-  /*if (tb == NULL)
-          return WHY_EXCEPTION;
-  else
-          return WHY_RERAISE;*/
-  return;
+  return value;
+}
 
-raise_error:
-  Py_XDECREF(value);
-  Py_XDECREF(type);
-  Py_XDECREF(tb);
-  /*return WHY_EXCEPTION;*/
+/* raise */
+static void cimpl_reraise(void) {
+  PyObject *value = PyErr_GetHandledException();
+  if (value == NULL)
+    PyErr_SetString(PyExc_RuntimeError, "No active exception to reraise");
+  else
+    PyErr_SetRaisedException(value);
+}
+
+/* raise exc
+   raise exc from cause */
+static void cimpl_raise(PyObject *exc, PyObject *cause) {
+  PyObject *value =
+      raised_instance(exc, "exceptions must derive from BaseException");
+  if (value == NULL)
+    return;
+
+  if (cause != NULL) {
+    PyObject *cause_value = NULL;
+    if (cause != Py_None) {
+      cause_value = raised_instance(
+          cause, "exception causes must derive from BaseException");
+      if (cause_value == NULL) {
+        Py_DECREF(value);
+        return;
+      }
+    }
+    PyException_SetCause(value, cause_value);
+  }
+
+  PyErr_SetObject(PyExceptionClass_Check(exc) ? exc : (PyObject *)Py_TYPE(value),
+                  value);
+  Py_DECREF(value);
 }
 
 static PyObject *cimpl_import_name(PyObject *globals, PyObject *name,
@@ -1416,24 +1368,22 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
         break;
 
       case RAISE_VARARGS:
-        u = v = w = x = psyco_vi_Zero();
         switch (oparg) {
-        case 3:
-          u = NTOP(oparg - 2); /* traceback */
-                               /* Fallthrough */
-        case 2:
-          v = NTOP(oparg - 1); /* value */
-                               /* Fallthrough */
+        case 0:
+          psyco_generic_call(po, cimpl_reraise, CfPyErrAlways, "");
+          break;
         case 1:
-          w = NTOP(oparg - 0); /* exc */
-        case 0:                /* Fallthrough */
-          psyco_generic_call(po, cimpl_do_raise, CfPyErrAlways, "vvv", w, v, u);
+          psyco_generic_call(po, cimpl_raise, CfPyErrAlways, "vl", NTOP(1),
+                             NULL);
+          break;
+        case 2:
+          psyco_generic_call(po, cimpl_raise, CfPyErrAlways, "vv", NTOP(2),
+                             NTOP(1));
           break;
         default:
           PycException_SetString(po, PyExc_SystemError,
                                  "bad RAISE_VARARGS oparg");
         }
-        vinfo_decref(x, po);
         break;
 
         /*MISSING_OPCODE(LOAD_LOCALS);*/
