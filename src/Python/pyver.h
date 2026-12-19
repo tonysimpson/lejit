@@ -25,7 +25,6 @@
        mangling */
 
 #define HAVE_arrayobject_allocated (PY_VERSION_HEX >= 0x02040000) /* 2.4 */
-#define VERYCONVOLUTED_IMPORT_NAME (PY_VERSION_HEX >= 0x02050000) /* 2.5 */
 
 #if HAVE_LONG_LONG && !defined(PY_LONG_LONG)
 #define PY_LONG_LONG LONG_LONG /* Python < 2.3 */
@@ -56,12 +55,7 @@
 
 #define HAVE_DICT_NEWPRESIZED (PY_VERSION_HEX >= 0x02060000) /* Py >= 2.6 */
 
-#if (PY_VERSION_HEX >= 0x02070000) /* Python >= 2.7 */
-#define HAVE_NEXT_INSTR_POP 1
 #define NEXT_INSTR_POP (-INT_MAX - 1)
-#else
-#define HAVE_NEXT_INSTR_POP 0
-#endif
 
 #define HAVE_PEEK_LIST_APPEND (PY_VERSION_HEX >= 0x02070000) /* Py >= 2.7 */
 

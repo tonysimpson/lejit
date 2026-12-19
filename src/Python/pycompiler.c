@@ -726,82 +726,22 @@ static void cimpl_raise(PyObject *exc, PyObject *cause) {
 }
 
 static PyObject *cimpl_import_name(PyObject *globals, PyObject *name,
-                                   PyObject *fromlist
-#if VERYCONVOLUTED_IMPORT_NAME
-                                   ,
-                                   PyObject *fitharg
-#endif
-) {
+                                   PyObject *fromlist, PyObject *fitharg) {
   PyObject *w;
   PyObject *x = PyDict_GetItemString(psy_get_builtins(globals), "__import__");
   if (x == NULL) {
     PyErr_SetString(PyExc_ImportError, "__import__ not found");
     return NULL;
   }
-#if VERYCONVOLUTED_IMPORT_NAME
   if (PyLong_AsLong(fitharg) != -1 || PyErr_Occurred())
     w = PyTuple_Pack(5, name, globals, Py_None, fromlist, fitharg);
   else
-#endif
     w = Py_BuildValue("(OOOO)", name, globals, Py_None, fromlist);
   if (w == NULL)
     return NULL;
   x = PyObject_CallObject(x, w);
   Py_DECREF(w);
   return x;
-}
-
-static int cimpl_import_all_from(PyObject *locals, PyObject *v) {
-  PyObject *all = PyObject_GetAttrString(v, "__all__");
-  PyObject *dict, *name, *value;
-  int skip_leading_underscores = 0;
-  int pos, err;
-
-  if (all == NULL) {
-    if (!PyErr_ExceptionMatches(PyExc_AttributeError))
-      return -1; /* Unexpected error */
-    PyErr_Clear();
-    dict = PyObject_GetAttrString(v, "__dict__");
-    if (dict == NULL) {
-      if (!PyErr_ExceptionMatches(PyExc_AttributeError))
-        return -1;
-      PyErr_SetString(PyExc_ImportError,
-                      "from-import-* object has no __dict__ and no __all__");
-      return -1;
-    }
-    all = PyMapping_Keys(dict);
-    Py_DECREF(dict);
-    if (all == NULL)
-      return -1;
-    skip_leading_underscores = 1;
-  }
-
-  for (pos = 0, err = 0;; pos++) {
-    name = PySequence_GetItem(all, pos);
-    if (name == NULL) {
-      if (!PyErr_ExceptionMatches(PyExc_IndexError))
-        err = -1;
-      else
-        PyErr_Clear();
-      break;
-    }
-    if (skip_leading_underscores && PyUnicode_Check(name) &&
-        PyUnicode_AsUTF8(name)[0] == '_') {
-      Py_DECREF(name);
-      continue;
-    }
-    value = PyObject_GetAttr(v, name);
-    if (value == NULL)
-      err = -1;
-    else
-      err = PyDict_SetItem(locals, name, value);
-    Py_DECREF(name);
-    Py_XDECREF(value);
-    if (err != 0)
-      break;
-  }
-  Py_DECREF(all);
-  return err;
 }
 
 /***************************************************************/
@@ -868,13 +808,11 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
   saved_rec_limit = Py_GetRecursionLimit();
   Py_SetRecursionLimit(saved_rec_limit + 50);
 
-#if HAVE_NEXT_INSTR_POP
   if (po->pr.next_instr < -1) {
     /* there is a pending POP operation to be done */
     POP_DECREF();
     po->pr.next_instr &= ~NEXT_INSTR_POP;
   }
-#endif
 
   while (1) {
     /* 'co' is the code object we are interpreting/compiling */
@@ -949,14 +887,6 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
         v = TOP();
         vinfo_incref(v);
         PUSH(v);
-        goto fine;
-
-      case UNARY_POSITIVE:
-        x = PsycoNumber_Positive(po, TOP());
-        if (x == NULL)
-          break;
-        POP_DECREF();
-        PUSH(x);
         goto fine;
 
       case UNARY_NEGATIVE:
@@ -1095,30 +1025,13 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
         }
         break;
 
-        /*MISSING_OPCODE(LOAD_LOCALS);*/
-
       case RETURN_VALUE:
         POP(v);
         PycException_Raise(po, vinfo_new(VirtualTime_New(&EReturn)), v);
         break;
 
-#ifdef RETURN_NONE
-        /* This opcode was temporarily added to the Python 2.3 CVS.
-           Now it is gone again, so the following will probably
-           never be compiled into Psyco anyway. */
-      case RETURN_NONE:
-        v = psyco_vi_None();
-        PycException_Raise(po, vinfo_new(VirtualTime_New(&EReturn)), v);
-        break;
-#endif
-
-#ifdef NOP
       case NOP:
         goto fine;
-#endif
-
-        /*MISSING_OPCODE(YIELD_VALUE);*/
-        /*MISSING_OPCODE(EXEC_STMT);*/
 
       case UNPACK_SEQUENCE: {
         int i;
@@ -1328,10 +1241,6 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
         SETLOCAL(instr.oparg, u);
         goto fine;
 
-        /*MISSING_OPCODE(LOAD_CLOSURE);
-          MISSING_OPCODE(LOAD_DEREF);
-          MISSING_OPCODE(STORE_DEREF);*/
-
       case BUILD_TUPLE:
         v = PsycoTuple_New(instr.oparg, STACK_POINTER() - instr.oparg);
         while (instr.oparg--)
@@ -1355,19 +1264,6 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
         PUSH(v);
         goto fine;
 
-#ifdef STORE_MAP
-      case STORE_MAP:
-        w = NTOP(1);                         /* key */
-        u = NTOP(2);                         /* value */
-        v = NTOP(3);                         /* dict */
-        if (!PsycoDict_SetItem(po, v, w, u)) /* v[w] = u */
-          break;
-        POP_DECREF();
-        POP_DECREF();
-        goto fine;
-#endif
-
-#ifdef MAP_ADD
       case MAP_ADD:
         w = NTOP(1);                         /* key */
         u = NTOP(2);                         /* value */
@@ -1377,10 +1273,6 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
         POP_DECREF();
         POP_DECREF();
         goto fine;
-#endif
-
-        /*MISSING_OPCODE(BUILD_SET);
-          MISSING_OPCODE(SET_ADD);*/
 
       case LOAD_ATTR:
         w = vinfo_new(CompileTime_New(((long)GETNAMEV(instr.oparg))));
@@ -1442,13 +1334,6 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
 
       case IMPORT_NAME: {
         PyObject *w = GETNAMEV(instr.oparg);
-#if !VERYCONVOLUTED_IMPORT_NAME /* Python < 2.5 */
-        x = psyco_generic_call(po, cimpl_import_name, CfCommonNewRefPyObject,
-                               "vlv", LOC_GLOBALS, w, TOP());
-        if (x == NULL)
-          break;
-        POP_DECREF();
-#else
         v = TOP();
         u = NTOP(2);
         x = psyco_generic_call(po, cimpl_import_name, CfCommonNewRefPyObject,
@@ -1457,22 +1342,7 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
           break;
         POP_DECREF();
         POP_DECREF();
-#endif
         PUSH(x);
-        goto fine;
-      }
-
-      case IMPORT_STAR: {
-        /* only for modules: we can only reach this point
-           for code objects compiled from frames where
-           f_locals == f_globals */
-        x = psyco_generic_call(po, cimpl_import_all_from,
-                               CfReturnTypeInt | CfPyErrIfNonNull, "vv",
-                               LOC_GLOBALS, TOP());
-        if (x == NULL)
-          break;
-        vinfo_decref(x, po);
-        POP_DECREF();
         goto fine;
       }
 
@@ -1503,64 +1373,37 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
         mp = psyco_next_merge_point(po->pr.merge_points, next_instr);
         goto fine;
 
-#if HAVE_NEXT_INSTR_POP /* Python >= 2.7 */
-      case JUMP_IF_TRUE_OR_POP:
-      case JUMP_IF_FALSE_OR_POP:
       case POP_JUMP_IF_FALSE:
       case POP_JUMP_IF_TRUE:
-#else
-      case JUMP_IF_TRUE:
-      case JUMP_IF_FALSE:
-#endif
         /* This code is very different from the original
            interpreter's, because we generally do not know the
-           outcome of PyObject_IsTrue(). In the case of JUMP_IF_xxx
-           we must be prepared to have to compile the two possible
-           paths. */
+           outcome of PyObject_IsTrue(). So we must be prepared to
+           have to compile the two possible paths. */
         cc = integer_NON_NULL(po, PsycoObject_IsTrue(po, TOP()));
         if (cc == CC_ERROR)
           break;
-#if HAVE_NEXT_INSTR_POP
-        if (instr.opcode == JUMP_IF_FALSE_OR_POP ||
-            instr.opcode == POP_JUMP_IF_FALSE)
-#else
-        if (instr.opcode == JUMP_IF_FALSE)
-#endif
+        if (instr.opcode == POP_JUMP_IF_FALSE)
           cc = INVERT_CC(cc);
         if ((int)cc < CC_TOTAL) {
           /* compile the beginning of the "if true" path */
           int current_instr = next_instr;
-#if HAVE_NEXT_INSTR_POP
           JUMPTO(instr.oparg);
           /* this is the case where we jump */
-          if (instr.opcode == POP_JUMP_IF_FALSE ||
-              instr.opcode == POP_JUMP_IF_TRUE)
-            next_instr |= NEXT_INSTR_POP;
-#else
-          JUMPBY(instr.oparg);
-#endif
+          next_instr |= NEXT_INSTR_POP;
           SAVE_NEXT_INSTR(next_instr);
           psyco_compile_cond(
               po, psyco_exact_merge_point(po->pr.merge_points, next_instr), cc);
           next_instr = current_instr;
         } else if (cc == CC_ALWAYS_TRUE) {
-#if HAVE_NEXT_INSTR_POP
           JUMPTO(instr.oparg); /* always jump */
           /* this is the case where we jump */
-          if (instr.opcode == POP_JUMP_IF_FALSE ||
-              instr.opcode == POP_JUMP_IF_TRUE)
-            POP_DECREF();
-#else
-          JUMPBY(instr.oparg); /* always jump */
-#endif
+          POP_DECREF();
           mp = psyco_next_merge_point(po->pr.merge_points, next_instr);
           goto fine;
         } else
           ; /* never jump */
-#if HAVE_NEXT_INSTR_POP
         /* this is the case where we don't jump */
         POP_DECREF();
-#endif
         goto fine;
 
       case JUMP_ABSOLUTE:
@@ -1612,8 +1455,6 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
         PUSH(x);
         goto fine;
       }
-
-        /*MISSING_OPCODE(MAKE_CLOSURE);*/
 
       case MAKE_FUNCTION:
         x = PsycoFunction_NewWithQualName(po, NTOP(2), LOC_GLOBALS, NTOP(1));

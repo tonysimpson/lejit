@@ -116,7 +116,6 @@ _build_merge_points(PyCodeObject *co, int module)
             case ROT_TWO:
             case ROT_THREE:
             case DUP_TOP:
-            case UNARY_POSITIVE:
             case UNARY_NEGATIVE:
             case UNARY_NOT:
             case UNARY_INVERT:
@@ -151,11 +150,8 @@ _build_merge_points(PyCodeObject *co, int module)
             case LOAD_ATTR:
             case COMPARE_OP:
             case IMPORT_NAME:
-            case IMPORT_STAR:
             case IMPORT_FROM:
             case JUMP_FORWARD:
-            case JUMP_IF_TRUE_OR_POP:
-            case JUMP_IF_FALSE_OR_POP:
             case POP_JUMP_IF_FALSE:
             case POP_JUMP_IF_TRUE:
             case JUMP_ABSOLUTE:
