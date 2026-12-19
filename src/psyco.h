@@ -9,6 +9,7 @@
 #include <Python.h>
 #include <structmember.h>   /* for offsetof() */
 #include <stdint.h>
+#include <stdbool.h>
 
 typedef int8_t byte_t;
 typedef int16_t word_t;
@@ -108,16 +109,6 @@ EXTERNFN int psyco_fatal_error(char* msg, char* filename, int lineno);
 # define PSY_INLINE	__inline static
 #else
 # define PSY_INLINE	static
-#endif
-
-#ifndef bool
-typedef int bool;
-#endif
-#ifndef false
-# define false   0
-#endif
-#ifndef true
-# define true    1
 #endif
 
 #ifndef PyObject_TypeCheck

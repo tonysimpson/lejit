@@ -716,31 +716,31 @@ vinfo_t *psyco_generic_subscript(PsycoObject *po, vinfo_t *o, vinfo_t *key) {
 }
 
 DEFINEFN
-bool psyco_generic_ass_subscript(PsycoObject *po, vinfo_t *o, vinfo_t *key,
-                                 vinfo_t *value) {
+vinfo_t *psyco_generic_ass_subscript(PsycoObject *po, vinfo_t *o, vinfo_t *key,
+                                     vinfo_t *value) {
   /* see psyco_generic_subscript() for comments */
 
   /* TypeSwitch */
   PyTypeObject *ktp = Psyco_NeedType(po, key);
   if (ktp == NULL)
-    return false;
+    return NULL;
 
   if (PyType_TypeCheck(ktp, &PyLong_Type)) {
     bool result;
     vinfo_t *key_value = PsycoLong_AsLong(po, key);
     if (key_value == NULL)
-      return false;
+      return NULL;
     result = PsycoSequence_SetItem(po, o, key_value, value);
     vinfo_decref(key_value, po);
-    return result;
+    return result ? VINFO_OK : NULL;
   } else {
     char *vargs = (value != NULL) ? "vvv" : "vvl";
     PyTypeObject *tp = Psyco_NeedType(po, o);
     if (tp == NULL)
-      return false;
+      return NULL;
     extra_assert(tp->tp_as_mapping != NULL);
     extra_assert(tp->tp_as_mapping->mp_ass_subscript != NULL);
     return psyco_generic_call(po, tp->tp_as_mapping->mp_ass_subscript,
-                              CfCommonIntZeroOk, vargs, o, key, value) != NULL;
+                              CfCommonIntZeroOk, vargs, o, key, value);
   }
 }

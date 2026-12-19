@@ -177,7 +177,7 @@ vinfo_t* plist_item(PsycoObject* po, vinfo_t* a, vinfo_t* i)
 	return result;
 }
 
-static bool plist_ass_item(PsycoObject* po, vinfo_t* a, vinfo_t* i, vinfo_t* v)
+static vinfo_t* plist_ass_item(PsycoObject* po, vinfo_t* a, vinfo_t* i, vinfo_t* v)
 {
 	condition_code_t cc;
 	vinfo_t* vlen;
@@ -190,22 +190,22 @@ static bool plist_ass_item(PsycoObject* po, vinfo_t* a, vinfo_t* i, vinfo_t* v)
 		return psyco_generic_call(po, PyList_Type.tp_as_sequence->
 					  sq_ass_item,
 					  CfCommonIntZeroOk,
-					  "vvl", a, i, (long) NULL) != NULL;
+					  "vvl", a, i, (long) NULL);
 	}
 
 	vlen = psyco_get_field(po, a, VAR_size);
 	if (vlen == NULL)
-		return false;
+		return NULL;
 	
 	cc = integer_cmp(po, i, vlen, Py_GE|COMPARE_UNSIGNED);
         vinfo_decref(vlen, po);
 	if (cc == CC_ERROR)
-		return false;
+		return NULL;
 
 	if (runtime_condition_f(po, cc)) {
 		PycException_SetString(po, PyExc_IndexError,
 				       "list assignment index out of range");
-		return false;
+		return NULL;
 	}
         assert_nonneg(i);
 
@@ -217,12 +217,12 @@ static bool plist_ass_item(PsycoObject* po, vinfo_t* a, vinfo_t* i, vinfo_t* v)
 		vinfo_incref(v);
 		vinfo_setitem(po, a, VLIST_ITEMS +
 			      CompileTime_Get(i->source)->value, v);
-		return true;
+		return VINFO_OK;
 	}
 
 	ob_item = psyco_get_field(po, a, LIST_ob_item);
 	if (ob_item == NULL)
-		return false;
+		return NULL;
 
 	old_value = psyco_get_field_array(po, ob_item, LIST_itemsarray, i);
 	ok = (old_value != NULL) &&
@@ -232,7 +232,7 @@ static bool plist_ass_item(PsycoObject* po, vinfo_t* a, vinfo_t* i, vinfo_t* v)
 	if (ok) psyco_decref_v(po, old_value);
 	vinfo_xdecref(old_value, po);
 
-	return ok;
+	return ok ? VINFO_OK : NULL;
 }
 
 DEFINEFN

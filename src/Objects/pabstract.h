@@ -99,7 +99,7 @@ EXTERNFN vinfo_t* psyco_generic_immut_ob_size(PsycoObject* po, vinfo_t* vi);
 EXTERNFN vinfo_t* psyco_generic_mut_ob_size(PsycoObject* po, vinfo_t* vi);
 EXTERNFN vinfo_t* psyco_generic_subscript(PsycoObject* po, vinfo_t* o,
 					  vinfo_t* key);
-EXTERNFN bool psyco_generic_ass_subscript(PsycoObject* po, vinfo_t* o,
+EXTERNFN vinfo_t* psyco_generic_ass_subscript(PsycoObject* po, vinfo_t* o,
 					  vinfo_t* key, vinfo_t* value);
 
 
