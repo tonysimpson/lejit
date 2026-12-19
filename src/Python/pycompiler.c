@@ -688,12 +688,14 @@ static PyObject *raised_instance(PyObject *exc, const char *error) {
   return value;
 }
 
-/* raise */
-static void cimpl_reraise(void) {
+/* raise
+   Reraising doesn't add this line to the traceback, but a new error does */
+static void cimpl_reraise(PyCodeObject *code, PyObject *globals, int lasti) {
   PyObject *value = PyErr_GetHandledException();
-  if (value == NULL)
+  if (value == NULL) {
     PyErr_SetString(PyExc_RuntimeError, "No active exception to reraise");
-  else
+    cimpl_add_traceback(code, globals, lasti);
+  } else
     PyErr_SetRaisedException(value);
 }
 
@@ -1079,7 +1081,8 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
       case RAISE_VARARGS:
         switch (oparg) {
         case 0:
-          psyco_generic_call(po, cimpl_reraise, CfPyErrAlways, "");
+          psyco_generic_call(po, cimpl_reraise, CfPyErrAlways, "lvl", (long)co,
+                             LOC_GLOBALS, (long)po->pr.next_instr);
           break;
         case 1:
           psyco_generic_call(po, cimpl_raise, CfPyErrAlways, "vl", NTOP(1),
@@ -1766,8 +1769,10 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
 
     /* At this point, we got a real pseudo-exception. */
 
-    if (PycException_IsPython(po)) {
-      /* log traceback info for real Python exceptions */
+    if (PycException_IsPython(po) &&
+        !(opcode == RAISE_VARARGS && oparg == 0)) {
+      /* log traceback info for real Python exceptions;
+         cimpl_reraise() does its own */
       PsycoTraceBack_Here(po, po->pr.next_instr);
     }
 
