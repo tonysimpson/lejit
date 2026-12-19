@@ -99,8 +99,6 @@ void ni_trace_run_fail(PyCodeObject *co, char *reason) {}
 DEFINEFN
 void ni_trace_unify(PsycoObject *po, CodeBufferObject *match) {}
 #endif
-DEFINEVAR PyObject *PyExc_PsycoError;
-DEFINEVAR PyObject *CPsycoModule;
 DEFINEVAR PyObject *co_to_mp;
 DEFINEVAR PyObject *co_to_entry_point;
 
@@ -147,18 +145,7 @@ PyMODINIT_FUNC PyInit_lejit(void) {
       Py_DECREF(module);
       return NULL;
     }
-    PyExc_PsycoError = PyErr_NewException("lejit.error", NULL, NULL);
-    if (PyExc_PsycoError == NULL) {
-      Py_DECREF(module);
-      return NULL;
-    }
-    if (PyModule_AddObject(module, "error", PyExc_PsycoError)) {
-      Py_DECREF(PyExc_PsycoError);
-      Py_DECREF(module);
-      return NULL;
-    }
     initialize_all_files();
   }
-  CPsycoModule = module;
   return module;
 }

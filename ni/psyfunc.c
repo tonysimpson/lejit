@@ -406,43 +406,6 @@ pyerr:
 /***   PsycoFunctionObjects                                    ***/
 /***************************************************************/
 
-DEFINEFN
-PsycoFunctionObject *psyco_PsycoFunction_NewEx(PyCodeObject *code,
-                                               PyObject *globals,
-                                               PyObject *defaults, int rec) {
-  PsycoFunctionObject *result =
-      PyObject_GC_New(PsycoFunctionObject, &PsycoFunction_Type);
-  if (result != NULL) {
-    result->psy_code = code;
-    Py_INCREF(code);
-    result->psy_globals = globals;
-    Py_INCREF(globals);
-    result->psy_defaults = NULL;
-    result->psy_recursion = rec;
-    result->psy_fastcall = PyList_New(0);
-    PyObject_GC_Track(result);
-
-    if (result->psy_fastcall == NULL) {
-      Py_DECREF(result);
-      return NULL;
-    }
-
-    if (defaults != NULL) {
-      if (!PyTuple_Check(defaults)) {
-        Py_DECREF(result);
-        PyErr_SetString(PyExc_PsycoError, "Psyco proxies need a tuple "
-                                          "for default arguments");
-        return NULL;
-      }
-      if (PyTuple_GET_SIZE(defaults) > 0) {
-        result->psy_defaults = defaults;
-        Py_INCREF(defaults);
-      }
-    }
-  }
-  return result;
-}
-
 static void psycofunction_dealloc(PsycoFunctionObject *self) {
   PyObject_GC_UnTrack(self);
   Py_XDECREF(self->psy_fastcall);

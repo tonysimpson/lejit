@@ -658,12 +658,6 @@ static void mark_varying(PsycoObject* po, PyObject* key)
                 OUT_OF_MEMORY();
 }
 
-/* #define MISSING_OPCODE(opcode)					 */
-/* 	case opcode:						 */
-/* 		PycException_SetString(po, PyExc_PsycoError, */
-/* 				  "opcode '" #opcode "' not implemented"); */
-/* 		break */
-
 PyObject *psy_get_builtins(PyObject *globals) {
   static PyObject *minimal_builtins = NULL;
   PyObject *builtins;

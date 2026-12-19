@@ -152,8 +152,6 @@ typedef struct global_entries_s global_entries_t;  /* def in dispatcher.h */
 typedef struct mergepoint_s mergepoint_t;   /* defined in mergepoint.h */
 typedef struct stack_frame_info_s stack_frame_info_t; /* def in pycompiler.h */
 
-EXTERNVAR PyObject* PyExc_PsycoError;
-EXTERNVAR PyObject* CPsycoModule;
 EXTERNVAR PyObject* co_to_mp;
 EXTERNVAR PyObject* co_to_entry_point;
 
@@ -197,9 +195,6 @@ EXTERNFN void psyco_out_of_memory(char *filename, int lineno);
 
 /* Thread-specific state */
 EXTERNFN PyObject* psyco_thread_dict(void);
-
-/* Getting data from the _psyco module */
-EXTERNFN PyObject* need_cpsyco_obj(char* name);
 
 /* defined in dispatcher.c */
 EXTERNFN void PsycoObject_EmergencyCodeRoom(PsycoObject* po);
