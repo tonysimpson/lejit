@@ -15,21 +15,16 @@ from distutils.core import setup
 from distutils.extension import Extension
 
 ####################################################################
-# Override defaults using environment variables e.g. dev mode
-# install with debug trace points:
-# > NI_TRACE=1 pip install -e .
+# Settings for developing LeJIT, from the environment:
+# > LEJIT_DEV_TRACE=1 pip install -e .
 
-# Enable debugger trace points and compiler with debug options by 
-# setting to 1
-NI_TRACE = int(os.environ.get('NI_TRACE', 0))
-
-# Extra checks enable with 1
-ALL_CHECKS = int(os.environ.get('NI_ALL_CHECKS', 0))
+# LEJIT_DEV_TRACE=1: debugger trace points and extra checks
+LE_TRACE = ALL_CHECKS = int(os.environ.get('LEJIT_DEV_TRACE', 0))
 
 ####################################################################
 
 macros = [
-    ('NI_TRACE', str(NI_TRACE)),
+    ('LE_TRACE', str(LE_TRACE)),
     ('ALL_CHECKS', str(ALL_CHECKS)),
 ]
 
@@ -61,7 +56,7 @@ def find_sources(processor):
     result += glob.glob('./src/%s/*.c' % (processor,))
     return result
 
-if NI_TRACE:
+if LE_TRACE:
     extra_compile_args = ['-O0', '-g3', '-Wall', '-fno-stack-protector']
 else:
     extra_compile_args = ['-O3']

@@ -29,8 +29,8 @@ typedef int64_t qword_t;
 /***   Various customizable parameters (use your compilers'    ***/
 /***   option to override them, e.g. -DXXX=value in gcc)       ***/
 /* set to 0 to disable all debugging checks and output */
-#ifndef NI_TRACE
-#define NI_TRACE 0
+#ifndef LE_TRACE
+#define LE_TRACE 0
 #endif
 
 /* define to 1 for extra assert()'s */
@@ -187,7 +187,7 @@ EXTERNFN PyObject* psyco_thread_dict(void);
 /* defined in dispatcher.c */
 EXTERNFN void PsycoObject_EmergencyCodeRoom(PsycoObject* po);
 
-#if NI_TRACE
+#if LE_TRACE
 /* Calls hooked by nianalyser to collect compiler behaviour */
 EXTERNFN void ni_trace_begin_simple_code(code_t *code);
 EXTERNFN void ni_trace_end_simple_code(code_t *code);

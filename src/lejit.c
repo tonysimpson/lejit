@@ -45,7 +45,7 @@ void psyco_out_of_memory(char *filename, int lineno) {
   Py_FatalError(msg);
 }
 
-#if NI_TRACE
+#if LE_TRACE
 /**************************************************************
  * LeJIT Debug Trace hooks
  *************************************************************/
