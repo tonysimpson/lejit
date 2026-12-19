@@ -34,6 +34,33 @@ def test_add_different_types(run_compiled, a, b, expected):
     assert run_compiled(add, a, b) == expected
 
 
+@pytest.mark.parametrize("a, b", [(1.0, 0.0), (1.5, 0), (1, 0.0), (1, 0)])
+def test_divide_by_zero(run_compiled, a, b):
+    def divide(a, b):
+        return a / b
+
+    with pytest.raises(RuntimeError, match="ZeroDivisionError"):
+        run_compiled(divide, a, b)
+
+
+def test_divide_constant_by_zero(run_compiled):
+    def divide():
+        a = 1.0
+        b = 0.0
+        return a / b
+
+    with pytest.raises(RuntimeError, match="ZeroDivisionError"):
+        run_compiled(divide)
+
+
+@pytest.mark.parametrize("a, b, expected", [(7.5, 2.5, 3.0), (-1.0, 1.0, -1.0)])
+def test_divide(run_compiled, a, b, expected):
+    def divide(a, b):
+        return a / b
+
+    assert run_compiled(divide, a, b) == expected
+
+
 def test_result_of_minus_one_is_not_an_error(run_compiled):
     def weighted_sum(a, b):
         return a * 3.0 + b * 1.0
