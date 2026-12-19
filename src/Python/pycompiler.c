@@ -1,4 +1,5 @@
 #include "pycompiler.h"
+#include "../bytecode.h"
 #include "../codemanager.h"
 #include "../dispatcher.h"
 #include "../mergepoints.h"
@@ -302,8 +303,7 @@ static void cimpl_add_traceback(PyCodeObject *code, PyObject *globals,
     Py_DECREF(raised);
     return;
   }
-  f->f_frame->instr_ptr =
-      _PyFrame_GetBytecode(f->f_frame) + lasti / sizeof(_Py_CODEUNIT);
+  f->f_frame->instr_ptr = _PyCode_CODE(code) + lasti / CODE_UNIT;
   PyErr_SetRaisedException(raised);
   PyTraceBack_Here(f);
   Py_DECREF(f);
@@ -856,8 +856,7 @@ DEFINEFN
 code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
   /* 'stack_a' is the Python stack base pointer */
   vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
-  int opcode = 0; /* Current opcode */
-  int oparg = 0;  /* Current opcode argument, if any */
+  instruction_t instr;
   code_t *code1;
   int saved_rec_limit;
 
@@ -880,7 +879,7 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
   while (1) {
     /* 'co' is the code object we are interpreting/compiling */
     PyCodeObject *co = po->pr.co;
-    unsigned char *bytecode = (unsigned char *)PyBytes_AS_STRING(co->co_code);
+    const unsigned char *bytecode = get_bytecode(co);
     vinfo_t *u, *v, /* temporary objects    */
         *w, *x;     /* popped off the stack */
     condition_code_t cc;
@@ -903,10 +902,8 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
                                       case of an opcode that cannot set
                                       run-time conditions */
 
-
-      opcode = bytecode[next_instr++];
-      oparg = bytecode[next_instr++];
-    dispatch_opcode:
+      instr = read_instruction(bytecode, next_instr);
+      next_instr = instr.next;
 
       /* Main switch on opcode */
 
@@ -924,7 +921,7 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
          Python code objects using a bytecode instruction not listed
          in mergepoints.c are never Psyco-ified. */
 
-      switch (opcode) {
+      switch (instr.opcode) {
 
         /* case STOP_CODE: this is an error! */
 
@@ -1029,7 +1026,7 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
 
       case LIST_APPEND:
         w = NTOP(1);
-        v = NTOP(oparg + 1);
+        v = NTOP(instr.oparg + 1);
         if (!PsycoList_Append(po, v, w))
           break;
         POP_DECREF();
@@ -1079,7 +1076,7 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
         goto fine;
 
       case RAISE_VARARGS:
-        switch (oparg) {
+        switch (instr.oparg) {
         case 0:
           psyco_generic_call(po, cimpl_reraise, CfPyErrAlways, "lvl", (long)co,
                              LOC_GLOBALS, (long)po->pr.next_instr);
@@ -1136,7 +1133,7 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
         if (PyType_TypeCheck(vtp, &PyTuple_Type)) {
           /* shortcut: is this a virtual tuple?
                        of the correct length? */
-          if (PsycoTuple_Load(v) != oparg) {
+          if (PsycoTuple_Load(v) != instr.oparg) {
 
             /* No, fall back to the default path:
                load the size, compare it with oparg,
@@ -1148,7 +1145,7 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
               break;
 
             /* check the size */
-            cc = integer_cmp_i(po, vsize, oparg, Py_NE);
+            cc = integer_cmp_i(po, vsize, instr.oparg, Py_NE);
             if (cc == CC_ERROR)
               break;
             if (runtime_condition_f(po, cc)) {
@@ -1158,7 +1155,7 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
             }
 
             /* make sure the tuple data is loaded */
-            for (i = oparg; i--;) {
+            for (i = instr.oparg; i--;) {
               w = psyco_get_nth_const(po, v, TUPLE_ob_item, i);
               if (w == NULL)
                 break;
@@ -1168,7 +1165,7 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
           }
           /* copy the tuple items into the stack */
           POP(v);
-          for (i = oparg; i--;) {
+          for (i = instr.oparg; i--;) {
             w = PsycoTuple_GET_ITEM(v, i);
             vinfo_incref(w);
             PUSH(w);
@@ -1186,14 +1183,14 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
           cimpl_unpack = cimpl_unpack_iterable;
 
         {
-          vinfo_array_t *array = array_new(oparg);
+          vinfo_array_t *array = array_new(instr.oparg);
           if (!psyco_generic_call(po, cimpl_unpack, CfCommonIntZeroOk, "vlA", v,
-                                  oparg, array)) {
+                                  instr.oparg, array)) {
             array_release(array);
             break;
           }
           POP_DECREF();
-          for (i = oparg; i--;)
+          for (i = instr.oparg; i--;)
             PUSH(array->items[i]);
           array_release(array);
           goto fine;
@@ -1202,7 +1199,7 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
 
       case STORE_ATTR: {
         bool ok;
-        w = vinfo_new(CompileTime_New(((long)GETNAMEV(oparg))));
+        w = vinfo_new(CompileTime_New(((long)GETNAMEV(instr.oparg))));
         ok = PsycoObject_SetAttr(po, TOP(), w, NTOP(2)); /* v.w = u */
         vinfo_decref(w, po);
         if (!ok)
@@ -1214,7 +1211,7 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
 
       case DELETE_ATTR: {
         bool ok;
-        w = vinfo_new(CompileTime_New(((long)GETNAMEV(oparg))));
+        w = vinfo_new(CompileTime_New(((long)GETNAMEV(instr.oparg))));
         ok = PsycoObject_SetAttr(po, TOP(), w, NULL); /* del v.w */
         vinfo_decref(w, po);
         if (!ok)
@@ -1229,7 +1226,7 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
            f_locals == f_globals */
         /* fall through */
       case STORE_GLOBAL: {
-        PyObject *w = GETNAMEV(oparg);
+        PyObject *w = GETNAMEV(instr.oparg);
         mark_varying(po, w);
         if (!psyco_generic_call(po, PyDict_SetItem, CfCommonIntZeroOk, "vlv",
                                 LOC_GLOBALS, w, TOP()))
@@ -1244,7 +1241,7 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
            f_locals == f_globals */
         /* fall through */
       case DELETE_GLOBAL: {
-        PyObject *w = GETNAMEV(oparg);
+        PyObject *w = GETNAMEV(instr.oparg);
         mark_varying(po, w);
         if (runtime_NON_NULL_f(po, psyco_generic_call(po, PyDict_DelItem,
                                                       CfReturnTypeInt, "vl",
@@ -1258,7 +1255,7 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
 
       case LOAD_CONST:
         /* reference borrowed from the code object */
-        v = vinfo_new(CompileTime_New((long)GETCONST(oparg)));
+        v = vinfo_new(CompileTime_New((long)GETCONST(instr.oparg)));
         PUSH(v);
         goto fine;
 
@@ -1268,7 +1265,7 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
            f_locals == f_globals */
         /* fall through */
       case LOAD_GLOBAL: {
-        PyObject *namev = GETNAMEV(oparg);
+        PyObject *namev = GETNAMEV(instr.oparg);
         /* XXX tony: Add back a fast implementation of this for the case when
           globals is known at compile-time.
 
@@ -1292,13 +1289,13 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
       }
 
       case LOAD_FAST:
-        x = GETLOCAL(oparg);
+        x = GETLOCAL(instr.oparg);
         /* a local variable can only be unbound if its
            value is known to be (PyObject*)NULL. A run-time
            or virtual value is always non-NULL. */
         if (psyco_knowntobe(x, 0)) {
           PyObject *namev;
-          namev = PyTuple_GET_ITEM(co->co_localsplusnames, oparg);
+          namev = PyTuple_GET_ITEM(co->co_localsplusnames, instr.oparg);
           PycException_SetFormat(po, PyExc_UnboundLocalError,
                                  UNBOUNDLOCAL_ERROR_MSG,
                                  PyUnicode_AsUTF8(namev));
@@ -1310,17 +1307,17 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
 
       case STORE_FAST:
         POP(v);
-        SETLOCAL(oparg, v);
+        SETLOCAL(instr.oparg, v);
         goto fine;
 
       case DELETE_FAST:
-        x = GETLOCAL(oparg);
+        x = GETLOCAL(instr.oparg);
         /* a local variable can only be unbound if its
            value is known to be (PyObject*)NULL. A run-time
            or virtual value is always non-NULL. */
         if (psyco_knowntobe(x, 0)) {
           PyObject *namev;
-          namev = PyTuple_GET_ITEM(co->co_localsplusnames, oparg);
+          namev = PyTuple_GET_ITEM(co->co_localsplusnames, instr.oparg);
           PycException_SetFormat(po, PyExc_UnboundLocalError,
                                  UNBOUNDLOCAL_ERROR_MSG,
                                  PyUnicode_AsUTF8(namev));
@@ -1328,7 +1325,7 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
         }
 
         u = psyco_vi_Zero();
-        SETLOCAL(oparg, u);
+        SETLOCAL(instr.oparg, u);
         goto fine;
 
         /*MISSING_OPCODE(LOAD_CLOSURE);
@@ -1336,23 +1333,23 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
           MISSING_OPCODE(STORE_DEREF);*/
 
       case BUILD_TUPLE:
-        v = PsycoTuple_New(oparg, STACK_POINTER() - oparg);
-        while (oparg--)
+        v = PsycoTuple_New(instr.oparg, STACK_POINTER() - instr.oparg);
+        while (instr.oparg--)
           POP_DECREF();
         PUSH(v);
         goto fine;
 
       case BUILD_LIST:
-        v = PsycoList_New(po, oparg, STACK_POINTER() - oparg);
+        v = PsycoList_New(po, instr.oparg, STACK_POINTER() - instr.oparg);
         if (v == NULL)
           break;
-        while (oparg--)
+        while (instr.oparg--)
           POP_DECREF();
         PUSH(v);
         goto fine;
 
       case BUILD_MAP:
-        v = PsycoDict_NewPresized(po, oparg);
+        v = PsycoDict_NewPresized(po, instr.oparg);
         if (v == NULL)
           break;
         PUSH(v);
@@ -1374,7 +1371,7 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
       case MAP_ADD:
         w = NTOP(1);                         /* key */
         u = NTOP(2);                         /* value */
-        v = NTOP(2 + oparg);                 /* dict */
+        v = NTOP(2 + instr.oparg);                 /* dict */
         if (!PsycoDict_SetItem(po, v, w, u)) /* v[w] = u */
           break;
         POP_DECREF();
@@ -1386,7 +1383,7 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
           MISSING_OPCODE(SET_ADD);*/
 
       case LOAD_ATTR:
-        w = vinfo_new(CompileTime_New(((long)GETNAMEV(oparg))));
+        w = vinfo_new(CompileTime_New(((long)GETNAMEV(instr.oparg))));
         x = PsycoObject_GetAttr(po, TOP(), w); /* v.w */
         vinfo_decref(w, po);
         if (x == NULL)
@@ -1399,7 +1396,7 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
         condition_code_t cc = CC_ERROR;
         w = TOP();
         v = NTOP(2);
-        switch (oparg) {
+        switch (instr.oparg) {
 
         case PyCmp_IS: /* pointer comparison */
           cc = integer_cmp(po, v, w, Py_EQ);
@@ -1413,7 +1410,7 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
         case PyCmp_NOT_IN:
           x = PsycoSequence_Contains(po, w, v);
           cc = integer_NON_NULL(po, x);
-          if (oparg == PyCmp_NOT_IN && cc != CC_ERROR)
+          if (instr.oparg == PyCmp_NOT_IN && cc != CC_ERROR)
             cc = INVERT_CC(cc);
           break;
 
@@ -1424,7 +1421,7 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
           break;
 
         default:
-          x = PsycoObject_RichCompare(po, v, w, oparg);
+          x = PsycoObject_RichCompare(po, v, w, instr.oparg);
           goto compare_done;
         }
 
@@ -1444,7 +1441,7 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
       }
 
       case IMPORT_NAME: {
-        PyObject *w = GETNAMEV(oparg);
+        PyObject *w = GETNAMEV(instr.oparg);
 #if !VERYCONVOLUTED_IMPORT_NAME /* Python < 2.5 */
         x = psyco_generic_call(po, cimpl_import_name, CfCommonNewRefPyObject,
                                "vlv", LOC_GLOBALS, w, TOP());
@@ -1480,7 +1477,7 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
       }
 
       case IMPORT_FROM: {
-        PyObject *name = GETNAMEV(oparg);
+        PyObject *name = GETNAMEV(instr.oparg);
         w = vinfo_new(CompileTime_New(((long)name)));
         v = TOP();
         x = PsycoObject_GetAttr(po, v, w);
@@ -1502,7 +1499,7 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
       }
 
       case JUMP_FORWARD:
-        JUMPBY(oparg);
+        JUMPBY(instr.oparg);
         mp = psyco_next_merge_point(po->pr.merge_points, next_instr);
         goto fine;
 
@@ -1524,21 +1521,23 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
         if (cc == CC_ERROR)
           break;
 #if HAVE_NEXT_INSTR_POP
-        if (opcode == JUMP_IF_FALSE_OR_POP || opcode == POP_JUMP_IF_FALSE)
+        if (instr.opcode == JUMP_IF_FALSE_OR_POP ||
+            instr.opcode == POP_JUMP_IF_FALSE)
 #else
-        if (opcode == JUMP_IF_FALSE)
+        if (instr.opcode == JUMP_IF_FALSE)
 #endif
           cc = INVERT_CC(cc);
         if ((int)cc < CC_TOTAL) {
           /* compile the beginning of the "if true" path */
           int current_instr = next_instr;
 #if HAVE_NEXT_INSTR_POP
-          JUMPTO(oparg);
+          JUMPTO(instr.oparg);
           /* this is the case where we jump */
-          if (opcode == POP_JUMP_IF_FALSE || opcode == POP_JUMP_IF_TRUE)
+          if (instr.opcode == POP_JUMP_IF_FALSE ||
+              instr.opcode == POP_JUMP_IF_TRUE)
             next_instr |= NEXT_INSTR_POP;
 #else
-          JUMPBY(oparg);
+          JUMPBY(instr.oparg);
 #endif
           SAVE_NEXT_INSTR(next_instr);
           psyco_compile_cond(
@@ -1546,12 +1545,13 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
           next_instr = current_instr;
         } else if (cc == CC_ALWAYS_TRUE) {
 #if HAVE_NEXT_INSTR_POP
-          JUMPTO(oparg); /* always jump */
+          JUMPTO(instr.oparg); /* always jump */
           /* this is the case where we jump */
-          if (opcode == POP_JUMP_IF_FALSE || opcode == POP_JUMP_IF_TRUE)
+          if (instr.opcode == POP_JUMP_IF_FALSE ||
+              instr.opcode == POP_JUMP_IF_TRUE)
             POP_DECREF();
 #else
-          JUMPBY(oparg); /* always jump */
+          JUMPBY(instr.oparg); /* always jump */
 #endif
           mp = psyco_next_merge_point(po->pr.merge_points, next_instr);
           goto fine;
@@ -1564,7 +1564,7 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
         goto fine;
 
       case JUMP_ABSOLUTE:
-        JUMPTO(oparg);
+        JUMPTO(instr.oparg);
         mp = psyco_next_merge_point(po->pr.merge_points, next_instr);
         goto fine;
 
@@ -1590,7 +1590,7 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
             /* iterator ended normally */
             PycException_Clear(po);
             POP_DECREF();
-            JUMPBY(oparg);
+            JUMPBY(instr.oparg);
             mp = psyco_next_merge_point(po->pr.merge_points, next_instr);
           } else
             break; /* any other exception, or error in
@@ -1601,7 +1601,7 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
       case CALL_FUNCTION:
       case CALL_FUNCTION_KW: {
         int i, stack_to_pop;
-        x = psyco_ext_do_calls(po, opcode, oparg, STACK_POINTER(),
+        x = psyco_ext_do_calls(po, instr.opcode, instr.oparg, STACK_POINTER(),
                                &stack_to_pop);
         if (x == NULL)
           break;
@@ -1621,22 +1621,22 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
         POP_DECREF();
         if (x == NULL)
           break;
-        if (oparg & 0x08) {
+        if (instr.oparg & 0x08) {
           POP(x->array->items[iFUNC_CLOSURE]);
           if(!psyco_forking(po, x->array->items[iFUNC_CLOSURE]->array)) 
             break;
         }
-        if (oparg & 0x04) {
+        if (instr.oparg & 0x04) {
           POP(x->array->items[iFUNC_ANNOTATIONS]);
           if(!psyco_forking(po, x->array->items[iFUNC_ANNOTATIONS]->array)) 
             break;
         }
-        if (oparg & 0x02) {
+        if (instr.oparg & 0x02) {
           POP(x->array->items[iFUNC_KWDEFAULTS]);
           if(!psyco_forking(po, x->array->items[iFUNC_KWDEFAULTS]->array)) 
             break;
         }
-        if (oparg & 0x01) {
+        if (instr.oparg & 0x01) {
           POP(x->array->items[iFUNC_DEFAULTS]);
           if(!psyco_forking(po, x->array->items[iFUNC_DEFAULTS]->array)) 
             break;
@@ -1646,7 +1646,7 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
         goto fine;
 
       case BUILD_SLICE:
-        if (oparg == 3) {
+        if (instr.oparg == 3) {
           w = NTOP(1);
           v = NTOP(2);
           u = NTOP(3);
@@ -1657,25 +1657,20 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
         }
         x = psyco_generic_call(po, PySlice_New, CfCommonNewRefPyObject, "vvv",
                                u, v, w);
-        if (oparg != 3)
+        if (instr.oparg != 3)
           vinfo_decref(w, po);
         if (x == NULL)
           break;
         Psyco_AssertType(po, x, &PySlice_Type);
-        if (oparg == 3)
+        if (instr.oparg == 3)
           POP_DECREF(); /* w */
         POP_DECREF();   /* v */
         POP_DECREF();   /* u */
         PUSH(x);
         goto fine;
 
-      case EXTENDED_ARG:
-        opcode = bytecode[next_instr++];
-        oparg = oparg << 8 | bytecode[next_instr++];;
-        goto dispatch_opcode;
-
       default:
-        fprintf(stderr, "XXX opcode: %d\n", opcode);
+        fprintf(stderr, "XXX opcode: %d\n", instr.opcode);
         Py_FatalError("unknown opcode");
 
       } /* switch (opcode) */
@@ -1770,7 +1765,7 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
     /* At this point, we got a real pseudo-exception. */
 
     if (PycException_IsPython(po) &&
-        !(opcode == RAISE_VARARGS && oparg == 0)) {
+        !(instr.opcode == RAISE_VARARGS && instr.oparg == 0)) {
       /* log traceback info for real Python exceptions;
          cimpl_reraise() does its own */
       PsycoTraceBack_Here(po, po->pr.next_instr);

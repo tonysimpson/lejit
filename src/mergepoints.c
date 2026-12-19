@@ -1,4 +1,5 @@
 #include "mergepoints.h"
+#include "bytecode.h"
 #include <Python.h>
 #include "Python/pycinternal.h"
 #include "vcompiler.h"
@@ -19,94 +20,54 @@ report_destructor(PyObject *capsule)
     PyMem_Free(PyCapsule_GetPointer(capsule, NULL));
 }
 
-#define NEXTOPARG()                      \
-    do {                                 \
-        _Py_CODEUNIT word = *next_instr; \
-        opcode = _Py_OPCODE(word);       \
-        oparg = _Py_OPARG(word);         \
-        next_instr++;                    \
-    } while (0)
-
-#define _ENTER_INC(loc)             \
-    do {                            \
-        if (entry_count[loc] < 8) { \
-            entry_count[loc]++;     \
-        }                           \
-    } while (0)
-
-#define ENTER_NEXT()                       \
-    do {                                   \
-        _ENTER_INC(entry_count_index + 1); \
-    } while (0)
-
-#define ENTER_JUMP_TO(target)   \
-    do {                        \
-        _ENTER_INC(target / 2); \
-    } while (0)
-
-#define MP_HERE()                           \
-    do {                                    \
-        entry_count[entry_count_index] = 8; \
-    } while (0)
+/* count one more way of reaching 'pos' */
+static void
+add_entry(unsigned char *entry_count, int pos)
+{
+    if (entry_count[pos] < 8)
+        entry_count[pos]++;
+}
 
 static co_report_t *
 _find_merge_points(PyCodeObject *co)
 {
-    const _Py_CODEUNIT *next_instr;
-    int opcode; /* Current opcode */
-    int oparg;  /* Current opcode argument, if any */
-    const _Py_CODEUNIT *first_instr;
-    const _Py_CODEUNIT *instr_end;
+    const unsigned char *bytecode = get_bytecode(co);
+    int size = get_bytecode_size(co);
+    int pos;
+    instruction_t instr;
     Py_ssize_t mergepoint_count = 0;
     Py_ssize_t mergepoint_index = 0;
     co_report_t *report;
-    Py_ssize_t entry_count_index = -1;
-    Py_ssize_t entry_count_len =
-        (PyBytes_Size(co->co_code) / sizeof(_Py_CODEUNIT)) + 1;
-    unsigned char entry_count[entry_count_len];
-    memset(entry_count, 0, entry_count_len);
-
-    first_instr = (_Py_CODEUNIT *)PyBytes_AS_STRING(co->co_code);
-    next_instr = first_instr;
-    instr_end =
-        first_instr + (PyBytes_Size(co->co_code) / sizeof(_Py_CODEUNIT));
+    unsigned char entry_count[size + 1]; /* by position */
+    memset(entry_count, 0, sizeof(entry_count));
 
     entry_count[0] = 2; /* start of code is always a merge point */
-    for (; next_instr < instr_end;) {
-        NEXTOPARG();
-    dispatch_opcode:
-        entry_count_index++;
-        switch (opcode) {
-            case EXTENDED_ARG: {
-                int oldoparg = oparg;
-                NEXTOPARG();
-                oparg |= oldoparg << 8;
-                ENTER_NEXT();
-                goto dispatch_opcode;
-            }
+    for (pos = 0; pos < size; pos = instr.next) {
+        instr = read_instruction(bytecode, pos);
+        switch (instr.opcode) {
             case RETURN_VALUE:
                 break;
             case JUMP_ABSOLUTE:
-                ENTER_JUMP_TO(oparg);
+                add_entry(entry_count, instr.oparg);
                 break;
             case POP_JUMP_IF_FALSE:
-                ENTER_JUMP_TO(oparg);
-                ENTER_NEXT();
+                add_entry(entry_count, instr.oparg);
+                add_entry(entry_count, instr.next);
                 break;
             default:
-                MP_HERE(); /* XXX tony: we only need MPs where we might
-                              respawn/reenter need to tie this with pycompiler
-                              and make effecient. Just making everything a
-                              mergepoints works but I think it causes lots of
-                              unnecessary reentry points to be written.
-                               */
-                ENTER_NEXT();
+                /* XXX tony: we only need MPs where we might
+                   respawn/reenter need to tie this with pycompiler
+                   and make effecient. Just making everything a
+                   mergepoints works but I think it causes lots of
+                   unnecessary reentry points to be written.
+                 */
+                entry_count[pos] = 8;
+                add_entry(entry_count, instr.next);
         }
     }
 
-    for (entry_count_index = 0; entry_count_index < entry_count_len;
-         entry_count_index++) {
-        if (entry_count[entry_count_index] > 1) {
+    for (pos = 0; pos <= size; pos++) {
+        if (entry_count[pos] > 1) {
             mergepoint_count++;
         }
     }
@@ -115,11 +76,9 @@ _find_merge_points(PyCodeObject *co)
         sizeof(co_report_t) + (sizeof(mergepoint_t) * mergepoint_count));
     report->flags = mergepoint_count == 1 ? MP_FLAGS_INLINABLE : 0;
     report->mergepoint_count = mergepoint_count;
-    for (entry_count_index = 0; entry_count_index < entry_count_len;
-         entry_count_index++) {
-        if (entry_count[entry_count_index] > 1) {
-            report->mergepoints[mergepoint_index].bytecode_position =
-                entry_count_index * 2;
+    for (pos = 0; pos <= size; pos++) {
+        if (entry_count[pos] > 1) {
+            report->mergepoints[mergepoint_index].bytecode_position = pos;
             report->mergepoints[mergepoint_index].entries.fatlist =
                 PyList_New(0);
             mergepoint_index++;
@@ -133,10 +92,10 @@ _find_merge_points(PyCodeObject *co)
 static PyObject *
 _build_merge_points(PyCodeObject *co, int module)
 {
-    const _Py_CODEUNIT *next_instr;
-    int opcode; /* Current opcode */
-    const _Py_CODEUNIT *first_instr;
-    const _Py_CODEUNIT *instr_end;
+    const unsigned char *bytecode = get_bytecode(co);
+    int size = get_bytecode_size(co);
+    int pos;
+    instruction_t instr;
     co_report_t *report;
 
     /* XXX tony: all these not supported/buggy currently */
@@ -150,15 +109,9 @@ _build_merge_points(PyCodeObject *co, int module)
         goto not_ok;
     }
 
-    first_instr = (_Py_CODEUNIT *)PyBytes_AS_STRING(co->co_code);
-    next_instr = first_instr;
-    instr_end =
-        first_instr + (PyBytes_Size(co->co_code) / sizeof(_Py_CODEUNIT));
-
-    for (; next_instr < instr_end; next_instr++) {
-        opcode = _Py_OPCODE(*next_instr);
-
-        switch (opcode) {
+    for (pos = 0; pos < size; pos = instr.next) {
+        instr = read_instruction(bytecode, pos);
+        switch (instr.opcode) {
             case POP_TOP:
             case ROT_TWO:
             case ROT_THREE:
@@ -234,10 +187,8 @@ _build_merge_points(PyCodeObject *co, int module)
             case CALL_FUNCTION:
             case MAKE_FUNCTION:
             case BUILD_SLICE:
-            case EXTENDED_ARG:
                 continue;
             default:
-                //printf("Not ok %s %d\n", PyUnicode_AsUTF8(co->co_name), opcode);
                 goto not_ok;
         }
     }
@@ -246,9 +197,6 @@ _build_merge_points(PyCodeObject *co, int module)
 
     return PyCapsule_New(report, NULL, report_destructor);
 not_ok:
-
-    /*printf("Unsupported bytecode %d for %s\n", opcode,
-           PyUnicode_AsUTF8(co->co_name));*/
     Py_RETURN_NONE;
 }
 
