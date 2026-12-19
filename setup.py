@@ -2,12 +2,15 @@
 import os
 import platform
 import sys
+import sysconfig
 from glob import glob
 
 from setuptools import Extension, setup
 
 if not sys.platform.startswith("linux") or platform.machine() != "x86_64":
     sys.exit("LeJIT only supports x86-64 Linux")
+if sysconfig.get_config_var("Py_GIL_DISABLED"):
+    sys.exit("LeJIT doesn't support free-threaded Python")
 
 # LEJIT_DEV_TRACE=1 builds with debugger trace points and extra checks
 TRACE = os.environ.get("LEJIT_DEV_TRACE") == "1"
