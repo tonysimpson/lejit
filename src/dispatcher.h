@@ -20,22 +20,15 @@
    psyco_prepare_respawn(). Be careful, there are a lot of such
    snapshots around in memory; keep them as small as possible.
 
-   The first implementation (with VLOCALS_OPC=0) stores a copy
-   of the CompilerState vlocals. So does the second implementation
-   (VLOCALS_OPC=1), but it compresses the copy into a very compact
+   The CompilerState vlocals are compressed into a very compact
    pseudo-code. */
-#define VLOCALS_OPC  1
 
 struct CompilerSnapshot_s {
   union {
     int fz_stack_depth;
     struct respawn_s* respawning;
   } fz_stuff;
-#if VLOCALS_OPC
   Source* fz_vlocals_opc;     /* compact pseudo-code copy */
-#else
-  vinfo_array_t* fz_vlocals;       /* verbatim copy */
-#endif
   PROCESSOR_SNAPSHOT_FIELDS
   short fz_respawned_cnt;
   CodeBufferObject* fz_respawned_from;
@@ -49,11 +42,7 @@ PSY_INLINE void CompilerSnapshot_MarkNew(CompilerSnapshot* snapshot) {
 	snapshot->fz_respawned_from = NULL;
 }
 PSY_INLINE void CompilerSnapshot_MarkUnused(CompilerSnapshot* snapshot) {
-#if VLOCALS_OPC
 	snapshot->fz_vlocals_opc = NULL;
-#else
-	snapshot->fz_vlocals = NullArray;
-#endif
 	snapshot->fz_pyc_data = NULL;
 }
 EXTERNFN void CompilerSnapshot_Build(CompilerSnapshot* snapshot, CompilerState* state);

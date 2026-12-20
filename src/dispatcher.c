@@ -12,86 +12,6 @@
 /***                       Snapshots                           ***/
 /***************************************************************/
 
-#if !VLOCALS_OPC
-
-/* Store-by-copy: this implementation is kept around for reference.
-   See the "!VLOCALS_OPC" version of compatible_array().
-*/
-
-PSY_INLINE void fz_build(CompilerSnapshot *snapshot, vinfo_array_t *aa) {
-  snapshot->fz_vlocals = array_new(aa->count);
-  duplicate_array(snapshot->fz_vlocals, aa);
-}
-
-PSY_INLINE void fz_unfreeze(vinfo_array_t *aa, CompilerSnapshot *snapshot) {
-  assert_cleared_tmp_marks(snapshot->fz_vlocals);
-  duplicate_array(aa, snapshot->fz_vlocals);
-  clear_tmp_marks(snapshot->fz_vlocals);
-}
-
-PSY_INLINE void fz_release(CompilerSnapshot *snapshot) {
-  array_delete(snapshot->fz_vlocals, NULL);
-}
-
-/* invariant: all snapshot.fz_vlocals in the fatlist have
-   all their 'tmp' fields set to NULL. */
-PSY_INLINE void fz_check_invariant(CompilerSnapshot *snapshot) {
-  assert_cleared_tmp_marks(snapshot->fz_vlocals);
-}
-
-PSY_INLINE void fz_restore_invariant(CompilerSnapshot *snapshot) {
-  clear_tmp_marks(snapshot->fz_vlocals);
-}
-
-PSY_INLINE int fz_top_array_count(CompilerSnapshot *snapshot) {
-  return snapshot->fz_vlocals->count;
-}
-
-static void fz_find_rt1(vinfo_array_t *bb, fz_find_fn callback, void *extra,
-                        bool clear
-#if ALL_CHECKS
-                        ,
-                        vinfo_array_t *aa
-#endif
-) {
-  int i = bb->count;
-  while (i--) {
-    vinfo_t *b = bb->items[i];
-    if (b != NULL && b->tmp != NULL) {
-#if ALL_CHECKS
-      extra_assert(i < aa->count);
-      if (is_runtime(b->source))
-        extra_assert(aa->items[i] == b->tmp);
-#endif
-      if (is_runtime(b->source))
-        (*callback)(b->tmp, b->source, extra);
-      if (clear)
-        b->tmp = NULL; /* don't consider the same 'b' more than once */
-      if (b->array != NullArray)
-        fz_find_rt1(b->array, callback, extra, clear
-#if ALL_CHECKS
-                    ,
-                    aa->items[i]->array
-#endif
-        );
-    }
-  }
-}
-
-DEFINEFN void fz_find_runtimes(vinfo_array_t *aa, CompilerSnapshot *snapshot,
-                               fz_find_fn callback, void *extra, bool clear) {
-  fz_find_rt1(snapshot->fz_vlocals, callback, extra, clear
-#if ALL_CHECKS
-              ,
-              aa
-#endif
-  );
-}
-
-#else /* if VLOCALS_OPC */
-
-#define COMPRESS_COMPILETIME_SUBITEMS 0
-
 struct vcilink_s {
   int time;
   union {
@@ -172,39 +92,6 @@ PSY_INLINE void fz_putopc(int opc) {
   *--cmpinternal.buf_opc = opc;
 }
 
-#if COMPRESS_COMPILETIME_SUBITEMS
-static void fz_compress(vinfo_array_t *aa, bool nolinks) {
-  int i;
-  int length = aa->count;
-  /*while (length > 0 && aa->items[length-1] == NULL)
-    length--;  ---- invalid optimization ---- */
-  for (i = 0; i < length; i++) {
-    vinfo_t *a = aa->items[i];
-    if (a == NULL) {
-      fz_putopc(FZ_OPC_NULL); /* emit FZ_OPC_NULL */
-    } else if (a->tmp != NULL) {
-      int prevcounter = (int)a->tmp; /* already seen, emit a link */
-      fz_putopc(FZ_OPC_LINK - (cmpinternal.tmp_counter - prevcounter));
-    } else {
-      bool nosublinks = nolinks;
-      int length;
-      Source arg = a->source;
-      if (is_compiletime(arg)) {
-        sk_incref(CompileTime_Get(arg));
-        nosublinks = true;
-      }
-      ++cmpinternal.tmp_counter;
-      if (!nolinks)
-        a->tmp = (vinfo_t *)cmpinternal.tmp_counter;
-      length = a->array->count;
-      if (length) /* avoid recursive call if unneeded */
-        fz_compress(a->array, nosublinks); /* store the subarray */
-      fz_putarg(a->source);                /* store the 'source' field */
-      fz_putopc(length); /* store the length of the subarray */
-    }
-  }
-}
-#else  /* !COMPRESS_COMPILETIME_SUBITEMS */
 static void fz_compress(vinfo_array_t *aa) {
   int i;
   int length = aa->count;
@@ -235,7 +122,6 @@ static void fz_compress(vinfo_array_t *aa) {
     }
   }
 }
-#endif /* COMPRESS_COMPILETIME_SUBITEMS */
 /* Compression note: if we implement sharing of common initial segments
    (which could save another 50% memory) we get better results by storing
    the 'source' field *before* its sub-array. This will complicate
@@ -359,11 +245,7 @@ PSY_INLINE void fz_build(CompilerSnapshot *snapshot, vinfo_array_t *aa) {
   cmpinternal.buf_args = (Source *)cmpinternal.buf_begin;
   cmpinternal.tmp_counter = 0;
   clear_tmp_marks(aa);
-#if COMPRESS_COMPILETIME_SUBITEMS
-  fz_compress(aa, false);
-#else
   fz_compress(aa);
-#endif
   fz_putopc(aa->count);
   opc_size = cmpinternal.buf_end - cmpinternal.buf_opc;
   arg_size = ((signed char *)cmpinternal.buf_args) - cmpinternal.buf_begin;
@@ -404,11 +286,6 @@ PSY_INLINE void fz_release(CompilerSnapshot *snapshot) {
   }
 }
 
-PSY_INLINE void fz_check_invariant(CompilerSnapshot *snapshot) {}
-
-PSY_INLINE void fz_restore_invariant(CompilerSnapshot *snapshot) {}
-
-#endif /* VLOCALS_OPC */
 
 /***************************************************************/
 
@@ -716,215 +593,16 @@ void CompilerState_EmergencyCodeRoom(CompilerState *state) {
 
 /*****************************************************************/
 
-#if !VLOCALS_OPC
-
-/* This implementation should probably not be used any more, but it
-   is kept around for reference. Once you understand the comparison
-   algorithm below you can read its more obscure implementation of
-   the VLOCALS_OPC case.
-*/
-static bool compatible_array(vinfo_array_t *aa, vinfo_array_t *bb,
-                             vinfo_array_t **result) {
-  /* 'aa' is the array from the live CompilerState. 'bb' is from the snapshop.
-     Test for compatibility. More precisely, it must be allowable for the
-     living state 'aa' to jump back to the code already produced for the
-     state 'bb'. There might be more information in 'aa' than in 'bb' (which
-     will then just be discarded), but the converse is not allowable.
-     Moreover, if two slots in the arrays point to the same vinfo_t in 'bb',
-     they must also do so in 'aa' because the code compiled from 'bb' might
-     have used this fact. Conversely, shared pointers in 'aa' need *not* be
-     shared any more in 'bb'.
-
-     The sharing rule only applies to run-time values: for compile-time and
-     virtual-time values, being shared or not is irrelevant to the compilation
-     process.
-
-     Return value of compatible_array(): false if incompatible, otherwise
-     fills the 'result' array with the variables to un-promote.
-  */
-  int i;
-  int count = bb->count;
-  if (aa->count != count) {
-    if (aa->count < count) /* array too short; ok only if the extra items */
-    {                      /*   in 'bb' are all NULL.                     */
-      for (i = aa->count; i < count; i++)
-        if (bb->items[i] != NULL)
-          return false; /* differs */
-      count = aa->count;
-    } else /* array too long */
-    {
-#if 0
-          /* the extra items in 'aa' must pass the test (b == NULL) below. */
-          for (i=aa->count; i>count; )
-            {
-              vinfo_t* a = aa->items[--i];
-              if (a != NULL && is_compiletime(a->source) &&
-                  ((KNOWN_SOURCE(a)->refcount1_flags & SkFlagFixed) != 0))
-                return false;  /* incompatible */
-            }
-#else
-      /* the extra items in 'aa' must all be NULL. This is not strictly
-         necessary for a compatibility (the above condition is more
-         precise) but I guess that you get better results this way,
-         because you have more information for a recompilation.
-         XXX This assumption should be tested.
-         XXX What about requiring that no NULL goes non-NULL in the
-             rest of the array as well? */
-      for (i = aa->count; i > count;)
-        if (aa->items[--i] != NULL)
-          return false; /* differs */
-#endif
-    }
-  }
-  for (i = 0; i < count; i++) {
-    vinfo_t *a = aa->items[i];
-    vinfo_t *b = bb->items[i];
-    if (b == NULL) {
-      /* if b == NULL, any value in 'a' is ok --
-         with the exception of a fixed compile-time value, as
-         created by a promotion. Without the following test,
-         Psyco sometimes emits an infinite loop because the
-         CompilerState after promotion is found to be compatible
-         with itself just before promotion. */
-      if (a != NULL && is_compiletime(a->source) &&
-          ((KNOWN_SOURCE(a)->refcount1_flags & SkFlagFixed) != 0))
-        goto incompatible;
-    } else {
-      long diff;
-      /* we store in the 'tmp' fields of the 'bb' arrays pointers to the
-         vinfo_t that matched in 'aa'. We assume that all 'tmp' fields
-         are NULL initially. If, walking in the 'bb' arrays, we encounter
-         the same 'b' several times, we use these 'tmp' pointers to make
-         sure they all matched the same 'a'. */
-      if (b->tmp != NULL) {
-        /* This 'b' has already be seen. */
-        if (b->tmp == a)
-          continue; /* quotient graph */
-
-        /* at this point, the graph 'aa' is not a quotient of the
-           graph 'bb', i.e. two nodes are shared in 'bb' but not
-           in 'aa'. This is not acceptable if it is a run-time
-           value, or if it is a virtual-time value whose identity
-           matters. */
-        switch (gettime(b->source)) {
-        case RunTime:
-          goto incompatible;
-
-        case VirtualTime:
-          if (SVIRTUAL_MUTABLE(VirtualTime_Get(b->source)))
-            goto incompatible;
-          break;
-
-        default:;
-        }
-      }
-
-      /* A new 'b', let's check if its 'a' matches. */
-      if (a == NULL)
-        goto incompatible; /* NULL not compatible with non-NULL */
-      b->tmp = a;
-      diff = ((long)a->source) ^ ((long)b->source);
-      if (diff != 0) {
-        if ((diff & TimeMask) != 0)
-          goto incompatible; /* not the same TIME_MASK */
-        if (is_runtime(a->source)) {
-          if ((diff & RunTime_NoRef) != 0) {
-            /* from 'with ref' to 'without ref' or vice-versa:
-               a source in 'a' with reference cannot pass for
-               a source in 'b' without reference */
-            if ((a->source & RunTime_NoRef) == 0)
-              goto incompatible;
-          }
-        } else {
-          if (is_virtualtime(a->source))
-            goto incompatible; /* different virtual sources */
-          if (KNOWN_SOURCE(a)->value != KNOWN_SOURCE(b)->value) {
-            if ((KNOWN_SOURCE(b)->refcount1_flags & SkFlagFixed) != 0)
-              goto incompatible; /* b's value is fixed */
-            if ((KNOWN_SOURCE(a)->refcount1_flags & SkFlagFixed) != 0 &&
-                KNOWN_SOURCE(a)->value == 0)
-              goto incompatible; /* hack: */
-                                 /* fixed known-to-be-zero values have a special
-                                    role to play with local variables: undefined
-                                    variables. These must *never* be un-promoted
-                                    to run-time, because we will get a NULL
-                                    pointer and a segfault. Argh. */
-            else {
-              /* approximative match, might un-promote 'a' from
-                 compile-time to run-time. */
-              /*fprintf(stderr, "psyco: compatible_array() with vinfo_t* a=%p,
-               * b=%p\n", a, b);*/
-              int i, ocount = (*result)->count;
-              /* do not add several time the same value to the array */
-              for (i = 0; i < ocount; i++)
-                if ((*result)->items[i] == a)
-                  break;
-              if (i == ocount) {
-                *result = array_grow1(*result, ocount + 1);
-                (*result)->items[ocount] = a;
-              }
-            }
-          }
-        }
-      }
-      if (a->array != b->array) /* can only be equal if both ==NullArray */
-      {
-        if (is_compiletime(a->source)) {
-          /* For compile-time values we don't bother comparing
-             subarrays, because they only have a caching role
-             in this case; they should never contain information
-             different from what psyco_get_field() can load or
-             reload from immutable data. */
-#if ALL_CHECKS
-          /* we just verify that there are only compile-time
-             subitems. */
-          int j;
-          for (j = 0; j < a->array->count; j++)
-            extra_assert(a->array->items[j] == NULL ||
-                         is_compiletime(a->array->items[j]->source));
-          for (j = 0; j < b->array->count; j++)
-            extra_assert(b->array->items[j] == NULL ||
-                         is_compiletime(b->array->items[j]->source));
-#endif
-        } else if (!compatible_array(a->array, b->array, result))
-          goto incompatible;
-      }
-    }
-  }
-  return true;
-
-incompatible: /* we have to reset the 'tmp' fields to NULL,
-                 but only as far as we actually progressed */
-  for (; i >= 0; i--)
-    if (bb->items[i] != NULL) {
-      bb->items[i]->tmp = NULL;
-      if (bb->items[i]->array != NullArray)
-        clear_tmp_marks(bb->items[i]->array);
-    }
-  return false;
-}
-
-PSY_INLINE bool fz_compatible_array(vinfo_array_t *aa, CompilerSnapshot *snapshot,
-                                    vcompatible_t *result) {
-  return compatible_array(aa, snapshot->fz_vlocals, &result->diff);
-}
-
-#else /* if VLOCALS_OPC */
-
 /* forward */
 static bool compatible_array(vinfo_array_t *aa, int count,
                              vinfo_array_t **result, vinfo_array_t *reference,
                              int recdepth);
-#if COMPRESS_COMPILETIME_SUBITEMS
-static void skip_compatible_array(int count);
-#endif
 
 static bool compatible_vinfo(vinfo_t *a, Source bsource, int bcount,
                              vinfo_array_t **result, vinfo_t *aref,
                              int recdepth) {
   /* Check if 'a' matches 'bsource'. */
   long diff;
-  /*bool skip_subarray = false;*/
 
   /* If 'aref!=a' then 'aref' is a vinfo_t* that already passed the test
      against the same 'bsource'. In this case there is an extra test:
@@ -1005,57 +683,50 @@ static bool compatible_vinfo(vinfo_t *a, Source bsource, int bcount,
           }
         }
       }
-      /*else
-        skip_subarray = true;*/
       break;
 
     default:        /* case VirtualTime */
       return false; /* different virtual sources */
     }
   }
-  /*else
-    skip_subarray = is_compiletime(bsource);*/
 
   if (bcount == 0 && a->array == NullArray)
     return true; /* shortcut */
 
-#if COMPRESS_COMPILETIME_SUBITEMS
-  if (/*skip_subarray*/ is_compiletime(bsource)) {
+  if (is_compiletime(bsource)) {
     /* For compile-time values we don't bother comparing
        subarrays, because they only have a caching role
        in this case; they should never contain information
        different from what psyco_get_field() can load or
        reload from immutable data. */
-#if ALL_CHECKS
-    /* we just verify that there are only compile-time
-       subitems. */
-    int j;
-    for (j = 0; j < a->array->count; j++)
-      extra_assert(a->array->items[j] == NULL ||
-                   is_compiletime(a->array->items[j]->source));
-#endif
-    /* skip the subarray in the pseudo-code */
-    skip_compatible_array(bcount);
-    return true;
-  }
-#else  /* !COMPRESS_COMPILETIME_SUBITEMS */
-  if (is_compiletime(bsource)) {
     extra_assert(bcount == 0);
     return true;
   }
-#endif /* COMPRESS_COMPILETIME_SUBITEMS */
 
   return compatible_array(a->array, bcount, result, aref->array, recdepth + 1);
 }
 
-/* The following function is the composition of fz_uncompress() and
-   the above compatible_array(), optimized so that we need not build
-   a whole uncompressed copy of the pseudo-code. */
+/* Test for compatibility. 'aa' is the array from the live CompilerState, 'bb'
+   is from the snapshot. It must be allowable for the living state 'aa' to jump
+   back to the code already produced for the state 'bb'. There might be more
+   information in 'aa' than in 'bb' (which will then just be discarded), but the
+   converse is not allowable. Moreover, if two slots in the arrays point to the
+   same vinfo_t in 'bb', they must also do so in 'aa' because the code compiled
+   from 'bb' might have used this fact. Conversely, shared pointers in 'aa' need
+   *not* be shared any more in 'bb'.
+
+   The sharing rule only applies to run-time values: for compile-time and
+   virtual-time values, being shared or not is irrelevant to the compilation
+   process.
+
+   Returns false if incompatible, otherwise fills the 'result' array with the
+   variables to un-promote.
+
+   'bb' is never built: this reads the pseudo-code directly, as fz_uncompress()
+   does. */
 static bool compatible_array(vinfo_array_t *aa, int count,
                              vinfo_array_t **result, vinfo_array_t *reference,
                              int recdepth) {
-  /* In the following comments, 'bb' refers to the implicit intermediate
-     array that would be created by fz_uncompress(). */
   /* 'reference' is a either 'aa', or another array of items that already
      passed the test against the same pseudo-code. This lets us check
      shared structures. */
@@ -1218,35 +889,6 @@ static bool compatible_array(vinfo_array_t *aa, int count,
 #undef CHECK_FOR_NULL
 }
 
-#if COMPRESS_COMPILETIME_SUBITEMS
-/* same as 'compatible_array', faster, for when you are not
-   interested in the result */
-static void skip_compatible_array(int count) {
-  int i;
-  extra_assert(count >= 0);
-  for (i = count; i--;) {
-    int opc = fz_getopc();
-    extra_assert(cmpinternal.tmp_counter <= cmpinternal.vcilink->time);
-    if (opc == FZ_OPC_NULL)
-      ;
-    else if (opc < 0)
-      ;
-    else {
-#if ALL_CHECKS
-      Source bsource = fz_getarg();
-      extra_assert(is_compiletime(bsource));
-#else
-      fz_getarg();
-#endif
-      skip_compatible_array(opc);
-
-      /* no link should resolve now, fz_compress() takes care of that */
-      extra_assert(cmpinternal.tmp_counter < cmpinternal.vcilink->time);
-      cmpinternal.tmp_counter++;
-    }
-  }
-}
-#endif /* COMPRESS_COMPILETIME_SUBITEMS */
 
 PSY_INLINE bool fz_compatible_array(vinfo_array_t *aa, CompilerSnapshot *snapshot,
                                     vcompatible_t *result) {
@@ -1264,7 +906,6 @@ PSY_INLINE bool fz_compatible_array(vinfo_array_t *aa, CompilerSnapshot *snapsho
   return ok;
 }
 
-#endif /* VLOCALS_OPC */
 
 DEFINEFN
 void psyco_delete_unused_vars(CompilerState *state, global_entries_t *ge) {
@@ -1325,28 +966,20 @@ vcompatible_t *psyco_compatible(CompilerState *state, global_entries_t *patterns
     codebuf = (CodeBufferObject *)o1;
     result.matching = codebuf;
     result.diff = NullArray;
-    fz_check_invariant(&codebuf->snapshot);
     if (fz_compatible_array(&state->vlocals, &codebuf->snapshot, &result)) {
       int alignment_match = -1;
       fz_find_runtimes(&state->vlocals, &codebuf->snapshot,
                        (fz_find_fn)&compare_return_address_in_a_stupid_way,
                        &alignment_match, false);
-      /*
-       * compatible_array() leaves data in the 'tmp' fields. It must be
-       * cleared unless it is the final result of psyco_compatible() itself.
-       */
-      if (alignment_match != 1) {
-        fz_restore_invariant(&codebuf->snapshot);
+      if (alignment_match != 1)
         continue;
-      }
       if (result.diff == NullArray) {
         /* Total match */
         if (bestresult != NULL)
           array_release(bestresult);
         return &result;
       } else {
-        /* Partial match, clear 'tmp' fields */
-        fz_restore_invariant(&codebuf->snapshot);
+        /* Partial match */
         if (bestresult != NULL) {
           if (bestresult->count <= result.diff->count) {
             array_release(result.diff);
@@ -1358,9 +991,6 @@ vcompatible_t *psyco_compatible(CompilerState *state, global_entries_t *patterns
         bestresult = result.diff;
         bestbuf = codebuf;
       }
-    } else {
-      /* compatible_array() should have reset all 'tmp' fields */
-      fz_check_invariant(&codebuf->snapshot);
     }
   }
   if (bestresult == NULL)
@@ -1374,10 +1004,6 @@ vcompatible_t *psyco_compatible(CompilerState *state, global_entries_t *patterns
 
 DEFINEFN
 void psyco_stabilize(vcompatible_t *lastmatch) {
-  if (lastmatch->diff == NullArray)
-    fz_restore_invariant(&lastmatch->matching->snapshot);
-  else
-    fz_check_invariant(&lastmatch->matching->snapshot);
   array_release(lastmatch->diff);
 }
 
