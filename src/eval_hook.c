@@ -19,13 +19,25 @@ static PyObject *LeCode_Run(PyThreadState *tstate, CodeBufferObject *codebuf,
   return result;
 }
 
+/* Is a debugger, profiler or coverage tool watching this code? Compiled code
+   doesn't tell them anything, so Python has to run it */
+static bool is_monitored(PyThreadState *tstate, PyCodeObject *co) {
+  uint8_t *global_tools = tstate->interp->monitors.tools;
+  for (int event = 0; event < _PY_MONITORING_UNGROUPED_EVENTS; event++) {
+    if (global_tools[event] ||
+        (co->_co_monitoring && co->_co_monitoring->local_monitors.tools[event]))
+      return true;
+  }
+  return false;
+}
+
 #define DEFAULT_RECURSION 10
 
 static PyObject *LeEval_EvalFrame(PyThreadState *tstate,
                                   _PyInterpreterFrame *frame, int throwflag) {
   PyCodeObject *co = _PyFrame_GetCode(frame);
   /* only functions, not modules or class bodies */
-  if (co->co_flags & CO_OPTIMIZED) {
+  if ((co->co_flags & CO_OPTIMIZED) && !is_monitored(tstate, co)) {
     PyObject *mergepoints;
     mergepoints = psyco_get_merge_points(co, 0);
     if (mergepoints != Py_None) {
