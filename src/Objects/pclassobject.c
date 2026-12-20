@@ -19,7 +19,7 @@ vinfo_t *PsycoMethod_New(PyObject *func, vinfo_t *self) {
   return result;
 }
 
-static bool compute_method(PsycoObject *po, vinfo_t *methobj) {
+static bool compute_method(CompilerState *po, vinfo_t *methobj) {
   vinfo_t *newobj;
   vinfo_t *im_func;
   vinfo_t *im_self;
@@ -65,7 +65,7 @@ DEFINEVAR source_virtual_t psyco_computed_method;
 /*** instance method objects meta-implementation             ***/
 
 DEFINEFN
-vinfo_t *pinstancemethod_call(PsycoObject *po, vinfo_t *methobj, vinfo_t *arg,
+vinfo_t *pinstancemethod_call(CompilerState *po, vinfo_t *methobj, vinfo_t *arg,
                               vinfo_t *kw) {
   vinfo_t *im_func;
   vinfo_t *im_self;

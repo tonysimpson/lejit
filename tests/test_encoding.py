@@ -58,7 +58,7 @@ MACROS = {
 }
 
 EMIT = """
-code_t *emit_{name}(code_t *code, PsycoObject *po{params}) {{
+code_t *emit_{name}(code_t *code, CompilerState *po{params}) {{
   {name}({args});
   return code;
 }}
@@ -79,10 +79,10 @@ def emitters(compile_c):
 
 def emit(emitters, name, values):
     code = ctypes.create_string_buffer(64)
-    psyco_object = ctypes.create_string_buffer(4096)
+    state = ctypes.create_string_buffer(4096)
     function = emitters[f"emit_{name}"]
     function.restype = ctypes.c_void_p
-    end = function(code, psyco_object, *map(ctypes.c_long, values))
+    end = function(code, state, *map(ctypes.c_long, values))
     return code.raw[: end - ctypes.addressof(code)]
 
 

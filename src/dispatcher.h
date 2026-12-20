@@ -10,23 +10,23 @@
 #include "processor.h"
 #include "codegen.h"
 
-/* a frozen PsycoObject is a snapshot of an actual PsycoObject,
+/* a frozen CompilerState is a snapshot of an actual CompilerState,
    capturing the state of the compiler in a form that can be used
    later to compare live states to it.
-   The FrozenPsycoObject's secondary goal is to capture enough
-   information to rebuild a "live" PsycoObject, close enough to
+   The CompilerSnapshot's secondary goal is to capture enough
+   information to rebuild a "live" CompilerState, close enough to
    the original to let the next few Python instructions produce
    exactly the same machine code as the original. See
    psyco_prepare_respawn(). Be careful, there are a lot of such
    snapshots around in memory; keep them as small as possible.
 
    The first implementation (with VLOCALS_OPC=0) stores a copy
-   of the PsycoObject vlocals. So does the second implementation
+   of the CompilerState vlocals. So does the second implementation
    (VLOCALS_OPC=1), but it compresses the copy into a very compact
    pseudo-code. */
 #define VLOCALS_OPC  1
 
-struct FrozenPsycoObject_s {
+struct CompilerSnapshot_s {
   union {
     int fz_stack_depth;
     struct respawn_s* respawning;
@@ -36,7 +36,7 @@ struct FrozenPsycoObject_s {
 #else
   vinfo_array_t* fz_vlocals;       /* verbatim copy */
 #endif
-  PROCESSOR_FROZENOBJECT_FIELDS
+  PROCESSOR_SNAPSHOT_FIELDS
   short fz_respawned_cnt;
   CodeBufferObject* fz_respawned_from;
   pyc_data_t* fz_pyc_data;  /* only partially allocated */
@@ -44,11 +44,11 @@ struct FrozenPsycoObject_s {
 
 
 /* construction */
-PSY_INLINE void fpo_mark_new(FrozenPsycoObject* fpo) {
+PSY_INLINE void CompilerSnapshot_MarkNew(CompilerSnapshot* fpo) {
 	fpo->fz_respawned_cnt = 0;
 	fpo->fz_respawned_from = NULL;
 }
-PSY_INLINE void fpo_mark_unused(FrozenPsycoObject* fpo) {
+PSY_INLINE void CompilerSnapshot_MarkUnused(CompilerSnapshot* fpo) {
 #if VLOCALS_OPC
 	fpo->fz_vlocals_opc = NULL;
 #else
@@ -56,19 +56,19 @@ PSY_INLINE void fpo_mark_unused(FrozenPsycoObject* fpo) {
 #endif
 	fpo->fz_pyc_data = NULL;
 }
-EXTERNFN void fpo_build(FrozenPsycoObject* fpo, PsycoObject* po);
-EXTERNFN void fpo_release(FrozenPsycoObject* fpo);
+EXTERNFN void CompilerSnapshot_Build(CompilerSnapshot* fpo, CompilerState* po);
+EXTERNFN void CompilerSnapshot_Release(CompilerSnapshot* fpo);
 
-/* build a 'live' PsycoObject from frozen snapshot */
-EXTERNFN PsycoObject* fpo_unfreeze(FrozenPsycoObject* fpo);
+/* build a 'live' CompilerState from frozen snapshot */
+EXTERNFN CompilerState* CompilerSnapshot_Unfreeze(CompilerSnapshot* fpo);
 
 /* inspection */
-PSY_INLINE int get_stack_depth(FrozenPsycoObject* fpo) {
+PSY_INLINE int get_stack_depth(CompilerSnapshot* fpo) {
 	return fpo->fz_stuff.fz_stack_depth;
 }
 
 /* psyco_compatible():
-   search in the given global_entries_t for a match to the live PsycoObject.
+   search in the given global_entries_t for a match to the live CompilerState.
    Return NULL if no match is found, or a vcompatible_t structure otherwise.
    The returned 'diff' is an array of the 'vinfo_t*' of 'po' which are
    compile-time but should be un-promoted to run-time. In particular, the
@@ -82,7 +82,7 @@ typedef struct {
   CodeBufferObject* matching;   /* best match */
   vinfo_array_t* diff;          /* array of differences */
 } vcompatible_t;
-EXTERNFN vcompatible_t* psyco_compatible(PsycoObject* po,
+EXTERNFN vcompatible_t* psyco_compatible(CompilerState* po,
                                          global_entries_t* pattern);
 
 EXTERNFN void psyco_stabilize(vcompatible_t* lastmatch);
@@ -135,7 +135,7 @@ PSY_INLINE void psyco_ge_unused_var(global_entries_t* ge, int num)
 		OUT_OF_MEMORY();
 }
 
-EXTERNFN void psyco_delete_unused_vars(PsycoObject* po, global_entries_t* ge);
+EXTERNFN void psyco_delete_unused_vars(CompilerState* po, global_entries_t* ge);
 
 
 /*****************************************************************/
@@ -151,7 +151,7 @@ EXTERNFN void psyco_delete_unused_vars(PsycoObject* po, global_entries_t* ge);
    undefined (but not NULL).
    'po' and 'lastmatch' are released.
 */
-EXTERNFN code_t* psyco_unify(PsycoObject* po, vcompatible_t* lastmatch,
+EXTERNFN code_t* psyco_unify(CompilerState* po, vcompatible_t* lastmatch,
                              CodeBufferObject** target);
 
 /* Simplified interface to psyco_unify() without using a previously
@@ -160,7 +160,7 @@ EXTERNFN code_t* psyco_unify(PsycoObject* po, vcompatible_t* lastmatch,
    'lastmatch'. If no code is needed, just return a new reference to
    'lastmatch->matching'.
 */
-EXTERNFN CodeBufferObject* psyco_unify_code(PsycoObject* po,
+EXTERNFN CodeBufferObject* psyco_unify_code(CompilerState* po,
                                             vcompatible_t* lastmatch);
 
 /* To "simplify" recursively a vinfo_array_t. The simplification done
@@ -170,11 +170,11 @@ EXTERNFN CodeBufferObject* psyco_unify_code(PsycoObject* po,
    Returns the number of run-time values left.
    This assumes that all 'tmp' marks are cleared in 'array'. */
 EXTERNFN int psyco_simplify_array(vinfo_array_t* array,
-                                  PsycoObject* po);  /* 'po' may be NULL */
+                                  CompilerState* po);  /* 'po' may be NULL */
 
 /* Emit the code to prepare for Psyco code calling Psyco code in
    a compiled function call */
-PSY_INLINE bool psyco_forking(PsycoObject* po, vinfo_array_t* array) {
+PSY_INLINE bool psyco_forking(CompilerState* po, vinfo_array_t* array) {
 	/* Some virtual-time objects cannot remain virtualized across calls,
 	   because if the called function pulls them out of virtual-time,
 	   the caller will not know it.  This is unacceptable for
@@ -194,7 +194,7 @@ PSY_INLINE bool psyco_forking(PsycoObject* po, vinfo_array_t* array) {
    given entry point.
    Note: Releases 'po'.
 */
-EXTERNFN code_t* psyco_finish_promotion(PsycoObject* po, vinfo_t* fix,
+EXTERNFN code_t* psyco_finish_promotion(CompilerState* po, vinfo_t* fix,
                                         int pflags);
 
 
@@ -202,23 +202,23 @@ EXTERNFN code_t* psyco_finish_promotion(PsycoObject* po, vinfo_t* fix,
    Note: this does not release 'po'. Un-promoting is easy and
    don't require encoding calls to the dispatcher.
 */
-EXTERNFN void psyco_unfix(PsycoObject* po, vinfo_t* vi);
+EXTERNFN void psyco_unfix(CompilerState* po, vinfo_t* vi);
 
 
 /*****************************************************************/
  /***   Respawning                                              ***/
 
 /* internal use */
-EXTERNFN void* psyco_prepare_respawn_ex(PsycoObject* po,
+EXTERNFN void* psyco_prepare_respawn_ex(CompilerState* po,
                                         condition_code_t jmpcondition,
                                         void* fn, size_t extrasize);
-EXTERNFN bool psyco_prepare_respawn(PsycoObject* po,
+EXTERNFN bool psyco_prepare_respawn(CompilerState* po,
                                     condition_code_t jmpcondition);
 EXTERNFN code_t* psyco_do_respawn(void* arg, int extrasize);
 EXTERNFN code_t* psyco_dont_respawn(void* arg, int extrasize);
-EXTERNFN void psyco_respawn_detected(PsycoObject* po);
+EXTERNFN void psyco_respawn_detected(CompilerState* po);
 #define detect_respawn_ex(po)  (!++(po)->respawn_cnt)
-PSY_INLINE bool detect_respawn(PsycoObject* po) {
+PSY_INLINE bool detect_respawn(CompilerState* po) {
 	if (detect_respawn_ex(po)) {
 		psyco_respawn_detected(po);
 		return true;
@@ -226,7 +226,7 @@ PSY_INLINE bool detect_respawn(PsycoObject* po) {
 	else
 		return false;
 }
-PSY_INLINE bool is_respawning(PsycoObject* po) { return po->respawn_cnt < 0; }
+PSY_INLINE bool is_respawning(CompilerState* po) { return po->respawn_cnt < 0; }
 
 /* the following powerful function stands for 'if the processor flag (cond) is
    set at run-time, then...'. Of course we do not know yet if this will be
@@ -234,13 +234,13 @@ PSY_INLINE bool is_respawning(PsycoObject* po) { return po->respawn_cnt < 0; }
    respawns if needed. 'cond' may be CC_ALWAYS_xxx or a real processor flag.
    runtime_condition_f() assumes the outcome is generally false,
    runtime_condition_t() assumes the outcome is generally true. */
-PSY_INLINE bool runtime_condition_f(PsycoObject* po, condition_code_t cond) {
+PSY_INLINE bool runtime_condition_f(CompilerState* po, condition_code_t cond) {
 	extra_assert(cond != CC_ERROR);
 	if (cond == CC_ALWAYS_FALSE) return false;
 	if (cond == CC_ALWAYS_TRUE) return true;
         return psyco_prepare_respawn(po, cond);
 }
-PSY_INLINE bool runtime_condition_t(PsycoObject* po, condition_code_t cond) {
+PSY_INLINE bool runtime_condition_t(CompilerState* po, condition_code_t cond) {
 	extra_assert(cond != CC_ERROR);
 	if (cond == CC_ALWAYS_TRUE) return true;
 	if (cond == CC_ALWAYS_FALSE) return false;
@@ -258,12 +258,12 @@ PSY_INLINE bool runtime_condition_t(PsycoObject* po, condition_code_t cond) {
    Uses integer_NON_NULL() and so accepts 'vi==NULL' and !!consumes a ref!!
    *Do not use* for values that might hold a reference to a PyObject;
    use object_non_null() in this case. */
-EXTERNFN int runtime_NON_NULL_f(PsycoObject* po, vinfo_t* vi);
-EXTERNFN int runtime_NON_NULL_t(PsycoObject* po, vinfo_t* vi);
+EXTERNFN int runtime_NON_NULL_f(CompilerState* po, vinfo_t* vi);
+EXTERNFN int runtime_NON_NULL_t(CompilerState* po, vinfo_t* vi);
 
 /* check if an integer is between the given *inclusive* bounds.
    Same return values as above.  Does not consume a ref. */
-EXTERNFN int runtime_in_bounds(PsycoObject* po, vinfo_t* vi,
+EXTERNFN int runtime_in_bounds(CompilerState* po, vinfo_t* vi,
                                long lowbound, long highbound);
 
 

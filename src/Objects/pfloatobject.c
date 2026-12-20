@@ -41,7 +41,7 @@ DEFINEFN double cimpl_fp_from_long(long value) { return (double)value; }
 DEFINEFN double cimpl_fp_from_float(float value) { return (double)value; }
 
 DEFINEFN
-vinfo_t *PsycoFloat_FromFloat(PsycoObject *po, vinfo_t *vfloat) {
+vinfo_t *PsycoFloat_FromFloat(CompilerState *po, vinfo_t *vfloat) {
   vinfo_t *x;
   x = psyco_generic_call(po, cimpl_fp_from_float, CfReturnTypeDouble | CfPure,
                          "d", vfloat);
@@ -52,7 +52,7 @@ vinfo_t *PsycoFloat_FromFloat(PsycoObject *po, vinfo_t *vfloat) {
 }
 
 DEFINEFN
-bool PsycoFloat_AsDouble(PsycoObject *po, vinfo_t *v, vinfo_t **result) {
+bool PsycoFloat_AsDouble(CompilerState *po, vinfo_t *v, vinfo_t **result) {
   PyNumberMethods *nb;
   PyTypeObject *tp;
 
@@ -88,7 +88,7 @@ bool PsycoFloat_AsDouble(PsycoObject *po, vinfo_t *v, vinfo_t **result) {
   return true;
 }
 
-static bool compute_float(PsycoObject *po, vinfo_t *floatobj) {
+static bool compute_float(CompilerState *po, vinfo_t *floatobj) {
   vinfo_t *newobj;
   vinfo_t *fval;
 
@@ -146,7 +146,7 @@ DEFINEVAR source_virtual_t psyco_computed_float;
   vinfo_decref(v, po);                                                         \
   vinfo_decref(u, po);
 
-static vinfo_t *release_double(PsycoObject *po, vinfo_t *u) {
+static vinfo_t *release_double(CompilerState *po, vinfo_t *u) {
   vinfo_decref(u, po);
   return NULL;
 }
@@ -154,7 +154,7 @@ static vinfo_t *release_double(PsycoObject *po, vinfo_t *u) {
 static vinfo_t *return_null(void) { return NULL; }
 
 DEFINEFN
-int psyco_convert_to_double(PsycoObject *po, vinfo_t *vobj, vinfo_t **pv) {
+int psyco_convert_to_double(CompilerState *po, vinfo_t *vobj, vinfo_t **pv) {
   /* TypeSwitch */
   PyTypeObject *vtp = Psyco_NeedType(po, vobj);
   if (vtp == NULL)
@@ -173,7 +173,7 @@ int psyco_convert_to_double(PsycoObject *po, vinfo_t *vobj, vinfo_t **pv) {
   return -1; /* cannot do it */
 }
 
-static vinfo_t *pfloat_richcompare(PsycoObject *po, vinfo_t *v, vinfo_t *w,
+static vinfo_t *pfloat_richcompare(CompilerState *po, vinfo_t *v, vinfo_t *w,
                                    int op) {
   /* TypeSwitch */
   PyTypeObject *wtp;
@@ -242,7 +242,7 @@ static vinfo_t *pfloat_richcompare(PsycoObject *po, vinfo_t *v, vinfo_t *w,
   return psyco_vi_NotImplemented();
 }
 
-static vinfo_t *pfloat_pos(PsycoObject *po, vinfo_t *v) {
+static vinfo_t *pfloat_pos(CompilerState *po, vinfo_t *v) {
   vinfo_t *a, *x;
   CONVERT_TO_DOUBLE(v, a);
   x = PsycoFloat_FromDouble(a);
@@ -250,7 +250,7 @@ static vinfo_t *pfloat_pos(PsycoObject *po, vinfo_t *v) {
   return x;
 }
 
-static vinfo_t *pfloat_neg(PsycoObject *po, vinfo_t *v) {
+static vinfo_t *pfloat_neg(CompilerState *po, vinfo_t *v) {
   vinfo_t *a, *x;
   CONVERT_TO_DOUBLE(v, a);
   x = psyco_generic_call(po, cimpl_fp_neg, CfPure | CfReturnTypeDouble, "d", a);
@@ -258,7 +258,7 @@ static vinfo_t *pfloat_neg(PsycoObject *po, vinfo_t *v) {
   return x != NULL ? PsycoFloat_FROM_DOUBLE(x) : NULL;
 }
 
-static vinfo_t *pfloat_abs(PsycoObject *po, vinfo_t *v) {
+static vinfo_t *pfloat_abs(CompilerState *po, vinfo_t *v) {
   vinfo_t *a, *x;
   CONVERT_TO_DOUBLE(v, a);
   x = psyco_generic_call(po, cimpl_fp_abs, CfPure | CfReturnTypeDouble, "d", a);
@@ -266,7 +266,7 @@ static vinfo_t *pfloat_abs(PsycoObject *po, vinfo_t *v) {
   return x != NULL ? PsycoFloat_FROM_DOUBLE(x) : NULL;
 }
 
-static vinfo_t *pfloat_add(PsycoObject *po, vinfo_t *v, vinfo_t *w) {
+static vinfo_t *pfloat_add(CompilerState *po, vinfo_t *v, vinfo_t *w) {
   vinfo_t *a, *b, *x;
   CONVERT_TO_DOUBLE2(v, a, w, b);
   x = psyco_generic_call(po, cimpl_fp_add, CfPure | CfReturnTypeDouble, "dd", a,
@@ -275,7 +275,7 @@ static vinfo_t *pfloat_add(PsycoObject *po, vinfo_t *v, vinfo_t *w) {
   return x != NULL ? PsycoFloat_FROM_DOUBLE(x) : NULL;
 }
 
-static vinfo_t *pfloat_sub(PsycoObject *po, vinfo_t *v, vinfo_t *w) {
+static vinfo_t *pfloat_sub(CompilerState *po, vinfo_t *v, vinfo_t *w) {
   vinfo_t *a, *b, *x;
   CONVERT_TO_DOUBLE2(v, a, w, b);
   x = psyco_generic_call(po, cimpl_fp_sub, CfPure | CfReturnTypeDouble, "dd", a,
@@ -284,7 +284,7 @@ static vinfo_t *pfloat_sub(PsycoObject *po, vinfo_t *v, vinfo_t *w) {
   return x != NULL ? PsycoFloat_FROM_DOUBLE(x) : NULL;
 }
 
-static vinfo_t *pfloat_mul(PsycoObject *po, vinfo_t *v, vinfo_t *w) {
+static vinfo_t *pfloat_mul(CompilerState *po, vinfo_t *v, vinfo_t *w) {
   vinfo_t *a, *b, *x;
   CONVERT_TO_DOUBLE2(v, a, w, b);
   x = psyco_generic_call(po, cimpl_fp_mul, CfPure | CfReturnTypeDouble, "dd", a,
@@ -293,7 +293,7 @@ static vinfo_t *pfloat_mul(PsycoObject *po, vinfo_t *v, vinfo_t *w) {
   return x != NULL ? PsycoFloat_FROM_DOUBLE(x) : NULL;
 }
 
-static vinfo_t *pfloat_div(PsycoObject *po, vinfo_t *v, vinfo_t *w) {
+static vinfo_t *pfloat_div(CompilerState *po, vinfo_t *v, vinfo_t *w) {
   vinfo_t *a, *b, *x;
   CONVERT_TO_DOUBLE2(v, a, w, b);
   x = psyco_generic_call(po, cimpl_fp_div,

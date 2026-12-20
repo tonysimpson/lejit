@@ -3,7 +3,7 @@
 #include "pboolobject.h"
 
 DEFINEFN
-PyTypeObject *Psyco_NeedType(PsycoObject *po, vinfo_t *vi) {
+PyTypeObject *Psyco_NeedType(CompilerState *po, vinfo_t *vi) {
   if (is_compiletime(vi->source)) {
     /* optimization for the type of a known object */
     PyObject *o = (PyObject *)CompileTime_Get(vi->source)->value;
@@ -31,7 +31,7 @@ PyTypeObject *Psyco_KnownType(vinfo_t *vi) {
 }
 
 DEFINEFN
-vinfo_t *PsycoObject_IsTrue(PsycoObject *po, vinfo_t *vi) {
+vinfo_t *PsycoObject_IsTrue(CompilerState *po, vinfo_t *vi) {
   PyTypeObject *tp;
   tp = (PyTypeObject *)Psyco_NeedType(po, vi);
   if (tp == NULL)
@@ -54,7 +54,7 @@ vinfo_t *PsycoObject_IsTrue(PsycoObject *po, vinfo_t *vi) {
 }
 
 DEFINEFN
-vinfo_t *PsycoObject_Repr(PsycoObject *po, vinfo_t *vi) {
+vinfo_t *PsycoObject_Repr(CompilerState *po, vinfo_t *vi) {
   /* XXX implement me */
   vinfo_t *vstr =
       psyco_generic_call(po, PyObject_Repr, CfCommonNewRefPyObject, "v", vi);
@@ -67,14 +67,14 @@ vinfo_t *PsycoObject_Repr(PsycoObject *po, vinfo_t *vi) {
 }
 
 DEFINEFN
-vinfo_t *PsycoObject_GetAttr(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name) {
+vinfo_t *PsycoObject_GetAttr(CompilerState *po, vinfo_t *o, vinfo_t *attr_name) {
   /* XXX tony: Add unicode optimization */
   return psyco_generic_call(po, PyObject_GetAttr, CfCommonNewRefPyObject, "vv",
                             o, attr_name);
 }
 
 DEFINEFN
-bool PsycoObject_SetAttr(PsycoObject *po, vinfo_t *o, vinfo_t *vattrname,
+bool PsycoObject_SetAttr(CompilerState *po, vinfo_t *o, vinfo_t *vattrname,
                          vinfo_t *v) {
   PyObject *name;
   PyTypeObject *tp;
@@ -120,7 +120,7 @@ generic:
 }
 
 DEFINEFN
-vinfo_t *PsycoObject_GenericGetAttr(PsycoObject *po, vinfo_t *obj,
+vinfo_t *PsycoObject_GenericGetAttr(CompilerState *po, vinfo_t *obj,
                                     vinfo_t *vname) {
   /* XXX tony: Optimize this but allow changes to type dict */
   return psyco_generic_call(po, PyObject_GenericGetAttr, CfCommonNewRefPyObject,
@@ -130,7 +130,7 @@ vinfo_t *PsycoObject_GenericGetAttr(PsycoObject *po, vinfo_t *obj,
 /* Map rich comparison operators to their swapped version, e.g. LT --> GT */
 static int swapped_op[] = {Py_GT, Py_GE, Py_EQ, Py_NE, Py_LT, Py_LE};
 
-static vinfo_t* try_rich_compare(PsycoObject* po, vinfo_t* v, vinfo_t* w, int op)
+static vinfo_t* try_rich_compare(CompilerState* po, vinfo_t* v, vinfo_t* w, int op)
 {
   bool swap;
   PyTypeObject* vtp;
@@ -172,7 +172,7 @@ static vinfo_t* try_rich_compare(PsycoObject* po, vinfo_t* v, vinfo_t* w, int op
   return psyco_vi_NotImplemented();
 }
 
-DEFINEFN vinfo_t *PsycoObject_RichCompare(PsycoObject *po, vinfo_t *v,
+DEFINEFN vinfo_t *PsycoObject_RichCompare(CompilerState *po, vinfo_t *v,
                                           vinfo_t *w, int op) {
   vinfo_t *res = try_rich_compare(po, v, w, op);
   if (IS_IMPLEMENTED(res)) return res;
@@ -182,7 +182,7 @@ DEFINEFN vinfo_t *PsycoObject_RichCompare(PsycoObject *po, vinfo_t *v,
 }
 
 DEFINEFN
-vinfo_t *PsycoObject_RichCompareBool(PsycoObject *po, vinfo_t *v, vinfo_t *w,
+vinfo_t *PsycoObject_RichCompareBool(CompilerState *po, vinfo_t *v, vinfo_t *w,
                                      int op) {
   vinfo_t *diff;
   vinfo_t *result = PsycoObject_RichCompare(po, v, w, op);
@@ -224,7 +224,7 @@ static vinfo_t *collect_undeletable_vars(vinfo_t *vi, vinfo_t *link) {
 }
 
 DEFINEFN
-vinfo_t *Psyco_SafelyDeleteVar(PsycoObject *po, vinfo_t *vi) {
+vinfo_t *Psyco_SafelyDeleteVar(CompilerState *po, vinfo_t *vi) {
   vinfo_t *result;
   vinfo_t *head;
   vinfo_t *queue = (vinfo_t *)1;

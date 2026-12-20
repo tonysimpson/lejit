@@ -21,7 +21,7 @@ PSY_INLINE int vlist_length(vinfo_t* v)
 	return len;
 }
 
-static bool compute_vlist(PsycoObject* po, vinfo_t* v)
+static bool compute_vlist(CompilerState* po, vinfo_t* v)
 {
 	int length = vlist_length(v);
 	vinfo_t* newobj;
@@ -66,7 +66,7 @@ static bool compute_vlist(PsycoObject* po, vinfo_t* v)
 	return false;
 }
 
-PSY_INLINE vinfo_t* list_maybe_compute(PsycoObject* po, vinfo_t* v)
+PSY_INLINE vinfo_t* list_maybe_compute(CompilerState* po, vinfo_t* v)
 {
 	/* force a list out of virtual-time if it is too long.
 	   decref v in case of error. */
@@ -95,7 +95,7 @@ PSY_INLINE vinfo_t* PsycoList_NEW(int size)
 }
 
 DEFINEFN
-vinfo_t* PsycoList_New(PsycoObject* po, int size, vinfo_t** source)
+vinfo_t* PsycoList_New(CompilerState* po, int size, vinfo_t** source)
 {
 	vinfo_t* v;
 	int i;
@@ -133,7 +133,7 @@ int PsycoList_Load(vinfo_t* list)
   /*** list objects meta-implementation                        ***/
 
 DEFINEFN
-vinfo_t* plist_item(PsycoObject* po, vinfo_t* a, vinfo_t* i)
+vinfo_t* plist_item(CompilerState* po, vinfo_t* a, vinfo_t* i)
 {
 	condition_code_t cc;
 	vinfo_t* vlen;
@@ -177,7 +177,7 @@ vinfo_t* plist_item(PsycoObject* po, vinfo_t* a, vinfo_t* i)
 	return result;
 }
 
-static vinfo_t* plist_ass_item(PsycoObject* po, vinfo_t* a, vinfo_t* i, vinfo_t* v)
+static vinfo_t* plist_ass_item(CompilerState* po, vinfo_t* a, vinfo_t* i, vinfo_t* v)
 {
 	condition_code_t cc;
 	vinfo_t* vlen;
@@ -236,7 +236,7 @@ static vinfo_t* plist_ass_item(PsycoObject* po, vinfo_t* a, vinfo_t* i, vinfo_t*
 }
 
 DEFINEFN
-vinfo_t* psyco_plist_concat(PsycoObject* po, vinfo_t* a, vinfo_t* b)
+vinfo_t* psyco_plist_concat(CompilerState* po, vinfo_t* a, vinfo_t* b)
 {
 	PyTypeObject* btp = Psyco_NeedType(po, b);
 	if (btp == NULL)
@@ -284,7 +284,7 @@ vinfo_t* psyco_plist_concat(PsycoObject* po, vinfo_t* a, vinfo_t* b)
 }
 
 DEFINEFN
-bool PsycoList_Append(PsycoObject* po, vinfo_t* v, vinfo_t* vitem)
+bool PsycoList_Append(CompilerState* po, vinfo_t* v, vinfo_t* vitem)
 {
 	/* use the real PyList_Append */
 	return psyco_generic_call(po, PyList_Append,

@@ -14,8 +14,8 @@
 
 /* "Frames": the Python compiler may be interrupted between the
    compilation of two opcodes. Any local data it needs that should
-   persist across such interruptions must be stored in the PsycoObject
-   driving compilation. The PsycoObject plays the same role as the
+   persist across such interruptions must be stored in the CompilerState
+   driving compilation. The CompilerState plays the same role as the
    FrameObject in normal interpretation. The usual fields of
    FrameObjects are split into two groups:
 
@@ -54,7 +54,7 @@ typedef struct {
   short auto_recursion; /* # levels to auto-compile calls to Python functions */
   char is_inlining;     /* true when compiling a code inlined in a parent */
 
-  /* the fields from here on are not saved in a FrozenPsycoObject */
+  /* the fields from here on are not saved in a CompilerSnapshot */
   int stack_base;       /* number of items before the stack in LOC_LOCALS_PLUS */
   int stack_level;      /* see note below */
   PyObject* merge_points;   /* see mergepoints.h */

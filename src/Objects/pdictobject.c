@@ -5,7 +5,7 @@
 #define iDICT_MA_USED  FIELD_INDEX(DICT_ma_used)
 
 DEFINEFN
-vinfo_t* PsycoDict_New(PsycoObject* po)
+vinfo_t* PsycoDict_New(CompilerState* po)
 {
 	/* XXX no virtual dicts yet */
 	vinfo_t* v = psyco_generic_call(po, PyDict_New,
@@ -19,7 +19,7 @@ vinfo_t* PsycoDict_New(PsycoObject* po)
 }
 
 DEFINEFN
-vinfo_t* PsycoDict_NewPresized(PsycoObject* po, long minused)
+vinfo_t* PsycoDict_NewPresized(CompilerState* po, long minused)
 {
 	if (minused > 5) {
 		vinfo_t* v = psyco_generic_call(po, _PyDict_NewPresized,
@@ -36,7 +36,7 @@ vinfo_t* PsycoDict_NewPresized(PsycoObject* po, long minused)
 }
 
 DEFINEFN
-vinfo_t* PsycoDict_Copy(PsycoObject* po, vinfo_t* orig)
+vinfo_t* PsycoDict_Copy(CompilerState* po, vinfo_t* orig)
 {
 	vinfo_t* v = psyco_generic_call(po, PyDict_Copy,
 					CfCommonNewRefPyObject,
@@ -50,7 +50,7 @@ vinfo_t* PsycoDict_Copy(PsycoObject* po, vinfo_t* orig)
 }
 
 DEFINEFN
-bool PsycoDict_SetItem(PsycoObject* po, vinfo_t* vdict,
+bool PsycoDict_SetItem(CompilerState* po, vinfo_t* vdict,
 		       vinfo_t* key, vinfo_t* vvalue)
 {
 	return psyco_generic_call(po, PyDict_SetItem,
@@ -59,7 +59,7 @@ bool PsycoDict_SetItem(PsycoObject* po, vinfo_t* vdict,
 }
 
 DEFINEFN
-bool PsycoDict_SetItemC(PsycoObject* po, vinfo_t* vdict,
+bool PsycoDict_SetItemC(CompilerState* po, vinfo_t* vdict,
 			PyObject* key, vinfo_t* vvalue)
 {
 	return psyco_generic_call(po, PyDict_SetItem,
@@ -69,7 +69,7 @@ bool PsycoDict_SetItemC(PsycoObject* po, vinfo_t* vdict,
 
 /* 'pairs' is a key, its value, the next key, its value... */
 DEFINEFN
-vinfo_t* PsycoDict_FromPairs(PsycoObject* po, int count, vinfo_t** pairs)
+vinfo_t* PsycoDict_FromPairs(CompilerState* po, int count, vinfo_t** pairs)
 {
 	int i;
 	vinfo_t* dict = PsycoDict_NewPresized(po, count);
@@ -87,7 +87,7 @@ vinfo_t* PsycoDict_FromPairs(PsycoObject* po, int count, vinfo_t** pairs)
 	return dict;
 }
 
-static vinfo_t* psyco_dict_length(PsycoObject* po, vinfo_t* vi)
+static vinfo_t* psyco_dict_length(CompilerState* po, vinfo_t* vi)
 {
 	return psyco_get_field(po, vi, DICT_ma_used);
 }

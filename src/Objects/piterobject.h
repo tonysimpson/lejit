@@ -30,9 +30,9 @@ typedef struct {
 EXTERNVAR source_virtual_t psyco_computed_seqiter;
 
 /* !! consumes a ref on 'seq' */
-EXTERNFN vinfo_t* PsycoSeqIter_NEW(PsycoObject* po, vinfo_t* seq);
+EXTERNFN vinfo_t* PsycoSeqIter_NEW(CompilerState* po, vinfo_t* seq);
 
-PSY_INLINE vinfo_t* PsycoSeqIter_New(PsycoObject* po, vinfo_t* seq)
+PSY_INLINE vinfo_t* PsycoSeqIter_New(CompilerState* po, vinfo_t* seq)
 {
 	vinfo_incref(seq);
 	return PsycoSeqIter_NEW(po, seq);

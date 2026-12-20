@@ -8,12 +8,12 @@ static PyCFunction cimpl_len;
 static PyCFunction cimpl_abs;
 static PyCFunction cimpl_divmod;
 
-static vinfo_t *pbuiltin_id(PsycoObject *po, vinfo_t *vself, vinfo_t *vobj) {
+static vinfo_t *pbuiltin_id(CompilerState *po, vinfo_t *vself, vinfo_t *vobj) {
   return psyco_generic_call(po, PyLong_FromVoidPtr, CfCommonNewRefPyObject, "v",
                             vobj);
 }
 
-static vinfo_t *pbuiltin_len(PsycoObject *po, vinfo_t *vself, vinfo_t *vobj) {
+static vinfo_t *pbuiltin_len(CompilerState *po, vinfo_t *vself, vinfo_t *vobj) {
   vinfo_t *result;
   result = PsycoObject_Size(po, vobj);
   if (result != NULL)
@@ -21,11 +21,11 @@ static vinfo_t *pbuiltin_len(PsycoObject *po, vinfo_t *vself, vinfo_t *vobj) {
   return result;
 }
 
-static vinfo_t *pbuiltin_abs(PsycoObject *po, vinfo_t *vself, vinfo_t *vobj) {
+static vinfo_t *pbuiltin_abs(CompilerState *po, vinfo_t *vself, vinfo_t *vobj) {
   return PsycoNumber_Absolute(po, vobj);
 }
 
-static vinfo_t *pbuiltin_divmod(PsycoObject *po, vinfo_t *vself,
+static vinfo_t *pbuiltin_divmod(CompilerState *po, vinfo_t *vself,
                                 vinfo_t *vargs) {
   int tuplesize = PsycoTuple_Load(vargs); /* -1 if unknown */
 

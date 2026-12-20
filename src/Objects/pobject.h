@@ -36,7 +36,7 @@
 
 /* Return the type of an object, or NULL in case of exception (typically
    a promotion exception). */
-EXTERNFN PyTypeObject* Psyco_NeedType(PsycoObject* po, vinfo_t* vi);
+EXTERNFN PyTypeObject* Psyco_NeedType(CompilerState* po, vinfo_t* vi);
 
 PSY_INLINE PyTypeObject* Psyco_FastType(vinfo_t* vi) {
 	/* fast version.  Only call this when you know the type has
@@ -53,7 +53,7 @@ PSY_INLINE PyTypeObject* Psyco_FastType(vinfo_t* vi) {
 
 /* Is the given object is of the given type (or a subtype of it) ?
    Returns -1 in case of error or if promotion is requested. */
-PSY_INLINE int Psyco_VerifyType(PsycoObject* po, vinfo_t* vi, PyTypeObject* tp) {
+PSY_INLINE int Psyco_VerifyType(CompilerState* po, vinfo_t* vi, PyTypeObject* tp) {
 	PyTypeObject* vtp = Psyco_NeedType(po, vi);
 	if (vtp == NULL)
 		return -1;
@@ -72,7 +72,7 @@ PSY_INLINE bool Psyco_TypeCanChange(PyTypeObject* tp) {
 /* Use this to assert the type of an object. Do not use unless you are
    sure about it! (e.g. don't use this for integer-computing functions
    if they might return a long in case of overflow) */
-PSY_INLINE void Psyco_AssertType(PsycoObject* po, vinfo_t* vi, PyTypeObject* tp) {
+PSY_INLINE void Psyco_AssertType(CompilerState* po, vinfo_t* vi, PyTypeObject* tp) {
 	psyco_assert_field(po, vi, OB_type, (long) tp);
 }
 
@@ -80,7 +80,7 @@ PSY_INLINE void Psyco_AssertType(PsycoObject* po, vinfo_t* vi, PyTypeObject* tp)
    so that only compile-time NULLs or run-time pointers from which we have
    not read anything yet can be NULL. Virtual-time pointers are assumed never
    to be NULL. */
-PSY_INLINE condition_code_t object_non_null(PsycoObject* po, vinfo_t* v) {
+PSY_INLINE condition_code_t object_non_null(CompilerState* po, vinfo_t* v) {
 	if (is_virtualtime(v->source) || v->array != NullArray)
 		return CC_ALWAYS_TRUE;
 	else
@@ -90,21 +90,21 @@ PSY_INLINE condition_code_t object_non_null(PsycoObject* po, vinfo_t* v) {
 
 /* The following functions are Psyco implementations of common functions
    of the standard interpreter. */
-EXTERNFN vinfo_t* PsycoObject_IsTrue(PsycoObject* po, vinfo_t* vi);
-EXTERNFN vinfo_t* PsycoObject_Repr(PsycoObject* po, vinfo_t* vi);
+EXTERNFN vinfo_t* PsycoObject_IsTrue(CompilerState* po, vinfo_t* vi);
+EXTERNFN vinfo_t* PsycoObject_Repr(CompilerState* po, vinfo_t* vi);
 
 /* Note: DelAttr() is SetAttr() with 'v' set to NULL (and not some vinfo_t
    that would happend to contain zero). */
-EXTERNFN vinfo_t* PsycoObject_GetAttr(PsycoObject* po, vinfo_t* o,
+EXTERNFN vinfo_t* PsycoObject_GetAttr(CompilerState* po, vinfo_t* o,
                                       vinfo_t* attr_name);
-EXTERNFN bool PsycoObject_SetAttr(PsycoObject* po, vinfo_t* o,
+EXTERNFN bool PsycoObject_SetAttr(CompilerState* po, vinfo_t* o,
                                   vinfo_t* attr_name, vinfo_t* v);
-EXTERNFN vinfo_t* PsycoObject_GenericGetAttr(PsycoObject* po, vinfo_t* obj,
+EXTERNFN vinfo_t* PsycoObject_GenericGetAttr(CompilerState* po, vinfo_t* obj,
                                              vinfo_t* vname);
 
-EXTERNFN vinfo_t* PsycoObject_RichCompare(PsycoObject* po, vinfo_t* v,
+EXTERNFN vinfo_t* PsycoObject_RichCompare(CompilerState* po, vinfo_t* v,
 					  vinfo_t* w, int op);
-EXTERNFN vinfo_t* PsycoObject_RichCompareBool(PsycoObject* po,
+EXTERNFN vinfo_t* PsycoObject_RichCompareBool(CompilerState* po,
                                               vinfo_t* v,
                                               vinfo_t* w, int op);
 
@@ -115,20 +115,20 @@ EXTERNFN vinfo_t* PsycoObject_RichCompareBool(PsycoObject* po,
 
 #define DEF_KNOWN_RET_TYPE_1(cname, op, flags, knowntype)	\
     DEF_KNOWN_RET_TYPE_internal(cname, knowntype,		\
-				(PsycoObject* po, vinfo_t* v1),	\
+				(CompilerState* po, vinfo_t* v1),	\
 				(po, op, flags, "v", v1))
 #define DEF_KNOWN_RET_TYPE_2(cname, op, flags, knowntype)			\
     DEF_KNOWN_RET_TYPE_internal(cname, knowntype,				\
-				(PsycoObject* po, vinfo_t* v1, vinfo_t* v2),	\
+				(CompilerState* po, vinfo_t* v1, vinfo_t* v2),	\
 				(po, op, flags, "vv", v1, v2))
 #define DEF_KNOWN_RET_TYPE_3(cname, op, flags, knowntype)			\
     DEF_KNOWN_RET_TYPE_internal(cname, knowntype,				\
-				(PsycoObject* po, vinfo_t* v1, vinfo_t* v2,	\
+				(CompilerState* po, vinfo_t* v1, vinfo_t* v2,	\
 					vinfo_t* v3),				\
 				(po, op, flags, "vvv", v1, v2, v3))
 #define DEF_KNOWN_RET_TYPE_4(cname, op, flags, knowntype)			\
     DEF_KNOWN_RET_TYPE_internal(cname, knowntype,				\
-				(PsycoObject* po, vinfo_t* v1, vinfo_t* v2,	\
+				(CompilerState* po, vinfo_t* v1, vinfo_t* v2,	\
 					vinfo_t* v3, vinfo_t* v4),		\
 				(po, op, flags, "vvvv", v1, v2, v3, v4))
 
@@ -151,7 +151,7 @@ static vinfo_t* cname  fargs  {						\
 
 
 /* for dispatcher.c */
-EXTERNFN vinfo_t* Psyco_SafelyDeleteVar(PsycoObject* po, vinfo_t* vi);
+EXTERNFN vinfo_t* Psyco_SafelyDeleteVar(CompilerState* po, vinfo_t* vi);
 
 
 #endif /* _PSY_OBJECT_H */

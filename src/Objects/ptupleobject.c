@@ -17,7 +17,7 @@ static void check_ituple(vinfo_t* v)
 # define check_ituple(v)    ;
 #endif
 
-static bool compute_tuple(PsycoObject* po, vinfo_t* v)
+static bool compute_tuple(CompilerState* po, vinfo_t* v)
 {
 	int i, tuple_end;
 	check_ituple(v);
@@ -154,7 +154,7 @@ int PsycoTuple_Load(vinfo_t* tuple)
 }
 
 DEFINEFN
-vinfo_t* PsycoTuple_Concat(PsycoObject* po, vinfo_t* v1, vinfo_t* v2)
+vinfo_t* PsycoTuple_Concat(CompilerState* po, vinfo_t* v1, vinfo_t* v2)
 {
 	vinfo_t* result;
 	int len1, len2;
@@ -218,7 +218,7 @@ vinfo_t* PsycoTuple_Concat(PsycoObject* po, vinfo_t* v1, vinfo_t* v2)
  /***************************************************************/
   /*** tuple objects meta-implementation                       ***/
 
-static vinfo_t* ptuple_item(PsycoObject* po, vinfo_t* a, vinfo_t* i)
+static vinfo_t* ptuple_item(CompilerState* po, vinfo_t* a, vinfo_t* i)
 {
 	condition_code_t cc;
 	vinfo_t* vlen;

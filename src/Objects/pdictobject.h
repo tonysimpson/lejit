@@ -9,14 +9,14 @@
 #include "pobject.h"
 #include "pabstract.h"
 
-EXTERNFN vinfo_t* PsycoDict_New(PsycoObject* po);
-EXTERNFN vinfo_t* PsycoDict_Copy(PsycoObject* po, vinfo_t* orig);
-EXTERNFN bool PsycoDict_SetItem(PsycoObject* po, vinfo_t* vdict,
+EXTERNFN vinfo_t* PsycoDict_New(CompilerState* po);
+EXTERNFN vinfo_t* PsycoDict_Copy(CompilerState* po, vinfo_t* orig);
+EXTERNFN bool PsycoDict_SetItem(CompilerState* po, vinfo_t* vdict,
 				vinfo_t* key, vinfo_t* vvalue);
-EXTERNFN bool PsycoDict_SetItemC(PsycoObject* po, vinfo_t* vdict,
+EXTERNFN bool PsycoDict_SetItemC(CompilerState* po, vinfo_t* vdict,
                                  PyObject* key, vinfo_t* vvalue);
-EXTERNFN vinfo_t* PsycoDict_NewPresized(PsycoObject* po, long minused);
-EXTERNFN vinfo_t* PsycoDict_FromPairs(PsycoObject* po, int count,
+EXTERNFN vinfo_t* PsycoDict_NewPresized(CompilerState* po, long minused);
+EXTERNFN vinfo_t* PsycoDict_FromPairs(CompilerState* po, int count,
                                       vinfo_t** pairs);
 
 

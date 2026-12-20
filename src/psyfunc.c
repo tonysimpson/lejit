@@ -9,7 +9,7 @@
 /***   Frame and arguments building                            ***/
 /***************************************************************/
 
-static void fix_run_time_args(PsycoObject *po, vinfo_array_t *target,
+static void fix_run_time_args(CompilerState *po, vinfo_array_t *target,
                               vinfo_array_t *source, RunTimeSource *sources) {
   int i = target->count;
   extra_assert(target->count <= source->count);
@@ -86,7 +86,7 @@ static bool fncall_collect_arguments(struct fncall_arg_s *fncall,
   }
 
   /* Collect all input vinfo_t's (globals, arguments, needed default values)
-     into a new array that mimics the PsycoObject's vlocals. */
+     into a new array that mimics the CompilerState's vlocals. */
   inputvinfos = array_new(INDEX_LOC_LOCALS_PLUS + inputargs);
   inputvinfos->items[INDEX_LOC_GLOBALS] = vglobals;
   for (i = 0; i < argcount; i++)
@@ -101,7 +101,7 @@ static bool fncall_collect_arguments(struct fncall_arg_s *fncall,
 }
 
 PSY_INLINE void fncall_finish_store(struct fncall_arg_s *fncall,
-                                    PsycoObject *po) {
+                                    CompilerState *po) {
   array_release(fncall->inputvinfos);
 
   /* store the code object */
@@ -142,20 +142,20 @@ static void fncall_store_arguments(struct fncall_arg_s *fncall,
      set to NULL by array_new(). */
 }
 
-/* Build a PsycoObject "frame" corresponding to the call of a Python
+/* Build a CompilerState "frame" corresponding to the call of a Python
    function.  If 'sources!=NULL', it is set to an array of the sources of
    the values that must be pushed to make the call. */
-static PsycoObject *psyco_build_frame(struct fncall_arg_s *fncall,
+static CompilerState *psyco_build_frame(struct fncall_arg_s *fncall,
                                       int recursion, RunTimeSource **sources) {
-  /* build a "frame" in a PsycoObject according to the given code object. */
+  /* build a "frame" in a CompilerState according to the given code object. */
   vinfo_array_t *arraycopy;
-  PsycoObject *po;
+  CompilerState *po;
   int rtcount;
   RunTimeSource *source1;
 
-  po = PsycoObject_New(fncall->po_size);
+  po = CompilerState_New(fncall->po_size);
   po->vlocals.count = fncall->po_size;
-  INIT_PROCESSOR_PSYCOOBJECT(po);
+  INIT_PROCESSOR_STATE(po);
   po->pr.auto_recursion = AUTO_RECURSION(recursion);
 
   /* duplicate the inputvinfos. If two arguments share some common part, they
@@ -193,12 +193,12 @@ static PsycoObject *psyco_build_frame(struct fncall_arg_s *fncall,
 }
 
 /* extra data that must be saved about a parent frame when a child
-   frame is about to be run in-line in the same PsycoObject */
+   frame is about to be run in-line in the same CompilerState */
 #define LOC_INLINE_CO 0
 #define LOC_INLINE_NEXT_INSTR 1
 #define TOTAL_LOC_INLINE 2
 
-static vinfo_t *call_with_inline_frame(PsycoObject *po,
+static vinfo_t *call_with_inline_frame(CompilerState *po,
                                        struct fncall_arg_s *fncall,
                                        int recursion) {
   /* note: 'recursion' is ignored */
@@ -230,7 +230,7 @@ static vinfo_t *call_with_inline_frame(PsycoObject *po,
 }
 
 DEFINEFN
-vinfo_t *psyco_save_inline_po(PsycoObject *po) {
+vinfo_t *psyco_save_inline_po(CompilerState *po) {
   int i = po->vlocals.count;
   vinfo_t **pp = po->vlocals.items;
   vinfo_t *v = vinfo_new(VirtualTime_New(&EInline));
@@ -246,7 +246,7 @@ vinfo_t *psyco_save_inline_po(PsycoObject *po) {
 }
 
 DEFINEFN
-PsycoObject *psyco_restore_inline_po(PsycoObject *po, vinfo_array_t **a) {
+CompilerState *psyco_restore_inline_po(CompilerState *po, vinfo_array_t **a) {
   int i;
   vinfo_t *v;
   vinfo_array_t *array = *a;
@@ -255,7 +255,7 @@ PsycoObject *psyco_restore_inline_po(PsycoObject *po, vinfo_array_t **a) {
   for (i = po->vlocals.count; i--;)
     vinfo_xdecref(po->vlocals.items[i], po);
   i = array->count - TOTAL_LOC_INLINE;
-  po = PsycoObject_Resize(po, i);
+  po = CompilerState_Resize(po, i);
   po->vlocals.count = i; /* attention, vlocals.count cannot be larger than i
                             even if there is enough memory already allocated */
   while (i--)
@@ -298,11 +298,11 @@ static PyObject *cimpl_call_pyfunc(PyCodeObject *co, PyObject *globals,
   } while (0)
 
 DEFINEFN
-vinfo_t *psyco_call_pyfunc(PsycoObject *po, PyCodeObject *co, vinfo_t *vglobals,
+vinfo_t *psyco_call_pyfunc(CompilerState *po, PyCodeObject *co, vinfo_t *vglobals,
                            vinfo_t *vdefaults, vinfo_t *arg_tuple,
                            int recursion) {
   CodeBufferObject *codebuf;
-  PsycoObject *mypo;
+  CompilerState *mypo;
   Source *sources;
   vinfo_t *result;
   int tuple_size, argcount, defcount = -2;
@@ -358,7 +358,7 @@ vinfo_t *psyco_call_pyfunc(PsycoObject *po, PyCodeObject *co, vinfo_t *vglobals,
     argcount = get_arguments_count(&mypo->vlocals);
 
     /* compile the function (this frees mypo) */
-    codebuf = psyco_compile_code(mypo, PsycoObject_Ready(mypo));
+    codebuf = psyco_compile_code(mypo, CompilerState_Ready(mypo));
 
     /* get the run-time argument sources and push them on the stack
        and write the actual CALL */

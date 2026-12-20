@@ -8,14 +8,14 @@
 
 DEFINEFN
 code_t *
-psyco_finish_return(PsycoObject *po, Source retval)
+psyco_finish_return(CompilerState *po, Source retval)
 {
     code_t *code;
     int retpos = getstack(LOC_CONTINUATION->source);
     extra_assert(retpos != RunTime_StackNone);
     function_return(po, retval, retpos);
     code = po->code;
-    PsycoObject_Delete(po);
+    CompilerState_Delete(po);
     return code;
 }
 
@@ -34,7 +34,7 @@ cc_from_vsource(Source source)
 }
 
 static bool
-generic_computed_cc(PsycoObject *po, vinfo_t *v)
+generic_computed_cc(CompilerState *po, vinfo_t *v)
 {
     /* also upon forking, because the condition codes cannot be
        sent as arguments (function calls typically require adds
@@ -53,7 +53,7 @@ generic_computed_cc(PsycoObject *po, vinfo_t *v)
 
 DEFINEFN
 vinfo_t *
-psyco_vinfo_condition(PsycoObject *po, condition_code_t cc)
+psyco_vinfo_condition(CompilerState *po, condition_code_t cc)
 {
     vinfo_t *result;
     if ((int)cc < CC_TOTAL) {
@@ -110,7 +110,7 @@ psyco_vsource_cc(Source source)
 
 DEFINEFN
 void
-psyco_resolved_cc(PsycoObject *po, condition_code_t cc_known_true)
+psyco_resolved_cc(CompilerState *po, condition_code_t cc_known_true)
 {
     if ((int)cc_known_true < CC_TOTAL) {
         vinfo_t *v;
@@ -145,7 +145,7 @@ psyco_resolved_cc(PsycoObject *po, condition_code_t cc_known_true)
 /***   run-time switches                                       ***/
 
 static bool
-computed_promotion(PsycoObject *po, vinfo_t *v)
+computed_promotion(CompilerState *po, vinfo_t *v)
 {
     /* uncomputable, but still use the address of computed_promotion() as a
        tag to figure out if a virtual source is a c_promotion_s structure. */
@@ -169,17 +169,17 @@ psyco_vsource_is_promotion(VirtualTimeSource source)
 
 /* implemented in iencoding.c */
 EXTERNFN vinfo_t *
-compile_time_call(PsycoObject *po, void *c_function, int flags, int arg_count,
+compile_time_call(CompilerState *po, void *c_function, int flags, int arg_count,
                   char argtags[], long args[]);
 EXTERNFN vinfo_t *
-run_time_call(PsycoObject *po, void *c_function, int flags, int arg_count,
+run_time_call(CompilerState *po, void *c_function, int flags, int arg_count,
               char argtags[], long args[], int total_output_array_size);
 
 #define MAX_ARGUMENTS_COUNT 7
 
 DEFINEFN
 vinfo_t *
-psyco_generic_call(PsycoObject *po, void *c_function, int flags,
+psyco_generic_call(CompilerState *po, void *c_function, int flags,
                    const char *arguments, ...)
 {
     char argtags[MAX_ARGUMENTS_COUNT];
@@ -330,11 +330,11 @@ psyco_generic_call(PsycoObject *po, void *c_function, int flags,
 
 /* forward */
 static condition_code_t
-int_cmp_i(PsycoObject *po, vinfo_t *rt1, long immed2, int py_op);
+int_cmp_i(CompilerState *po, vinfo_t *rt1, long immed2, int py_op);
 
 DEFINEFN
 condition_code_t
-integer_non_null(PsycoObject *po, vinfo_t *vi)
+integer_non_null(CompilerState *po, vinfo_t *vi)
 {
     condition_code_t result;
 
@@ -359,7 +359,7 @@ integer_non_null(PsycoObject *po, vinfo_t *vi)
 
 DEFINEFN
 condition_code_t
-integer_NON_NULL(PsycoObject *po, vinfo_t *vi)
+integer_NON_NULL(CompilerState *po, vinfo_t *vi)
 {
     condition_code_t result;
 
@@ -403,7 +403,7 @@ integer_NON_NULL(PsycoObject *po, vinfo_t *vi)
 
 DEFINEFN
 vinfo_t *
-integer_add(PsycoObject *po, vinfo_t *v1, vinfo_t *v2, bool ovf)
+integer_add(CompilerState *po, vinfo_t *v1, vinfo_t *v2, bool ovf)
 {
     GENERIC_BINARY_HEADER;
     if (is_compiletime(v1->source)) {
@@ -439,7 +439,7 @@ integer_add(PsycoObject *po, vinfo_t *v1, vinfo_t *v2, bool ovf)
 
 DEFINEFN
 vinfo_t *
-integer_add_i(PsycoObject *po, vinfo_t *v1, long value2, bool unsafe)
+integer_add_i(CompilerState *po, vinfo_t *v1, long value2, bool unsafe)
 {
     if (value2 == 0) {
         /* adding zero to v1 */
@@ -458,7 +458,7 @@ integer_add_i(PsycoObject *po, vinfo_t *v1, long value2, bool unsafe)
 
 DEFINEFN
 vinfo_t *
-integer_sub(PsycoObject *po, vinfo_t *v1, vinfo_t *v2, bool ovf)
+integer_sub(CompilerState *po, vinfo_t *v1, vinfo_t *v2, bool ovf)
 {
     GENERIC_BINARY_HEADER;
     if (is_compiletime(v1->source)) {
@@ -486,7 +486,7 @@ integer_sub(PsycoObject *po, vinfo_t *v1, vinfo_t *v2, bool ovf)
 
 DEFINEFN
 vinfo_t *
-integer_or(PsycoObject *po, vinfo_t *v1, vinfo_t *v2)
+integer_or(CompilerState *po, vinfo_t *v1, vinfo_t *v2)
 {
     GENERIC_BINARY_HEADER;
     GENERIC_BINARY_CT_CT(a | b);
@@ -496,7 +496,7 @@ integer_or(PsycoObject *po, vinfo_t *v1, vinfo_t *v2)
 
 DEFINEFN
 vinfo_t *
-integer_xor(PsycoObject *po, vinfo_t *v1, vinfo_t *v2)
+integer_xor(CompilerState *po, vinfo_t *v1, vinfo_t *v2)
 {
     GENERIC_BINARY_HEADER;
     GENERIC_BINARY_CT_CT(a ^ b);
@@ -506,7 +506,7 @@ integer_xor(PsycoObject *po, vinfo_t *v1, vinfo_t *v2)
 
 DEFINEFN
 vinfo_t *
-integer_and(PsycoObject *po, vinfo_t *v1, vinfo_t *v2)
+integer_and(CompilerState *po, vinfo_t *v1, vinfo_t *v2)
 {
     GENERIC_BINARY_HEADER;
     GENERIC_BINARY_CT_CT(a & b);
@@ -515,7 +515,7 @@ integer_and(PsycoObject *po, vinfo_t *v1, vinfo_t *v2)
 }
 
 static vinfo_t *
-int_mul_i(PsycoObject *po, vinfo_t *v1, long value2, bool ovf)
+int_mul_i(CompilerState *po, vinfo_t *v1, long value2, bool ovf)
 {
     switch (value2) {
         case 0:
@@ -535,7 +535,7 @@ int_mul_i(PsycoObject *po, vinfo_t *v1, long value2, bool ovf)
 
 DEFINEFN
 vinfo_t *
-integer_mul(PsycoObject *po, vinfo_t *v1, vinfo_t *v2, bool ovf)
+integer_mul(CompilerState *po, vinfo_t *v1, vinfo_t *v2, bool ovf)
 {
     GENERIC_BINARY_HEADER;
     if (is_compiletime(v1->source)) {
@@ -560,7 +560,7 @@ integer_mul(PsycoObject *po, vinfo_t *v1, vinfo_t *v2, bool ovf)
 
 DEFINEFN
 vinfo_t *
-integer_mul_i(PsycoObject *po, vinfo_t *v1, long value2)
+integer_mul_i(CompilerState *po, vinfo_t *v1, long value2)
 {
     GENERIC_BINARY_HEADER_i;
     if (is_compiletime(v1->source)) {
@@ -572,7 +572,7 @@ integer_mul_i(PsycoObject *po, vinfo_t *v1, long value2)
 
 DEFINEFN
 vinfo_t *
-integer_lshift(PsycoObject *po, vinfo_t *v1, vinfo_t *v2)
+integer_lshift(CompilerState *po, vinfo_t *v1, vinfo_t *v2)
 {
     condition_code_t cc;
     GENERIC_BINARY_HEADER;
@@ -599,7 +599,7 @@ integer_lshift(PsycoObject *po, vinfo_t *v1, vinfo_t *v2)
 
 DEFINEFN
 vinfo_t *
-integer_lshift_i(PsycoObject *po, vinfo_t *v1, long counter)
+integer_lshift_i(CompilerState *po, vinfo_t *v1, long counter)
 {
     GENERIC_BINARY_HEADER_i;
     if (0 < counter && counter < LONG_BIT) {
@@ -624,7 +624,7 @@ integer_lshift_i(PsycoObject *po, vinfo_t *v1, long counter)
 
 DEFINEFN /* signed */
     vinfo_t *
-    integer_rshift(PsycoObject *po, vinfo_t *v1, vinfo_t *v2)
+    integer_rshift(CompilerState *po, vinfo_t *v1, vinfo_t *v2)
 {
     condition_code_t cc;
     GENERIC_BINARY_HEADER;
@@ -651,7 +651,7 @@ DEFINEFN /* signed */
 
 DEFINEFN /* signed */
     vinfo_t *
-    integer_rshift_i(PsycoObject *po, vinfo_t *v1, long counter)
+    integer_rshift_i(CompilerState *po, vinfo_t *v1, long counter)
 {
     GENERIC_BINARY_HEADER_i;
     if (counter >= LONG_BIT - 1) {
@@ -679,7 +679,7 @@ DEFINEFN /* signed */
 
 DEFINEFN
 vinfo_t *
-integer_urshift_i(PsycoObject *po, vinfo_t *v1, long counter)
+integer_urshift_i(CompilerState *po, vinfo_t *v1, long counter)
 {
     GENERIC_BINARY_HEADER_i;
     if (0 < counter && counter < LONG_BIT) {
@@ -704,7 +704,7 @@ integer_urshift_i(PsycoObject *po, vinfo_t *v1, long counter)
 }
 
 /* DEFINEFN */
-/* vinfo_t* integer_lshift(PsycoObject* po, vinfo_t* v1, vinfo_t* v2) */
+/* vinfo_t* integer_lshift(CompilerState* po, vinfo_t* v1, vinfo_t* v2) */
 /* { */
 /*   NonVirtualSource v1s, v2s; */
 /*   v2s = vinfo_compute(v2, po); */
@@ -732,7 +732,7 @@ integer_urshift_i(PsycoObject *po, vinfo_t *v1, long counter)
 
 DEFINEFN
 vinfo_t *
-integer_inv(PsycoObject *po, vinfo_t *v1)
+integer_inv(CompilerState *po, vinfo_t *v1)
 {
     GENERIC_UNARY_HEADER;
     GENERIC_UNARY_CT(~a, false, false);
@@ -741,7 +741,7 @@ integer_inv(PsycoObject *po, vinfo_t *v1)
 
 DEFINEFN
 vinfo_t *
-integer_neg(PsycoObject *po, vinfo_t *v1, bool ovf)
+integer_neg(CompilerState *po, vinfo_t *v1, bool ovf)
 {
     GENERIC_UNARY_HEADER;
     GENERIC_UNARY_CT(-a, ovf, c == (-LONG_MAX - 1));
@@ -750,7 +750,7 @@ integer_neg(PsycoObject *po, vinfo_t *v1, bool ovf)
 
 DEFINEFN
 vinfo_t *
-integer_abs(PsycoObject *po, vinfo_t *v1, bool ovf)
+integer_abs(CompilerState *po, vinfo_t *v1, bool ovf)
 {
     GENERIC_UNARY_HEADER;
     if (is_nonneg(v1->source)) {
@@ -800,7 +800,7 @@ immediate_compare(long a, long b, int base_py_op)
 }
 
 static condition_code_t
-int_cmp_i(PsycoObject *po, vinfo_t *rt1, long immed2, int py_op)
+int_cmp_i(CompilerState *po, vinfo_t *rt1, long immed2, int py_op)
 {
     int base_py_op = py_op & COMPARE_OP_MASK;
     extra_assert(is_runtime(rt1->source));
@@ -914,7 +914,7 @@ static const int inverted_py_op[8] = {
 
 DEFINEFN
 condition_code_t
-integer_cmp(PsycoObject *po, vinfo_t *v1, vinfo_t *v2, int py_op)
+integer_cmp(CompilerState *po, vinfo_t *v1, vinfo_t *v2, int py_op)
 {
     int base_py_op = py_op & COMPARE_OP_MASK;
 
@@ -960,7 +960,7 @@ integer_cmp(PsycoObject *po, vinfo_t *v1, vinfo_t *v2, int py_op)
 
 DEFINEFN
 condition_code_t
-integer_cmp_i(PsycoObject *po, vinfo_t *v1, long value2, int py_op)
+integer_cmp_i(CompilerState *po, vinfo_t *v1, long value2, int py_op)
 {
     if (!compute_vinfo(v1, po))
         return CC_ERROR;
@@ -975,7 +975,7 @@ integer_cmp_i(PsycoObject *po, vinfo_t *v1, long value2, int py_op)
 
 DEFINEFN
 vinfo_t *
-integer_conditional(PsycoObject *po, condition_code_t cc, long immed_true,
+integer_conditional(CompilerState *po, condition_code_t cc, long immed_true,
                     long immed_false)
 {
     switch ((int)cc) {

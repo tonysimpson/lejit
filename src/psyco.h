@@ -116,15 +116,15 @@ typedef unsigned char code_t;
 
 typedef struct vinfo_s vinfo_t;             /* defined in compiler.h */
 typedef struct vinfo_array_s vinfo_array_t; /* defined in compiler.h */
-typedef struct PsycoObject_s PsycoObject;   /* defined in compiler.h */
-typedef struct FrozenPsycoObject_s FrozenPsycoObject; /* def in dispatcher.h */
+typedef struct CompilerState_s CompilerState;   /* defined in compiler.h */
+typedef struct CompilerSnapshot_s CompilerSnapshot; /* def in dispatcher.h */
 typedef struct CodeBufferObject_s CodeBufferObject;  /* def in codemanager.h */
 typedef struct global_entries_s global_entries_t;  /* def in dispatcher.h */
 typedef struct mergepoint_s mergepoint_t;   /* defined in mergepoint.h */
 
 /* moved here from vcompiler.h because needed by numerous header files.
    See vcompiler.h for comments */
-typedef bool (*compute_fn_t)(PsycoObject* po, vinfo_t* vi);
+typedef bool (*compute_fn_t)(CompilerState* po, vinfo_t* vi);
 typedef PyObject* (*direct_compute_fn_t)(vinfo_t* vi, char* data);
 typedef struct {
   compute_fn_t compute_fn;
@@ -150,7 +150,7 @@ typedef struct {
 
 /* defined in pycompiler.c */
 #define GLOBAL_ENTRY_POINT	psyco_pycompiler_mainloop
-EXTERNFN code_t* psyco_pycompiler_mainloop(PsycoObject* po);
+EXTERNFN code_t* psyco_pycompiler_mainloop(CompilerState* po);
 
 
 /* XXX no handling of out-of-memory conditions. We have to define precisely
@@ -161,14 +161,14 @@ EXTERNFN void psyco_out_of_memory(char *filename, int lineno);
 #define OUT_OF_MEMORY()      psyco_out_of_memory(__FILE__, __LINE__)
 
 /* defined in dispatcher.c */
-EXTERNFN void PsycoObject_EmergencyCodeRoom(PsycoObject* po);
+EXTERNFN void CompilerState_EmergencyCodeRoom(CompilerState* po);
 
 #if LE_TRACE
 /* Calls hooked by tools/analyser to collect compiler behaviour */
 EXTERNFN void le_trace_begin_simple_code(code_t *code);
 EXTERNFN void le_trace_end_simple_code(code_t *code);
-EXTERNFN void le_trace_begin_code(PsycoObject* po);
-EXTERNFN void le_trace_end_code(PsycoObject* po);
+EXTERNFN void le_trace_begin_code(CompilerState* po);
+EXTERNFN void le_trace_end_code(CompilerState* po);
 EXTERNFN void le_trace_jump(code_t *location, code_t *target);
 EXTERNFN void le_trace_jump_update(code_t *location, code_t *target);
 EXTERNFN void le_trace_jump_reg(code_t *location, int reg_target);
@@ -180,7 +180,7 @@ EXTERNFN void le_trace_call_reg(code_t *location, int reg_call_target);
 EXTERNFN void le_trace_return(code_t *location, int stack_adjust);
 EXTERNFN void le_trace_unsupported_opcode(PyCodeObject *co, int bytecode_index);
 EXTERNFN void le_trace_run_fail(PyCodeObject *co, char *reason);
-EXTERNFN void le_trace_unify(PsycoObject* po, CodeBufferObject *match);
+EXTERNFN void le_trace_unify(CompilerState* po, CodeBufferObject *match);
 #else
 #define le_trace_begin_simple_code(code) do {} while(0)
 #define le_trace_end_simple_code(code) do {} while(0)
@@ -207,7 +207,7 @@ EXTERNFN void le_trace_unify(PsycoObject* po, CodeBufferObject *match);
     po->code = code;\
     le_trace_end_code(po);\
     if (code >= po->codelimit) {\
-        PsycoObject_EmergencyCodeRoom(po);\
+        CompilerState_EmergencyCodeRoom(po);\
     }\
 } while(0);
 

@@ -14,7 +14,7 @@
 
 
 /* a CodeBufferObject is a pointer to emitted code.
-   The 'state' PsycoObject records the state of the compiler at
+   The 'state' CompilerState records the state of the compiler at
    the start of the emission of code. Consider this field as private.
    Future versions of the code manager will probably encode the recorded
    states in a more sophisticated form than just a dump copy.
@@ -24,7 +24,7 @@
 struct CodeBufferObject_s {
 	PyObject_HEAD
 	void* codestart;
-	FrozenPsycoObject snapshot;
+	CompilerSnapshot snapshot;
 };
 
 #define SET_CODEMODE(b, mode)   do { } while (0)   /* nothing */
@@ -37,11 +37,11 @@ EXTERNVAR PyTypeObject CodeBuffer_Type;
    frozen copy will be made. It can be NULL. If not, set 'ge' as in
    psyco_compile(). */
 EXTERNFN
-CodeBufferObject* psyco_new_code_buffer(PsycoObject* po, global_entries_t* ge, code_t** plimit);
+CodeBufferObject* psyco_new_code_buffer(CompilerState* po, global_entries_t* ge, code_t** plimit);
 
 /* creates a CodeBufferObject pointing to an already existing code target */
 EXTERNFN
-CodeBufferObject* psyco_proxy_code_buffer(PsycoObject* po, global_entries_t* ge);
+CodeBufferObject* psyco_proxy_code_buffer(CompilerState* po, global_entries_t* ge);
 
 
 /* shrink a buffer returned by new_code_buffer() */

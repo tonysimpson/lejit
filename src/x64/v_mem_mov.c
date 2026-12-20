@@ -2,7 +2,7 @@
 #include "../codegen.h"
 #include "../vcompiler.h"
 
-DEFINEFN vinfo_t* v_mem_mov(PsycoObject *po, vinfo_t *v, vinfo_t *base, vinfo_t *index, long offset, unsigned char scale, bool signed_) {
+DEFINEFN vinfo_t* v_mem_mov(CompilerState *po, vinfo_t *v, vinfo_t *base, vinfo_t *index, long offset, unsigned char scale, bool signed_) {
     reg_t v_reg, base_reg, index_reg;
     reg_t r;
     long value = 0;

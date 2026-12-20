@@ -1,14 +1,14 @@
 #include "plongobject.h"
 
 DEFINEFN
-vinfo_t *PsycoLong_AsLong(PsycoObject *po, vinfo_t *v) {
+vinfo_t *PsycoLong_AsLong(CompilerState *po, vinfo_t *v) {
   /* XXX implement me */
   return psyco_generic_call(po, PyLong_AsLong,
                             CfReturnTypeLong | CfPyErrCheckMinus1, "v", v);
 }
 
 DEFINEFN
-bool PsycoLong_AsDouble(PsycoObject *po, vinfo_t *v, vinfo_t **vd) {
+bool PsycoLong_AsDouble(CompilerState *po, vinfo_t *v, vinfo_t **vd) {
   /* XXX implement me */
   if ((*vd = psyco_generic_call(po, PyLong_AsDouble,
                                 CfPyErrCheckMinus1 | CfReturnTypeDouble, "v",
@@ -19,7 +19,7 @@ bool PsycoLong_AsDouble(PsycoObject *po, vinfo_t *v, vinfo_t **vd) {
 }
 
 DEFINEFN
-vinfo_t *PsycoLong_FromUnsignedLong(PsycoObject *po, vinfo_t *v) {
+vinfo_t *PsycoLong_FromUnsignedLong(CompilerState *po, vinfo_t *v) {
   vinfo_t *result = psyco_generic_call(po, PyLong_FromUnsignedLong,
                                        CfCommonNewRefPyObject, "v", v);
   if (result != NULL)
@@ -28,7 +28,7 @@ vinfo_t *PsycoLong_FromUnsignedLong(PsycoObject *po, vinfo_t *v) {
 }
 
 DEFINEFN
-vinfo_t *PsycoLong_FromLong(PsycoObject *po, vinfo_t *v) {
+vinfo_t *PsycoLong_FromLong(CompilerState *po, vinfo_t *v) {
   vinfo_t *result = psyco_generic_call(po, PyLong_FromLong,
                                        CfCommonNewRefPyObject, "v", v);
   if (result != NULL)
@@ -37,7 +37,7 @@ vinfo_t *PsycoLong_FromLong(PsycoObject *po, vinfo_t *v) {
 }
 
 DEFINEFN 
-vinfo_t *PsycoLong_FROM_LONG(PsycoObject *po, vinfo_t *v) {
+vinfo_t *PsycoLong_FROM_LONG(CompilerState *po, vinfo_t *v) {
   vinfo_t *result = PsycoLong_FromLong(po, v);
   if(result != NULL) {
     vinfo_decref(v, po);
@@ -76,7 +76,7 @@ RETFLOAT(2, plong_true_divide, nb_true_divide)
 #undef RETLONG
 #undef RETFLOAT
 
-static vinfo_t *plong_pow(PsycoObject *po, vinfo_t *v1, vinfo_t *v2,
+static vinfo_t *plong_pow(CompilerState *po, vinfo_t *v1, vinfo_t *v2,
                           vinfo_t *v3) {
   /* XXX tony: this is done rather then using a RET* macro because
   nb_power can return PyLongObject or PyFloatObject? Is this true.

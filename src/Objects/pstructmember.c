@@ -4,7 +4,7 @@
 #include "plongobject.h"
 
 DEFINEFN
-vinfo_t *PsycoMember_GetOne(PsycoObject *po, vinfo_t *addr, PyMemberDef *l) {
+vinfo_t *PsycoMember_GetOne(CompilerState *po, vinfo_t *addr, PyMemberDef *l) {
   condition_code_t cc;
   vinfo_t *v;
   vinfo_t *w;

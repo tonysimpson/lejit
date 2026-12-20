@@ -57,13 +57,13 @@ EXTERNVAR source_virtual_t EReturn;   /* 'return' statement */
 EXTERNVAR source_virtual_t EInline;   /* inline a frame inside a parent frame */
 
 /* Check whether a pseudo-exception is currently set */
-PSY_INLINE bool PycException_Occurred(PsycoObject *po) {
+PSY_INLINE bool PycException_Occurred(CompilerState *po) {
   return po->pr.exc != NULL;
 }
 
 /* raise an arbitrary pseudo-exception (consumes the references) */
-EXTERNFN void PycException_Clear(PsycoObject *po);
-PSY_INLINE void PycException_Raise(PsycoObject *po, vinfo_t *exc,
+EXTERNFN void PycException_Clear(CompilerState *po);
+PSY_INLINE void PycException_Raise(CompilerState *po, vinfo_t *exc,
                                    vinfo_t *val) {
   if (PycException_Occurred(po))
     PycException_Clear(po);
@@ -72,22 +72,22 @@ PSY_INLINE void PycException_Raise(PsycoObject *po, vinfo_t *exc,
 }
 
 /* for Python exceptions detected at compile-time */
-EXTERNFN void PycException_SetString(PsycoObject *po, PyObject *e,
+EXTERNFN void PycException_SetString(CompilerState *po, PyObject *e,
                                      const char *text);
-EXTERNFN void PycException_SetFormat(PsycoObject *po, PyObject *e,
+EXTERNFN void PycException_SetFormat(CompilerState *po, PyObject *e,
                                      const char *fmt, ...);
 /* consumes a reference on 'v': */
-EXTERNFN void PycException_SetObject(PsycoObject *po, PyObject *e, PyObject *v);
+EXTERNFN void PycException_SetObject(CompilerState *po, PyObject *e, PyObject *v);
 /* consumes a reference on 'v': */
-EXTERNFN void PycException_SetVInfo(PsycoObject *po, PyObject *e, vinfo_t *v);
+EXTERNFN void PycException_SetVInfo(CompilerState *po, PyObject *e, vinfo_t *v);
 
 /* checking for the Python class of an exception */
-EXTERNFN vinfo_t *PycException_Matches(PsycoObject *po, PyObject *e);
+EXTERNFN vinfo_t *PycException_Matches(CompilerState *po, PyObject *e);
 
-PSY_INLINE bool PycException_Is(PsycoObject *po, source_virtual_t *sv) {
+PSY_INLINE bool PycException_Is(CompilerState *po, source_virtual_t *sv) {
   return po->pr.exc->source == VirtualTime_New(sv);
 }
-PSY_INLINE bool PycException_IsPython(PsycoObject *po) {
+PSY_INLINE bool PycException_IsPython(CompilerState *po) {
   Source src = po->pr.exc->source;
   if (is_virtualtime(src)) {
     return !(src == VirtualTime_New(&EReturn) ||
@@ -98,7 +98,7 @@ PSY_INLINE bool PycException_IsPython(PsycoObject *po) {
 
 /* fetch a Python exception set at compile-time (that is, now) and turn into
    a pseudo-exception (typically to be re-raised at run-time). */
-EXTERNFN void psyco_virtualize_exception(PsycoObject *po);
+EXTERNFN void psyco_virtualize_exception(CompilerState *po);
 
 /*****************************************************************/
 /***   Promotion                                               ***/
@@ -107,7 +107,7 @@ EXTERNFN void psyco_virtualize_exception(PsycoObject *po);
    compile-time". If 'promotion->fs' is not NULL, only promote if the
    run-time value turns out to be in the given set.
 */
-EXTERNFN void PycException_Promote(PsycoObject *po, vinfo_t *vi,
+EXTERNFN void PycException_Promote(CompilerState *po, vinfo_t *vi,
                                    c_promotion_t *promotion);
 
 /* A powerful function: it appears to return the value of the
@@ -115,7 +115,7 @@ EXTERNFN void PycException_Promote(PsycoObject *po, vinfo_t *vi,
    by raising a EPromotion exception if needed. Returns -1 in
    this case; use PycException_Occurred() to know if it is really
    an exception or a plain normal -1. */
-PSY_INLINE long psyco_atcompiletime(PsycoObject *po, vinfo_t *vi) {
+PSY_INLINE long psyco_atcompiletime(CompilerState *po, vinfo_t *vi) {
   if (!compute_vinfo(vi, po))
     return -1;
   if (is_runtime(vi->source)) {
@@ -129,7 +129,7 @@ PSY_INLINE long psyco_atcompiletime(PsycoObject *po, vinfo_t *vi) {
 }
 /* the same if the value to promote is itself a PyObject* which can be
    used as key in the look-up dictionary */
-PSY_INLINE PyObject *psyco_pyobj_atcompiletime(PsycoObject *po, vinfo_t *vi) {
+PSY_INLINE PyObject *psyco_pyobj_atcompiletime(CompilerState *po, vinfo_t *vi) {
   if (!compute_vinfo(vi, po))
     return NULL;
   if (is_runtime(vi->source)) {
@@ -144,9 +144,9 @@ PSY_INLINE PyObject *psyco_pyobj_atcompiletime(PsycoObject *po, vinfo_t *vi) {
 /* the same again, detecting megamorphic sites: if many different run-time
    values keep showing up, return 0.  If successfully promoted, return 1.
    In case of exception, return -1. */
-/*EXTERNFN int psyco_atcompiletime_mega(PsycoObject* po, vinfo_t *vi,
+/*EXTERNFN int psyco_atcompiletime_mega(CompilerState* po, vinfo_t *vi,
                                         long *out);*/
-EXTERNFN int psyco_pyobj_atcompiletime_mega(PsycoObject *po, vinfo_t *vi,
+EXTERNFN int psyco_pyobj_atcompiletime_mega(CompilerState *po, vinfo_t *vi,
                                             PyObject **out);
 
 
@@ -235,11 +235,11 @@ EXTERNFN PyCFunction Psyco_DefineModuleC(PyObject *module, char *meth_name,
 #define Psyco_flag_META2 (condition_code_t) Psyco_META2
 #define Psyco_flag_META3 (condition_code_t) Psyco_META3
 
-EXTERNFN vinfo_t *Psyco_Meta1x(PsycoObject *po, void *c_function, int flags,
+EXTERNFN vinfo_t *Psyco_Meta1x(CompilerState *po, void *c_function, int flags,
                                const char *arguments, long a1);
-EXTERNFN vinfo_t *Psyco_Meta2x(PsycoObject *po, void *c_function, int flags,
+EXTERNFN vinfo_t *Psyco_Meta2x(CompilerState *po, void *c_function, int flags,
                                const char *arguments, long a1, long a2);
-EXTERNFN vinfo_t *Psyco_Meta3x(PsycoObject *po, void *c_function, int flags,
+EXTERNFN vinfo_t *Psyco_Meta3x(CompilerState *po, void *c_function, int flags,
                                const char *arguments, long a1, long a2,
                                long a3);
 
@@ -247,7 +247,7 @@ EXTERNFN vinfo_t *Psyco_Meta3x(PsycoObject *po, void *c_function, int flags,
 /*** pyc_data_t implementation and snapshots for the dispatcher ***/
 
 /* construction for non-frozen snapshots */
-EXTERNFN void pyc_data_build(PsycoObject *po, PyObject *merge_points);
+EXTERNFN void pyc_data_build(CompilerState *po, PyObject *merge_points);
 PSY_INLINE void pyc_data_release(pyc_data_t *pyc) {
   vinfo_xdecref(pyc->val, NULL);
   vinfo_xdecref(pyc->exc, NULL);

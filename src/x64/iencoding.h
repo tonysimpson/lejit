@@ -105,20 +105,20 @@ typedef enum {
 #define INDEX_CC(cc) ((int)(cc)&1)
 #define HAS_CCREG(po) ((po)->ccregs[0] != NULL || (po)->ccregs[1] != NULL)
 
-/* processor-depend part of PsycoObject */
-#define PROCESSOR_PSYCOOBJECT_FIELDS                                           \
+/* processor-depend part of CompilerState */
+#define PROCESSOR_STATE_FIELDS                                           \
   int stack_depth; /* the size of data currently pushed in the stack */        \
   vinfo_t *reg_array[REG_TOTAL]; /* the 'vinfo_t' currently stored in regs */  \
   vinfo_t *ccregs[2];            /* processor condition codes (aka flags)  */  \
                                  /* ccregs[0] is for "positive" conditions */  \
                                  /* and ccregs[1] for "negative" ones      */  \
   reg_t last_used_reg;           /* the most recently used register        */
-#define INIT_PROCESSOR_PSYCOOBJECT(po) (po->last_used_reg = REG_LOOP_START)
+#define INIT_PROCESSOR_STATE(po) (po->last_used_reg = REG_LOOP_START)
 
-#define PROCESSOR_FROZENOBJECT_FIELDS short fz_last_used_reg;
-#define SAVE_PROCESSOR_FROZENOBJECT(fpo, po)                                   \
+#define PROCESSOR_SNAPSHOT_FIELDS short fz_last_used_reg;
+#define SAVE_PROCESSOR_SNAPSHOT(fpo, po)                                   \
   (fpo->fz_last_used_reg = (int)po->last_used_reg)
-#define RESTORE_PROCESSOR_FROZENOBJECT(fpo, po)                                \
+#define RESTORE_PROCESSOR_SNAPSHOT(fpo, po)                                \
   (po->last_used_reg = (reg_t)fpo->fz_last_used_reg)
 
 #define INIT_CODE_EMISSION(code)                                               \
@@ -180,7 +180,7 @@ typedef enum {
       REG_NUMBER(po, RSOURCE_REG(rtsource)) = (vtarget);                       \
   } while (0)
 
-/* for PsycoObject_Duplicate() */
+/* for CompilerState_Duplicate() */
 #define DUPLICATE_PROCESSOR(result, po)                                        \
   do {                                                                         \
     int i;                                                                     \
@@ -919,19 +919,19 @@ typedef enum {
     }                                                                          \
   } while (0)
 
-EXTERNFN vinfo_t *bininstrgrp(PsycoObject *po, int group, bool ovf, bool nonneg,
+EXTERNFN vinfo_t *bininstrgrp(CompilerState *po, int group, bool ovf, bool nonneg,
                               vinfo_t *v1, vinfo_t *v2);
-EXTERNFN vinfo_t *bininstrmul(PsycoObject *po, bool ovf, bool nonneg,
+EXTERNFN vinfo_t *bininstrmul(CompilerState *po, bool ovf, bool nonneg,
                               vinfo_t *v1, vinfo_t *v2);
-EXTERNFN vinfo_t *bininstrshift(PsycoObject *po, int group, bool nonneg,
+EXTERNFN vinfo_t *bininstrshift(CompilerState *po, int group, bool nonneg,
                                 vinfo_t *v1, vinfo_t *v2);
-EXTERNFN condition_code_t bininstrcmp(PsycoObject *po, int base_py_op,
+EXTERNFN condition_code_t bininstrcmp(CompilerState *po, int base_py_op,
                                       vinfo_t *v1, vinfo_t *v2);
-EXTERNFN vinfo_t *bininstrcond(PsycoObject *po, condition_code_t cc,
+EXTERNFN vinfo_t *bininstrcond(CompilerState *po, condition_code_t cc,
                                long immed_true, long immed_false);
-EXTERNFN vinfo_t *unaryinstrgrp(PsycoObject *po, int group, bool ovf,
+EXTERNFN vinfo_t *unaryinstrgrp(CompilerState *po, int group, bool ovf,
                                 bool nonneg, vinfo_t *v1);
-EXTERNFN vinfo_t *unaryinstrabs(PsycoObject *po, bool ovf, bool nonneg,
+EXTERNFN vinfo_t *unaryinstrabs(CompilerState *po, bool ovf, bool nonneg,
                                 vinfo_t *v1);
 
 #define BINARY_INSTR_ADD(ovf, nonneg) bininstrgrp(po, 0, ovf, nonneg, v1, v2)
@@ -948,16 +948,16 @@ EXTERNFN vinfo_t *unaryinstrabs(PsycoObject *po, bool ovf, bool nonneg,
 #define UNARY_INSTR_NEG(ovf, nonneg) unaryinstrgrp(po, 3, ovf, nonneg, v1)
 #define UNARY_INSTR_ABS(ovf, nonneg) unaryinstrabs(po, ovf, nonneg, v1)
 
-EXTERNFN vinfo_t *bint_add_i(PsycoObject *po, vinfo_t *rt1, long value2,
+EXTERNFN vinfo_t *bint_add_i(CompilerState *po, vinfo_t *rt1, long value2,
                              bool unsafe);
-EXTERNFN vinfo_t *bint_mul_i(PsycoObject *po, vinfo_t *v1, long value2,
+EXTERNFN vinfo_t *bint_mul_i(CompilerState *po, vinfo_t *v1, long value2,
                              bool ovf);
-EXTERNFN vinfo_t *bint_lshift_i(PsycoObject *po, vinfo_t *v1, int counter);
-EXTERNFN vinfo_t *bint_rshift_i(PsycoObject *po, vinfo_t *v1, int counter);
-EXTERNFN vinfo_t *bint_urshift_i(PsycoObject *po, vinfo_t *v1, int counter);
-EXTERNFN condition_code_t bint_cmp_i(PsycoObject *po, int base_py_op,
+EXTERNFN vinfo_t *bint_lshift_i(CompilerState *po, vinfo_t *v1, int counter);
+EXTERNFN vinfo_t *bint_rshift_i(CompilerState *po, vinfo_t *v1, int counter);
+EXTERNFN vinfo_t *bint_urshift_i(CompilerState *po, vinfo_t *v1, int counter);
+EXTERNFN condition_code_t bint_cmp_i(CompilerState *po, int base_py_op,
                                      vinfo_t *rt1, long immed2);
-EXTERNFN vinfo_t *bfunction_result(PsycoObject *po, bool ref);
+EXTERNFN vinfo_t *bfunction_result(CompilerState *po, bool ref);
 
 #define PUSH_FROM_RT(source)                                                   \
   do {                                                                         \
@@ -1276,7 +1276,7 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
 #define NEED_CC_SRC(src)                                                       \
   NEED_CC_REG(is_runtime(src) ? RSOURCE_REG(src) : REG_NONE)
 /* internal */
-EXTERNFN code_t *psyco_compute_cc(PsycoObject *po, code_t *code,
+EXTERNFN code_t *psyco_compute_cc(CompilerState *po, code_t *code,
                                   reg_t reserved);
 
 #define LOAD_REG_FROM_CONDITION(rg, cc) SET_R_CC(rg, cc)

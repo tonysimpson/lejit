@@ -39,7 +39,7 @@
 
 # define PMATH_FUNC1(funcname, func)\
 static PyCFunction fallback_##func;\
-static vinfo_t* pmath_##func(PsycoObject* po, vinfo_t* vself, vinfo_t* v) {\
+static vinfo_t* pmath_##func(CompilerState* po, vinfo_t* vself, vinfo_t* v) {\
     vinfo_t *a, *x;\
     PMATH_CONVERT_TO_DOUBLE(v, a);\
     x = psyco_generic_call(po, func, CfPure|CfReturnTypeDouble, "d", a);\
@@ -53,7 +53,7 @@ error:\
 
 #define PMATH_FUNC2(funcname, func ) \
 static PyCFunction fallback_##func; \
-static vinfo_t* pmath_##func(PsycoObject* po, vinfo_t* vself, vinfo_t* varg) { \
+static vinfo_t* pmath_##func(CompilerState* po, vinfo_t* vself, vinfo_t* varg) { \
     vinfo_t *a=NULL, *b, *x; \
     vinfo_t *v1, *v2; \
     int tuplesize = PsycoTuple_Load(varg); \

@@ -10,7 +10,7 @@
 
 
 struct dmove_s {
-  PsycoObject* po;
+  CompilerState* po;
   int original_stack_depth;
   char* usages;   /* buffer: array of vinfo_t*, see ORIGINAL_VINFO() below */
   int usages_size;
@@ -55,7 +55,7 @@ static code_t* data_new_buffer(code_t* code, struct dmove_s* dm)
 static void data_original_table(vinfo_t* a, RunTimeSource bsource,
                                 struct dmove_s* dm)
 {
-  /* called on each run-time vinfo_t in the FrozenPsycoObject.
+  /* called on each run-time vinfo_t in the CompilerSnapshot.
      Record in the array dm->usages which vinfo_t is found at what position
      in the stack. Ignore the ones after dm->usages_size: they correspond to
      stack positions which will soon be deleted (because the stack will
@@ -68,7 +68,7 @@ static void data_original_table(vinfo_t* a, RunTimeSource bsource,
 static void data_update_stack(vinfo_t* a, RunTimeSource bsource,
                               struct dmove_s* dm)
 {
-  PsycoObject* po = dm->po;
+  CompilerState* po = dm->po;
   code_t* code = dm->code;
   long dststack = getstack(bsource);
   long srcstack = getstack(a->source);
@@ -179,7 +179,7 @@ static code_t* data_free_unused(code_t* code, struct dmove_s* dm,
         {
           if (has_rtref(a->source))
             {
-              PsycoObject* po = dm->po;
+              CompilerState* po = dm->po;
               code_t* saved_code;
               a->source = remove_rtref(a->source);
               
@@ -201,7 +201,7 @@ static code_t* data_free_unused(code_t* code, struct dmove_s* dm,
 }
 
 DEFINEFN
-code_t* psyco_unify(PsycoObject* po, vcompatible_t* lastmatch,
+code_t* psyco_unify(CompilerState* po, vcompatible_t* lastmatch,
                     CodeBufferObject** target)
 {
   /* Update 'po' to match 'lastmatch', then jump to 'lastmatch'. */
@@ -344,6 +344,6 @@ code_t* psyco_unify(PsycoObject* po, vcompatible_t* lastmatch,
       JUMP_TO((code_t*) dm.private_codebuf->codestart);
       le_trace_end_simple_code(code);
     }
-  PsycoObject_Delete(po);
+  CompilerState_Delete(po);
   return code;
 }

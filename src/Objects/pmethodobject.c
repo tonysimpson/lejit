@@ -1,7 +1,7 @@
 #include "pmethodobject.h"
 #include "ptupleobject.h"
 
-static bool compute_cfunction(PsycoObject *po, vinfo_t *methobj) {
+static bool compute_cfunction(CompilerState *po, vinfo_t *methobj) {
   vinfo_t *newobj;
   vinfo_t *m_self;
   vinfo_t *m_ml;
@@ -46,7 +46,7 @@ DEFINEVAR source_virtual_t psyco_computed_cfunction;
 /*** C method objects meta-implementation                    ***/
 
 DEFINEFN
-vinfo_t *PsycoCFunction_Call(PsycoObject *po, vinfo_t *func, vinfo_t *args,
+vinfo_t *PsycoCFunction_Call(CompilerState *po, vinfo_t *func, vinfo_t *args,
                              vinfo_t *kwargs) {
   long mllong;
   vinfo_t *vml = psyco_get_const(po, func, CFUNC_m_ml);

@@ -3,7 +3,7 @@
 /* for plist_getitem */
 
 
-DEFINEFN vinfo_t* PsycoSeqIter_NEW(PsycoObject* po, vinfo_t* seq)
+DEFINEFN vinfo_t* PsycoSeqIter_NEW(CompilerState* po, vinfo_t* seq)
 {
 	vinfo_t* zero;
 	vinfo_t* result = vinfo_new(VirtualTime_New(&psyco_computed_seqiter));
@@ -22,13 +22,13 @@ DEFINEFN vinfo_t* PsycoSeqIter_NEW(PsycoObject* po, vinfo_t* seq)
 }
 
 
-static vinfo_t* piter_getiter(PsycoObject* po, vinfo_t* v)
+static vinfo_t* piter_getiter(CompilerState* po, vinfo_t* v)
 {
 	vinfo_incref(v);
 	return v;
 }
 
-static vinfo_t* piter_iternext(PsycoObject* po, vinfo_t* v)
+static vinfo_t* piter_iternext(CompilerState* po, vinfo_t* v)
 {
 	vinfo_t* seq;
 	vinfo_t* index;
@@ -79,7 +79,7 @@ static vinfo_t* piter_iternext(PsycoObject* po, vinfo_t* v)
 }
 
 
-static bool compute_seqiter(PsycoObject* po, vinfo_t* v)
+static bool compute_seqiter(CompilerState* po, vinfo_t* v)
 {
 	vinfo_t* seq;
 	vinfo_t* index;

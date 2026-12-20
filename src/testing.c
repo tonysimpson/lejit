@@ -17,15 +17,15 @@ typedef struct {
 } test_value_t;
 
 typedef struct {
-  PsycoObject *po;
+  CompilerState *po;
   CodeBufferObject *codebuf;
 } test_code_t;
 
 static test_code_t begin_code(void) {
   test_code_t test;
   code_t *limit;
-  test.po = PsycoObject_New(0);
-  INIT_PROCESSOR_PSYCOOBJECT(test.po);
+  test.po = CompilerState_New(0);
+  INIT_PROCESSOR_STATE(test.po);
   test.po->stack_depth = sizeof(long); /* the return address */
   test.codebuf = psyco_new_code_buffer(test.po, NULL, &limit);
   test.po->code = test.codebuf->codestart;
@@ -33,7 +33,7 @@ static test_code_t begin_code(void) {
   return test;
 }
 
-static vinfo_t *new_value(PsycoObject *po, test_value_t value) {
+static vinfo_t *new_value(CompilerState *po, test_value_t value) {
   vinfo_t *result;
   if (value.place == NO_VALUE)
     return NULL;
@@ -88,8 +88,8 @@ Py_EXPORTED_SYMBOL void test_store(test_value_t value, test_value_t base,
    is. The jump is written first and made conditional afterwards. */
 Py_EXPORTED_SYMBOL bool test_make_code_conditional(long value, int distance) {
   test_code_t test = begin_code();
-  PsycoObject *po = test.po;
-  PsycoObject jump = *po;
+  CompilerState *po = test.po;
+  CompilerState jump = *po;
   vinfo_t *vvalue;
   code_t *is_zero = po->code;
   condition_code_t condition;

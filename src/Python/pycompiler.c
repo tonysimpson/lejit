@@ -112,38 +112,38 @@ PyCFunction Psyco_DefineModuleC(PyObject *module, char *meth_name,
 }
 
 DEFINEFN
-vinfo_t *Psyco_Meta1x(PsycoObject *po, void *c_function, int flags,
+vinfo_t *Psyco_Meta1x(CompilerState *po, void *c_function, int flags,
                       const char *arguments, long a1) {
   void *psyco_fn = Psyco_Lookup(c_function);
   if (psyco_fn == NULL) {
     return psyco_generic_call(po, c_function, flags, arguments, a1);
   } else
-    return ((vinfo_t * (*)(PsycoObject *, long))(psyco_fn))(po, a1);
+    return ((vinfo_t * (*)(CompilerState *, long))(psyco_fn))(po, a1);
 }
 
 DEFINEFN
-vinfo_t *Psyco_Meta2x(PsycoObject *po, void *c_function, int flags,
+vinfo_t *Psyco_Meta2x(CompilerState *po, void *c_function, int flags,
                       const char *arguments, long a1, long a2) {
   void *psyco_fn = Psyco_Lookup(c_function);
   if (psyco_fn == NULL)
     return psyco_generic_call(po, c_function, flags, arguments, a1, a2);
   else
-    return ((vinfo_t * (*)(PsycoObject *, long, long))(psyco_fn))(po, a1, a2);
+    return ((vinfo_t * (*)(CompilerState *, long, long))(psyco_fn))(po, a1, a2);
 }
 
 DEFINEFN
-vinfo_t *Psyco_Meta3x(PsycoObject *po, void *c_function, int flags,
+vinfo_t *Psyco_Meta3x(CompilerState *po, void *c_function, int flags,
                       const char *arguments, long a1, long a2, long a3) {
   void *psyco_fn = Psyco_Lookup(c_function);
   if (psyco_fn == NULL)
     return psyco_generic_call(po, c_function, flags, arguments, a1, a2, a3);
   else
-    return ((vinfo_t * (*)(PsycoObject *, long, long, long))(psyco_fn))(po, a1,
+    return ((vinfo_t * (*)(CompilerState *, long, long, long))(psyco_fn))(po, a1,
                                                                         a2, a3);
 }
 
 DEFINEFN
-int psyco_pyobj_atcompiletime_mega(PsycoObject *po, vinfo_t *vi,
+int psyco_pyobj_atcompiletime_mega(CompilerState *po, vinfo_t *vi,
                                    PyObject **out) {
   if (!compute_vinfo(vi, po))
     return -1;
@@ -164,7 +164,7 @@ int psyco_pyobj_atcompiletime_mega(PsycoObject *po, vinfo_t *vi,
 /***   pyc_data_t                                            ***/
 
 DEFINEFN
-void pyc_data_build(PsycoObject *po, PyObject *merge_points) {
+void pyc_data_build(CompilerState *po, PyObject *merge_points) {
   /* rebuild the data in the pyc_data_t */
   int i;
   PyCodeObject *co = po->pr.co;
@@ -185,7 +185,7 @@ DEFINEVAR source_virtual_t EReturn;   /* 'return' statement */
 DEFINEVAR source_virtual_t EInline;   /* request to inline a function */
 
 DEFINEFN
-void PycException_SetString(PsycoObject *po, PyObject *e, const char *text) {
+void PycException_SetString(CompilerState *po, PyObject *e, const char *text) {
   PyObject *s = PyUnicode_FromString(text);
   if (s == NULL)
     OUT_OF_MEMORY();
@@ -193,26 +193,26 @@ void PycException_SetString(PsycoObject *po, PyObject *e, const char *text) {
 }
 
 DEFINEFN
-void PycException_SetObject(PsycoObject *po, PyObject *e, PyObject *v) {
+void PycException_SetObject(CompilerState *po, PyObject *e, PyObject *v) {
   PycException_Raise(
       po, vinfo_new(CompileTime_New((long)e)),
       vinfo_new(CompileTime_NewSk(sk_new((long)v, SkFlagPyObj))));
 }
 
 DEFINEFN
-void PycException_SetVInfo(PsycoObject *po, PyObject *e, vinfo_t *v) {
+void PycException_SetVInfo(CompilerState *po, PyObject *e, vinfo_t *v) {
   PycException_Raise(po, vinfo_new(CompileTime_New((long)e)), v);
 }
 
 DEFINEFN
-void PycException_Promote(PsycoObject *po, vinfo_t *vi,
+void PycException_Promote(CompilerState *po, vinfo_t *vi,
                           c_promotion_t *promotion) {
   vinfo_incref(vi);
   PycException_Raise(po, vinfo_new(VirtualTime_New(&promotion->header)), vi);
 }
 
 DEFINEFN
-void PycException_SetFormat(PsycoObject *po, PyObject *e, const char *fmt,
+void PycException_SetFormat(CompilerState *po, PyObject *e, const char *fmt,
                             ...) {
   PyObject *s;
   va_list vargs;
@@ -227,7 +227,7 @@ void PycException_SetFormat(PsycoObject *po, PyObject *e, const char *fmt,
 }
 
 DEFINEFN
-vinfo_t *PycException_Matches(PsycoObject *po, PyObject *e) {
+vinfo_t *PycException_Matches(CompilerState *po, PyObject *e) {
   vinfo_t *result;
   if (PycException_Is(po, &ERtPython)) {
     /* Exception raised by Python, emit a call to
@@ -235,7 +235,7 @@ vinfo_t *PycException_Matches(PsycoObject *po, PyObject *e) {
     result = psyco_generic_call(po, PyErr_ExceptionMatches, CfReturnTypeInt,
                                 "l", (long)e);
   } else if (PycException_IsPython(po)) {
-    /* Exception virtually set, that is, present in the PsycoObject
+    /* Exception virtually set, that is, present in the CompilerState
        but not actually set at run-time by Python's PyErr_SetXxx */
     result =
         psyco_generic_call(po, PyErr_GivenExceptionMatches,
@@ -246,7 +246,7 @@ vinfo_t *PycException_Matches(PsycoObject *po, PyObject *e) {
   return result;
 }
 
-PSY_INLINE void clear_pseudo_exception(PsycoObject *po) {
+PSY_INLINE void clear_pseudo_exception(CompilerState *po) {
   extra_assert(PycException_Occurred(po));
   if (po->pr.val != NULL) {
     vinfo_decref(po->pr.val, po);
@@ -257,7 +257,7 @@ PSY_INLINE void clear_pseudo_exception(PsycoObject *po) {
 }
 
 DEFINEFN
-void PycException_Clear(PsycoObject *po) {
+void PycException_Clear(CompilerState *po) {
   if (PycException_Is(po, &ERtPython)) {
     /* Clear the Python exception set at run-time */
     psyco_generic_call(po, PyErr_Clear, CfNoReturnValue, "");
@@ -266,7 +266,7 @@ void PycException_Clear(PsycoObject *po) {
 }
 
 DEFINEFN
-void psyco_virtualize_exception(PsycoObject *po) {
+void psyco_virtualize_exception(CompilerState *po) {
   /* fetch a Python exception set at compile-time (that is, now)
      and turn into a pseudo-exception (typically to be re-raised
      at run-time). Only its class and arguments are kept, so that
@@ -281,7 +281,7 @@ void psyco_virtualize_exception(PsycoObject *po) {
 }
 
 /* If the current Python exception is virtual, raise it for real */
-static bool raise_virtual_exception(PsycoObject *po) {
+static bool raise_virtual_exception(CompilerState *po) {
   if (!PycException_Is(po, &ERtPython)) {
     if (psyco_generic_call(po, PyErr_SetObject, CfNoReturnValue,
                            po->pr.val == NULL ? "vl" : "vv", po->pr.exc,
@@ -309,7 +309,7 @@ static void cimpl_add_traceback(PyCodeObject *code, PyObject *globals,
 }
 
 /* record a traceback entry for the current Python exception */
-PSY_INLINE void PsycoTraceBack_Here(PsycoObject *po, int lasti) {
+PSY_INLINE void PsycoTraceBack_Here(CompilerState *po, int lasti) {
   if (raise_virtual_exception(po))
     psyco_generic_call(po, cimpl_add_traceback, CfNoReturnValue, "lvl",
                        (long)po->pr.co, LOC_GLOBALS, (long)lasti);
@@ -395,7 +395,7 @@ void psyco_pycompiler_init(void) {
  /***   LOAD_GLOBAL tricks                                    ***/
 
 
-static void mark_varying(PsycoObject* po, PyObject* key)
+static void mark_varying(CompilerState* po, PyObject* key)
 {
         if (po->pr.changing_globals == NULL) {
                 po->pr.changing_globals = PyDict_New();
@@ -563,7 +563,7 @@ static PyObject *cimpl_import_name(PyObject *globals, PyObject *name,
   return x;
 }
 
-static vinfo_t *(*const binary_ops[])(PsycoObject *, vinfo_t *, vinfo_t *) = {
+static vinfo_t *(*const binary_ops[])(CompilerState *, vinfo_t *, vinfo_t *) = {
     [NB_ADD] = PsycoNumber_Add,
     [NB_AND] = PsycoNumber_And,
     [NB_FLOOR_DIVIDE] = PsycoNumber_FloorDivide,
@@ -597,7 +597,7 @@ static vinfo_t *(*const binary_ops[])(PsycoObject *, vinfo_t *, vinfo_t *) = {
 /***                         Main loop                         ***/
 /***************************************************************/
 
-static code_t *exit_function(PsycoObject *po) {
+static code_t *exit_function(CompilerState *po) {
   vinfo_t **locals_plus;
   vinfo_t **pp;
   Source retsource;
@@ -643,7 +643,7 @@ static code_t *exit_function(PsycoObject *po) {
    it is done */
 /* When a conditional jump jumps. True and False are tested by pointer, as the
    value is always a bool. */
-static condition_code_t jump_condition(PsycoObject *po, int opcode,
+static condition_code_t jump_condition(CompilerState *po, int opcode,
                                        vinfo_t *value) {
   switch (opcode) {
   case POP_JUMP_IF_FALSE:
@@ -658,7 +658,7 @@ static condition_code_t jump_condition(PsycoObject *po, int opcode,
 }
 
 DEFINEFN
-code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
+code_t *psyco_pycompiler_mainloop(CompilerState *po) {
   /* 'stack_a' is the Python stack base pointer */
   vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
   instruction_t instr;
@@ -1451,7 +1451,7 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
           /* when respawning, just forget everything we
              wrote so far and come back to the beginning
              again */
-          PsycoObject_EmergencyCodeRoom(po);
+          CompilerState_EmergencyCodeRoom(po);
         } else {
           /* normal case: save the current position, and
              stop compilation. When this point is reached

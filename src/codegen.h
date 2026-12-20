@@ -21,14 +21,14 @@
 /* return a new vinfo_t* meaning `in the processor flags, true if <cc>',
    as an integer 0 or 1.  The source of the vinfo_t* is compile-time
    if cc is CC_ALWAYS_TRUE/FALSE, and virtual-time otherwise. */
-EXTERNFN vinfo_t* psyco_vinfo_condition(PsycoObject* po, condition_code_t cc);
+EXTERNFN vinfo_t* psyco_vinfo_condition(CompilerState* po, condition_code_t cc);
 EXTERNFN VirtualTimeSource psyco_source_condition(condition_code_t cc);
 
 /* if 'source' comes from psyco_vinfo_condition(), return its <cc>;
    otherwise return CC_ALWAYS_FALSE. */
 #if HAVE_CCREG
 EXTERNFN condition_code_t psyco_vsource_cc(Source source);
-EXTERNFN void psyco_resolved_cc(PsycoObject* po, condition_code_t cc_known_true);
+EXTERNFN void psyco_resolved_cc(CompilerState* po, condition_code_t cc_known_true);
 #else
 # define psyco_vsource_cc(src)  CC_ALWAYS_FALSE
 #endif
@@ -38,7 +38,7 @@ EXTERNFN void psyco_resolved_cc(PsycoObject* po, condition_code_t cc_known_true)
 /* XXX to do: references from the code buffers. This is tricky because
    we can have quite indirect references, or references to a subobject of
    a Python object, or to a field only of a Python object, etc... */
-PSY_INLINE long reference_from_code(PsycoObject* po, CompileTimeSource source)
+PSY_INLINE long reference_from_code(CompilerState* po, CompileTimeSource source)
 {
 	--- DISABLED ---
 	source_known_t* sk = CompileTime_Get(source);
@@ -82,7 +82,7 @@ PSY_INLINE long reference_from_code(PsycoObject* po, CompileTimeSource source)
    psyco_generic_call() fills the array with run-time vinfo_ts
    representing the output values.
 */
-EXTERNFN vinfo_t* psyco_generic_call(PsycoObject* po, void* c_function,
+EXTERNFN vinfo_t* psyco_generic_call(CompilerState* po, void* c_function,
                                      int flags, const char* arguments, ...);
 
 #include "cf_flags.h"
@@ -90,7 +90,7 @@ EXTERNFN vinfo_t* psyco_generic_call(PsycoObject* po, void* c_function,
 /* To emit the call to other code blocks emitted by Psyco. 'argsources' gives
    the run-time sources for the arguments, as specified by
    psyco_build_frame(). */
-EXTERNFN vinfo_t* psyco_call_psyco(PsycoObject* po, CodeBufferObject* codebuf,
+EXTERNFN vinfo_t* psyco_call_psyco(CompilerState* po, CodeBufferObject* codebuf,
 				   Source argsources[], int argcount);
 
 PSY_INLINE int get_arguments_count(vinfo_array_t* vlocals) {
@@ -107,58 +107,58 @@ PSY_INLINE int get_arguments_count(vinfo_array_t* vlocals) {
    function returns a condition code it must be used immediately, before
    there is any chance for new code to be emitted. If you are unsure, use
    psyco_vinfo_condition() to turn the condition code into a 0 or 1 integer. */
-EXTERNFN condition_code_t integer_non_null(PsycoObject* po, vinfo_t* vi);
+EXTERNFN condition_code_t integer_non_null(CompilerState* po, vinfo_t* vi);
 
 /* Same as above, but consumes the reference on 'vi'. Also checks if
    'vi==NULL' and returns CC_ERROR in this case. */
-EXTERNFN condition_code_t integer_NON_NULL(PsycoObject* po, vinfo_t* vi);
+EXTERNFN condition_code_t integer_NON_NULL(CompilerState* po, vinfo_t* vi);
 
 /* Instructions with an 'ovf' parameter will check for overflow
    if 'ovf' is true. They return NULL if an overflow is detected. */
 EXTERNFN
-vinfo_t* integer_add  (PsycoObject* po, vinfo_t* v1, vinfo_t* v2, bool ovf);
+vinfo_t* integer_add  (CompilerState* po, vinfo_t* v1, vinfo_t* v2, bool ovf);
 EXTERNFN   /* 'unsafe': optimize by silently assuming no overflow is possible */
-vinfo_t* integer_add_i(PsycoObject* po, vinfo_t* v1, long value2, bool unsafe);
+vinfo_t* integer_add_i(CompilerState* po, vinfo_t* v1, long value2, bool unsafe);
 EXTERNFN
-vinfo_t* integer_sub  (PsycoObject* po, vinfo_t* v1, vinfo_t* v2, bool ovf);
+vinfo_t* integer_sub  (CompilerState* po, vinfo_t* v1, vinfo_t* v2, bool ovf);
 /*EXTERNFN XXX implement me
-  vinfo_t* integer_sub_i(PsycoObject* po, vinfo_t* v1, long value2);*/
+  vinfo_t* integer_sub_i(CompilerState* po, vinfo_t* v1, long value2);*/
 EXTERNFN
-vinfo_t* integer_mul  (PsycoObject* po, vinfo_t* v1, vinfo_t* v2, bool ovf);
+vinfo_t* integer_mul  (CompilerState* po, vinfo_t* v1, vinfo_t* v2, bool ovf);
 EXTERNFN
-vinfo_t* integer_mul_i(PsycoObject* po, vinfo_t* v1, long value2);
+vinfo_t* integer_mul_i(CompilerState* po, vinfo_t* v1, long value2);
 EXTERNFN
-vinfo_t* integer_or   (PsycoObject* po, vinfo_t* v1, vinfo_t* v2);
+vinfo_t* integer_or   (CompilerState* po, vinfo_t* v1, vinfo_t* v2);
 EXTERNFN
-vinfo_t* integer_xor  (PsycoObject* po, vinfo_t* v1, vinfo_t* v2);
+vinfo_t* integer_xor  (CompilerState* po, vinfo_t* v1, vinfo_t* v2);
 EXTERNFN
-vinfo_t* integer_and  (PsycoObject* po, vinfo_t* v1, vinfo_t* v2);
+vinfo_t* integer_and  (CompilerState* po, vinfo_t* v1, vinfo_t* v2);
 /*EXTERNFN
-  vinfo_t* integer_and_i(PsycoObject* po, vinfo_t* v1, long value2);*/
+  vinfo_t* integer_and_i(CompilerState* po, vinfo_t* v1, long value2);*/
 EXTERNFN
-vinfo_t* integer_lshift  (PsycoObject* po, vinfo_t* v1, vinfo_t* v2);
+vinfo_t* integer_lshift  (CompilerState* po, vinfo_t* v1, vinfo_t* v2);
 EXTERNFN              /* signed */
-vinfo_t* integer_rshift  (PsycoObject* po, vinfo_t* v1, vinfo_t* v2);
+vinfo_t* integer_rshift  (CompilerState* po, vinfo_t* v1, vinfo_t* v2);
 /*EXTERNFN              unsigned
-  vinfo_t* integer_urshift  (PsycoObject* po, vinfo_t* v1, vinfo_t* v2);*/
+  vinfo_t* integer_urshift  (CompilerState* po, vinfo_t* v1, vinfo_t* v2);*/
 EXTERNFN
-vinfo_t* integer_lshift_i(PsycoObject* po, vinfo_t* v1, long counter);
+vinfo_t* integer_lshift_i(CompilerState* po, vinfo_t* v1, long counter);
 EXTERNFN              /* signed */
-vinfo_t* integer_rshift_i(PsycoObject* po, vinfo_t* v1, long counter);
+vinfo_t* integer_rshift_i(CompilerState* po, vinfo_t* v1, long counter);
 EXTERNFN              /* unsigned */
-vinfo_t* integer_urshift_i(PsycoObject* po, vinfo_t* v1, long counter);
+vinfo_t* integer_urshift_i(CompilerState* po, vinfo_t* v1, long counter);
 EXTERNFN
-vinfo_t* integer_inv  (PsycoObject* po, vinfo_t* v1);
+vinfo_t* integer_inv  (CompilerState* po, vinfo_t* v1);
 EXTERNFN
-vinfo_t* integer_neg  (PsycoObject* po, vinfo_t* v1, bool ovf);
+vinfo_t* integer_neg  (CompilerState* po, vinfo_t* v1, bool ovf);
 EXTERNFN
-vinfo_t* integer_abs  (PsycoObject* po, vinfo_t* v1, bool ovf);
+vinfo_t* integer_abs  (CompilerState* po, vinfo_t* v1, bool ovf);
 /* Comparison: 'py_op' is one of Python's rich comparison numbers
    Py_LT, Py_LE, Py_EQ, Py_NE, Py_GT, Py_GE
    optionally together with COMPARE_UNSIGNED, CHEAT_MAXINT. */
-EXTERNFN condition_code_t integer_cmp  (PsycoObject* po, vinfo_t* v1,
+EXTERNFN condition_code_t integer_cmp  (CompilerState* po, vinfo_t* v1,
 					vinfo_t* v2, int py_op);
-EXTERNFN condition_code_t integer_cmp_i(PsycoObject* po, vinfo_t* v1,
+EXTERNFN condition_code_t integer_cmp_i(CompilerState* po, vinfo_t* v1,
 					long value2, int py_op);
 #define COMPARE_UNSIGNED  8
 #define CHEAT_MAXINT     16  /* assume only a constant can be exactly
@@ -167,11 +167,11 @@ EXTERNFN condition_code_t integer_cmp_i(PsycoObject* po, vinfo_t* v1,
 #define COMPARE_OP_MASK  15
 
 /* Return one of two constants, depending on the condition code */
-EXTERNFN vinfo_t* integer_conditional(PsycoObject* po, condition_code_t cc,
+EXTERNFN vinfo_t* integer_conditional(CompilerState* po, condition_code_t cc,
                                       long immed_true, long immed_false);
 
 /* make a run-time copy of a vinfo_t */
-EXTERNFN vinfo_t* make_runtime_copy(PsycoObject* po, vinfo_t* v);
+EXTERNFN vinfo_t* make_runtime_copy(CompilerState* po, vinfo_t* v);
 
 PSY_INLINE int intlog2(long value) {
   int counter = 0;
@@ -186,7 +186,7 @@ PSY_INLINE int intlog2(long value) {
 
 /* write a return, clearing the stack as necessary, and releases 'po'.
    'retval' may not be virtual-time in the current implementation. */
-EXTERNFN code_t* psyco_finish_return(PsycoObject* po, Source retval);
+EXTERNFN code_t* psyco_finish_return(CompilerState* po, Source retval);
 
 /* write codes that calls the C function 'fn' and jumps to its
    return value.
@@ -198,7 +198,7 @@ EXTERNFN code_t* psyco_finish_return(PsycoObject* po, Source retval);
    1) the same pointer to the closure data
    2) the run-time value described by 'extraarg' if != SOURCE_DUMMY. */
 EXTERNFN
-void* psyco_call_code_builder(PsycoObject* po, void* fn, int restore,
+void* psyco_call_code_builder(CompilerState* po, void* fn, int restore,
                               RunTimeSource extraarg, size_t block_size);
 
 #if 0   /* disabled */
@@ -206,7 +206,7 @@ void* psyco_call_code_builder(PsycoObject* po, void* fn, int restore,
    have a code buffer available for psyco_finish_err_xxx().
    A temporary buffer of the size EMERGENCY_PROXY_SIZE is enough. */
 #define EMERGENCY_PROXY_SIZE    11
-code_t* psyco_emergency_jump(PsycoObject* po, code_t* code);
+code_t* psyco_emergency_jump(CompilerState* po, code_t* code);
 #endif
 
 

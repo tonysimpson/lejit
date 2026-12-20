@@ -18,32 +18,32 @@
    See the "!VLOCALS_OPC" version of compatible_array().
 */
 
-PSY_INLINE void fz_build(FrozenPsycoObject *fpo, vinfo_array_t *aa) {
+PSY_INLINE void fz_build(CompilerSnapshot *fpo, vinfo_array_t *aa) {
   fpo->fz_vlocals = array_new(aa->count);
   duplicate_array(fpo->fz_vlocals, aa);
 }
 
-PSY_INLINE void fz_unfreeze(vinfo_array_t *aa, FrozenPsycoObject *fpo) {
+PSY_INLINE void fz_unfreeze(vinfo_array_t *aa, CompilerSnapshot *fpo) {
   assert_cleared_tmp_marks(fpo->fz_vlocals);
   duplicate_array(aa, fpo->fz_vlocals);
   clear_tmp_marks(fpo->fz_vlocals);
 }
 
-PSY_INLINE void fz_release(FrozenPsycoObject *fpo) {
+PSY_INLINE void fz_release(CompilerSnapshot *fpo) {
   array_delete(fpo->fz_vlocals, NULL);
 }
 
 /* invariant: all snapshot.fz_vlocals in the fatlist have
    all their 'tmp' fields set to NULL. */
-PSY_INLINE void fz_check_invariant(FrozenPsycoObject *fpo) {
+PSY_INLINE void fz_check_invariant(CompilerSnapshot *fpo) {
   assert_cleared_tmp_marks(fpo->fz_vlocals);
 }
 
-PSY_INLINE void fz_restore_invariant(FrozenPsycoObject *fpo) {
+PSY_INLINE void fz_restore_invariant(CompilerSnapshot *fpo) {
   clear_tmp_marks(fpo->fz_vlocals);
 }
 
-PSY_INLINE int fz_top_array_count(FrozenPsycoObject *fpo) {
+PSY_INLINE int fz_top_array_count(CompilerSnapshot *fpo) {
   return fpo->fz_vlocals->count;
 }
 
@@ -78,7 +78,7 @@ static void fz_find_rt1(vinfo_array_t *bb, fz_find_fn callback, void *extra,
   }
 }
 
-DEFINEFN void fz_find_runtimes(vinfo_array_t *aa, FrozenPsycoObject *fpo,
+DEFINEFN void fz_find_runtimes(vinfo_array_t *aa, CompilerSnapshot *fpo,
                                fz_find_fn callback, void *extra, bool clear) {
   fz_find_rt1(fpo->fz_vlocals, callback, extra, clear
 #if ALL_CHECKS
@@ -341,18 +341,18 @@ static void fz_find_rt1(vinfo_array_t *aa, int length, fz_find_fn callback,
   }
 }
 
-PSY_INLINE void fz_load_fpo(FrozenPsycoObject *fpo) {
+PSY_INLINE void fz_load_fpo(CompilerSnapshot *fpo) {
   cmpinternal.buf_opc = (signed char *)fpo->fz_vlocals_opc;
   cmpinternal.buf_args = fpo->fz_vlocals_opc;
 }
 
-DEFINEFN void fz_find_runtimes(vinfo_array_t *aa, FrozenPsycoObject *fpo,
+DEFINEFN void fz_find_runtimes(vinfo_array_t *aa, CompilerSnapshot *fpo,
                                fz_find_fn callback, void *extra, bool clear) {
   fz_load_fpo(fpo);
   fz_find_rt1(aa, fz_getopc(), callback, extra);
 }
 
-PSY_INLINE void fz_build(FrozenPsycoObject *fpo, vinfo_array_t *aa) {
+PSY_INLINE void fz_build(CompilerSnapshot *fpo, vinfo_array_t *aa) {
   int opc_size, arg_size;
   signed char *nbuf;
   cmpinternal.buf_opc = cmpinternal.buf_end;
@@ -371,14 +371,14 @@ PSY_INLINE void fz_build(FrozenPsycoObject *fpo, vinfo_array_t *aa) {
   fpo->fz_vlocals_opc = (Source *)(nbuf + arg_size);
 }
 
-PSY_INLINE void fz_load_fpo_stack(FrozenPsycoObject *fpo) {
+PSY_INLINE void fz_load_fpo_stack(CompilerSnapshot *fpo) {
   fz_load_fpo(fpo);
   cmpinternal.tmp_counter = 0;
   cmpinternal.vcilink = &cmpinternal.sentinel;
   cmpinternal.sentinel.time = INT_MAX; /* sentinel */
 }
 
-PSY_INLINE int fz_top_array_count(FrozenPsycoObject *fpo) {
+PSY_INLINE int fz_top_array_count(CompilerSnapshot *fpo) {
   int result;
   if (fpo->fz_vlocals_opc == NULL)
     return 0;
@@ -388,7 +388,7 @@ PSY_INLINE int fz_top_array_count(FrozenPsycoObject *fpo) {
   return result;
 }
 
-PSY_INLINE void fz_unfreeze(vinfo_array_t *aa, FrozenPsycoObject *fpo) {
+PSY_INLINE void fz_unfreeze(vinfo_array_t *aa, CompilerSnapshot *fpo) {
   fz_load_fpo_stack(fpo);
   aa->count = fz_getopc();
   fz_uncompress(aa);
@@ -396,7 +396,7 @@ PSY_INLINE void fz_unfreeze(vinfo_array_t *aa, FrozenPsycoObject *fpo) {
   extra_assert(cmpinternal.vcilink == &cmpinternal.sentinel);
 }
 
-PSY_INLINE void fz_release(FrozenPsycoObject *fpo) {
+PSY_INLINE void fz_release(CompilerSnapshot *fpo) {
   if (fpo->fz_vlocals_opc != NULL) {
     fz_load_fpo(fpo);
     fz_parse(fz_getopc(), true); /* find the beginning of the pseudo-code */
@@ -404,32 +404,32 @@ PSY_INLINE void fz_release(FrozenPsycoObject *fpo) {
   }
 }
 
-PSY_INLINE void fz_check_invariant(FrozenPsycoObject *fpo) {}
+PSY_INLINE void fz_check_invariant(CompilerSnapshot *fpo) {}
 
-PSY_INLINE void fz_restore_invariant(FrozenPsycoObject *fpo) {}
+PSY_INLINE void fz_restore_invariant(CompilerSnapshot *fpo) {}
 
 #endif /* VLOCALS_OPC */
 
 /***************************************************************/
 
 DEFINEFN
-void fpo_build(FrozenPsycoObject *fpo, PsycoObject *po) {
+void CompilerSnapshot_Build(CompilerSnapshot *fpo, CompilerState *po) {
   psyco_assert_coherent1(po, false);
   clear_tmp_marks(&po->vlocals);
   fz_build(fpo, &po->vlocals);
   fpo->fz_stuff.fz_stack_depth = po->stack_depth;
-  SAVE_PROCESSOR_FROZENOBJECT(fpo, po);
+  SAVE_PROCESSOR_SNAPSHOT(fpo, po);
   fpo->fz_pyc_data = pyc_data_new(&po->pr);
 }
 
 DEFINEFN
-void fpo_release(FrozenPsycoObject *fpo) {
+void CompilerSnapshot_Release(CompilerSnapshot *fpo) {
   if (fpo->fz_pyc_data != NULL)
     pyc_data_delete(fpo->fz_pyc_data);
   fz_release(fpo);
 }
 
-static void fpo_find_regs_array(vinfo_array_t *source, PsycoObject *po) {
+static void find_regs_array(vinfo_array_t *source, CompilerState *po) {
 #if HAVE_CCREG
   condition_code_t cc;
 #endif
@@ -450,19 +450,19 @@ static void fpo_find_regs_array(vinfo_array_t *source, PsycoObject *po) {
 #endif
         /* nothing */;
       if (a->array != NullArray)
-        fpo_find_regs_array(a->array, po);
+        find_regs_array(a->array, po);
     }
   }
 }
 
 DEFINEFN
-PsycoObject *fpo_unfreeze(FrozenPsycoObject *fpo) {
-  /* rebuild a PsycoObject from 'this' */
-  PsycoObject *po = PsycoObject_New(fz_top_array_count(fpo));
+CompilerState *CompilerSnapshot_Unfreeze(CompilerSnapshot *fpo) {
+  /* rebuild a CompilerState from 'this' */
+  CompilerState *po = CompilerState_New(fz_top_array_count(fpo));
   po->stack_depth = get_stack_depth(fpo);
-  RESTORE_PROCESSOR_FROZENOBJECT(fpo, po);
+  RESTORE_PROCESSOR_SNAPSHOT(fpo, po);
   fz_unfreeze(&po->vlocals, fpo);
-  fpo_find_regs_array(&po->vlocals, po);
+  find_regs_array(&po->vlocals, po);
   frozen_copy(&po->pr, fpo->fz_pyc_data);
   pyc_data_build(po, psyco_get_merge_points(po->pr.co, -1));
   psyco_assert_coherent(po);
@@ -471,7 +471,7 @@ PsycoObject *fpo_unfreeze(FrozenPsycoObject *fpo) {
 
 /*****************************************************************
  * Respawning is restoring a frozen compiler state into a live
- * PsycoObject and restarting the compilation. It will produce
+ * CompilerState and restarting the compilation. It will produce
  * exactly the same code up to a given point. This point was
  * a jump in the run-time code, pointing to code that we did
  * not compile yet. The purpose of 'replaying' the compilation
@@ -499,7 +499,7 @@ static code_t *do_respawn(respawn_t *rs) {
   code_t *code;
   CodeBufferObject *firstcodebuf;
   CodeBufferObject *codebuf;
-  PsycoObject *po;
+  CompilerState *po;
 
   /* we might have a chain of code buffers, each containing a conditional
      jump to the next one. It ends with a proxy (not-yet-compiled) calling
@@ -525,7 +525,7 @@ static code_t *do_respawn(respawn_t *rs) {
        firstcodebuf = firstcodebuf->snapshot.fz_respawned_from)
     respawn_cnt = firstcodebuf->snapshot.fz_respawned_cnt;
   /* respawn there */
-  po = fpo_unfreeze(&firstcodebuf->snapshot);
+  po = CompilerSnapshot_Unfreeze(&firstcodebuf->snapshot);
 
   codebuf = psyco_new_code_buffer(NULL, NULL, &po->codelimit);
   codebuf->snapshot.fz_stuff.respawning = rs;
@@ -535,7 +535,7 @@ static code_t *do_respawn(respawn_t *rs) {
   /* respawn by restarting the Python compiler at the beginning of the
      instruction where it left. It will probably re-emit a few machine
      instructions -- not needed, they will be trashed, but this has
-     rebuilt the correct PsycoObject state. This occurs when eventually
+     rebuilt the correct CompilerState state. This occurs when eventually
      a positive detect_respawn() is issued. */
   po->respawn_cnt = -respawn_cnt;
   po->respawn_proxy = codebuf;
@@ -558,7 +558,7 @@ static code_t *do_respawn(respawn_t *rs) {
 }
 
 DEFINEFN
-void psyco_respawn_detected(PsycoObject *po) {
+void psyco_respawn_detected(CompilerState *po) {
   /* this is called when detect_respawn() succeeds. We can now proceed
      to the next code block in the picture above. When we reach the
      last one, it means we are about to compile the 'special' branch of
@@ -575,7 +575,7 @@ void psyco_respawn_detected(PsycoObject *po) {
   if (current == rs->respawn_from) {
     /* respawn finished */
     extra_assert(fz_top_array_count(&codebuf->snapshot) == 0);
-    fpo_build(&codebuf->snapshot, po);
+    CompilerSnapshot_Build(&codebuf->snapshot, po);
   } else {
     /* proceed to the next block */
     CodeBufferObject *nextblock;
@@ -597,7 +597,7 @@ void psyco_respawn_detected(PsycoObject *po) {
 }
 
 DEFINEFN
-void *psyco_prepare_respawn_ex(PsycoObject *po, condition_code_t jmpcondition,
+void *psyco_prepare_respawn_ex(CompilerState *po, condition_code_t jmpcondition,
                                void *fn, size_t extrasize) {
   /* ignore calls to psyco_prepare_respawn() while currently respawning */
   if (!is_respawning(po)) {
@@ -644,7 +644,7 @@ void *psyco_prepare_respawn_ex(PsycoObject *po, condition_code_t jmpcondition,
 }
 
 DEFINEFN
-bool psyco_prepare_respawn(PsycoObject *po, condition_code_t jmpcondition) {
+bool psyco_prepare_respawn(CompilerState *po, condition_code_t jmpcondition) {
   if (detect_respawn(po))
     return true;
   psyco_prepare_respawn_ex(po, jmpcondition, &do_respawn, 0);
@@ -664,19 +664,19 @@ code_t *psyco_dont_respawn(void *arg, int extrasize) {
 }
 
 DEFINEFN
-int runtime_NON_NULL_f(PsycoObject *po, vinfo_t *vi) {
+int runtime_NON_NULL_f(CompilerState *po, vinfo_t *vi) {
   condition_code_t cc = integer_NON_NULL(po, vi);
   return cc == CC_ERROR ? -1 : runtime_condition_f(po, cc);
 }
 
 DEFINEFN
-int runtime_NON_NULL_t(PsycoObject *po, vinfo_t *vi) {
+int runtime_NON_NULL_t(CompilerState *po, vinfo_t *vi) {
   condition_code_t cc = integer_NON_NULL(po, vi);
   return cc == CC_ERROR ? -1 : runtime_condition_t(po, cc);
 }
 
 DEFINEFN
-int runtime_in_bounds(PsycoObject *po, vinfo_t *vi, long lowbound,
+int runtime_in_bounds(CompilerState *po, vinfo_t *vi, long lowbound,
                       long highbound) {
   condition_code_t cc;
   if (highbound == LONG_MAX) {
@@ -699,7 +699,7 @@ int runtime_in_bounds(PsycoObject *po, vinfo_t *vi, long lowbound,
 }
 
 DEFINEFN
-void PsycoObject_EmergencyCodeRoom(PsycoObject *po) {
+void CompilerState_EmergencyCodeRoom(CompilerState *po) {
   if (!is_respawning(po)) {
     /* non-respawning case: start a new buffer, and code a JMP at
        the end of the current buffer. Note that it is exceptional
@@ -725,7 +725,7 @@ void PsycoObject_EmergencyCodeRoom(PsycoObject *po) {
 */
 static bool compatible_array(vinfo_array_t *aa, vinfo_array_t *bb,
                              vinfo_array_t **result) {
-  /* 'aa' is the array from the live PsycoObject. 'bb' is from the snapshop.
+  /* 'aa' is the array from the live CompilerState. 'bb' is from the snapshop.
      Test for compatibility. More precisely, it must be allowable for the
      living state 'aa' to jump back to the code already produced for the
      state 'bb'. There might be more information in 'aa' than in 'bb' (which
@@ -784,7 +784,7 @@ static bool compatible_array(vinfo_array_t *aa, vinfo_array_t *bb,
          with the exception of a fixed compile-time value, as
          created by a promotion. Without the following test,
          Psyco sometimes emits an infinite loop because the
-         PsycoObject after promotion is found to be compatible
+         CompilerState after promotion is found to be compatible
          with itself just before promotion. */
       if (a != NULL && is_compiletime(a->source) &&
           ((KNOWN_SOURCE(a)->refcount1_flags & SkFlagFixed) != 0))
@@ -904,7 +904,7 @@ incompatible: /* we have to reset the 'tmp' fields to NULL,
   return false;
 }
 
-PSY_INLINE bool fz_compatible_array(vinfo_array_t *aa, FrozenPsycoObject *fpo,
+PSY_INLINE bool fz_compatible_array(vinfo_array_t *aa, CompilerSnapshot *fpo,
                                     vcompatible_t *result) {
   return compatible_array(aa, fpo->fz_vlocals, &result->diff);
 }
@@ -1116,7 +1116,7 @@ static bool compatible_array(vinfo_array_t *aa, int count,
          with the exception of a fixed compile-time value, as
          created by a promotion. Without the following test,
          Psyco sometimes emits an infinite loop because the
-         PsycoObject after promotion is found to be compatible
+         CompilerState after promotion is found to be compatible
          with itself just before promotion. */
       CHECK_FOR_NULL(a)
     } else if (opc < 0) /* 'b' is a link to another 'b'. */
@@ -1248,7 +1248,7 @@ static void skip_compatible_array(int count) {
 }
 #endif /* COMPRESS_COMPILETIME_SUBITEMS */
 
-PSY_INLINE bool fz_compatible_array(vinfo_array_t *aa, FrozenPsycoObject *fpo,
+PSY_INLINE bool fz_compatible_array(vinfo_array_t *aa, CompilerSnapshot *fpo,
                                     vcompatible_t *result) {
   bool ok;
   fz_load_fpo_stack(fpo);
@@ -1267,7 +1267,7 @@ PSY_INLINE bool fz_compatible_array(vinfo_array_t *aa, FrozenPsycoObject *fpo,
 #endif /* VLOCALS_OPC */
 
 DEFINEFN
-void psyco_delete_unused_vars(PsycoObject *po, global_entries_t *ge) {
+void psyco_delete_unused_vars(CompilerState *po, global_entries_t *ge) {
   int i, limit;
   PyObject *plist = ge->fatlist;
   extra_assert(PyList_Check(plist));
@@ -1309,7 +1309,7 @@ static void compare_return_address_in_a_stupid_way(vinfo_t *a,
 }
 
 DEFINEFN
-vcompatible_t *psyco_compatible(PsycoObject *po, global_entries_t *patterns) {
+vcompatible_t *psyco_compatible(CompilerState *po, global_entries_t *patterns) {
   static vcompatible_t result; /* argh, a global variable -- well, the rest of
                                   the implementation is not re-entrant anyway */
   vinfo_array_t *bestresult = NULL; /* best result so far */
@@ -1388,7 +1388,7 @@ void psyco_stabilize(vcompatible_t *lastmatch) {
 /* psyco_unify() is implemented in idispatcher.c */
 
 DEFINEFN
-CodeBufferObject *psyco_unify_code(PsycoObject *po, vcompatible_t *lastmatch) {
+CodeBufferObject *psyco_unify_code(CompilerState *po, vcompatible_t *lastmatch) {
   /* simplified interface to psyco_unify() without using a previously
      existing code buffer. */
 
@@ -1425,7 +1425,7 @@ static int mark_to_keep(vinfo_array_t *array, bool virtual_parent) {
   return total;
 }
 
-static void remove_non_marked(vinfo_array_t *array, PsycoObject *po) {
+static void remove_non_marked(vinfo_array_t *array, CompilerState *po) {
   int i;
   for (i = array->count; i--;) {
     vinfo_t *vi = array->items[i];
@@ -1456,7 +1456,7 @@ static void remove_non_marked(vinfo_array_t *array, PsycoObject *po) {
 }
 
 DEFINEFN
-int psyco_simplify_array(vinfo_array_t *array, PsycoObject *po) {
+int psyco_simplify_array(vinfo_array_t *array, CompilerState *po) {
   /* We remove a run-time vinfo_t if it is not directly in 'array' and
      if it is not in the sub-vinfo_array_t of any virtual-time source. */
 
@@ -1473,7 +1473,7 @@ int psyco_simplify_array(vinfo_array_t *array, PsycoObject *po) {
   return total;
 }
 
-static void remove_non_compiletime(vinfo_t *v, PsycoObject *po) {
+static void remove_non_compiletime(vinfo_t *v, CompilerState *po) {
   vinfo_array_t *array = v->array;
   int j, length = array->count, newlength = 0;
   for (j = 0; j < length; j++) {
@@ -1522,7 +1522,7 @@ typedef struct rt_local_buf_s {
 typedef struct { /* produced at compile time and read by the dispatcher */
   INTERNAL_PROMOTION_FIELDS
 
-  PsycoObject *po; /* state before promotion */
+  CompilerState *po; /* state before promotion */
   vinfo_t *fix;    /* variable to promote */
 
   rt_local_buf_t *local_chained_list;
@@ -1627,12 +1627,12 @@ static code_t *do_promotion_internal(rt_promotion_t *fs, long key,
   CodeBufferObject *codebuf;
   code_t *result;
   vinfo_t *v;
-  PsycoObject *newpo;
-  PsycoObject *po = fs->po;
+  CompilerState *newpo;
+  CompilerState *po = fs->po;
   mergepoint_t *mp;
 
   /* get a copy of the compiler state */
-  newpo = PsycoObject_Duplicate(po);
+  newpo = CompilerState_Duplicate(po);
   if (newpo == NULL)
     OUT_OF_MEMORY();
   /* store the copy back into 'fs' and use the old 'po' to compile.
@@ -1682,12 +1682,12 @@ static code_t *detected_megamorphic_pyobj_site(rt_promotion_t *fs) {
   CodeBufferObject *codebuf;
   code_t *result;
   vinfo_t *v;
-  PsycoObject *newpo;
-  PsycoObject *po = fs->po;
+  CompilerState *newpo;
+  CompilerState *po = fs->po;
   mergepoint_t *mp;
 
   /* get a copy of the compiler state */
-  newpo = PsycoObject_Duplicate(po);
+  newpo = CompilerState_Duplicate(po);
   if (newpo == NULL)
     OUT_OF_MEMORY();
   /* store the copy back into 'fs' and use the old 'po' to compile.
@@ -1785,7 +1785,7 @@ static code_t *do_promotion_pyobj_mega(rt_promotion_t *fs, PyObject *key) {
 }
 
 DEFINEFN
-code_t *psyco_finish_promotion(PsycoObject *po, vinfo_t *fix, int pflags) {
+code_t *psyco_finish_promotion(CompilerState *po, vinfo_t *fix, int pflags) {
   rt_promotion_t *fs;
   void *do_promotion;
 
@@ -1852,7 +1852,7 @@ static void array_remove_inside_ct(vinfo_array_t *array, vinfo_t *vi) {
 }
 
 DEFINEFN
-void psyco_unfix(PsycoObject *po, vinfo_t *vi) {
+void psyco_unfix(CompilerState *po, vinfo_t *vi) {
   /* Convert 'vi' from compile-time to run-time variable. */
   vinfo_t *newvi;
   CHKTIME(vi->source, CompileTime);

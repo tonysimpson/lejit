@@ -4,7 +4,7 @@
 
 _Static_assert(_PY_EVAL_EVENTS_MASK == 0xff, "only checks the lowest byte");
 
-DEFINEFN condition_code_t eval_breaker_is_set(PsycoObject *po) {
+DEFINEFN condition_code_t eval_breaker_is_set(CompilerState *po) {
   BEGIN_CODE
   NEED_CC();
   MOV_R_O(REG_TRANSIENT_1, REG_X64_RBP, TSTATE_OFFSET);
@@ -13,7 +13,7 @@ DEFINEFN condition_code_t eval_breaker_is_set(PsycoObject *po) {
   return CC_NE;
 }
 
-DEFINEFN condition_code_t PsycoErr_Occurred(PsycoObject *po) {
+DEFINEFN condition_code_t PsycoErr_Occurred(CompilerState *po) {
   BEGIN_CODE
   NEED_CC();
   MOV_R_O(REG_TRANSIENT_1, REG_X64_RBP, TSTATE_OFFSET);
@@ -22,7 +22,7 @@ DEFINEFN condition_code_t PsycoErr_Occurred(PsycoObject *po) {
   return CC_NE;
 }
 
-DEFINEFN void function_return(PsycoObject *po, Source retval, long retpos) {
+DEFINEFN void function_return(CompilerState *po, Source retval, long retpos) {
   int post_return_stack_depth = 0;
   int pre_return_stack_correction = 0;
   BEGIN_CODE
@@ -48,7 +48,7 @@ DEFINEFN void function_return(PsycoObject *po, Source retval, long retpos) {
 }
 
 DEFINEFN
-code_t *decref_dealloc_calling(code_t *code, PsycoObject *po, reg_t rg) {
+code_t *decref_dealloc_calling(code_t *code, CompilerState *po, reg_t rg) {
   NEED_CC_REG(rg);
   CMP_I8_DA(0, rg);
   BEGIN_SHORT_COND_JUMP(immortal, CC_S); /* as _Py_IsImmortal() */
@@ -63,7 +63,7 @@ code_t *decref_dealloc_calling(code_t *code, PsycoObject *po, reg_t rg) {
 }
 
 DEFINEFN
-void decref_create_new_ref(PsycoObject *po, vinfo_t *w) {
+void decref_create_new_ref(CompilerState *po, vinfo_t *w) {
   /* we must Py_INCREF() the object */
   BEGIN_CODE
   if (is_compiletime(w->source))
@@ -77,7 +77,7 @@ void decref_create_new_ref(PsycoObject *po, vinfo_t *w) {
 }
 
 DEFINEFN
-bool decref_create_new_lastref(PsycoObject *po, vinfo_t *w) {
+bool decref_create_new_lastref(CompilerState *po, vinfo_t *w) {
   bool could_eat = eat_reference(w);
   if (!could_eat) {
     /* in this case we must Py_INCREF() the object */

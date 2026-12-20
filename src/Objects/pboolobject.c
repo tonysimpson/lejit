@@ -1,7 +1,7 @@
 #include "pboolobject.h"
 
 DEFINEFN
-vinfo_t *PsycoBool_FromCondition(PsycoObject *po, condition_code_t cc) {
+vinfo_t *PsycoBool_FromCondition(CompilerState *po, condition_code_t cc) {
   vinfo_t *result =
       integer_conditional(po, cc, (long)Py_True, (long)Py_False);
   Psyco_AssertType(po, result, &PyBool_Type);
@@ -9,7 +9,7 @@ vinfo_t *PsycoBool_FromCondition(PsycoObject *po, condition_code_t cc) {
 }
 
 DEFINEFN
-vinfo_t *PsycoBool_FromObject(PsycoObject *po, vinfo_t *object) {
+vinfo_t *PsycoBool_FromObject(CompilerState *po, vinfo_t *object) {
   PyTypeObject *type = Psyco_KnownType(object);
   vinfo_t *is_true;
   condition_code_t cc;

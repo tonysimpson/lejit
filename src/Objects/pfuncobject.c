@@ -8,7 +8,7 @@
 static source_virtual_t psyco_computed_function;
 
 static bool
-compute_function(PsycoObject *po, vinfo_t *v)
+compute_function(CompilerState *po, vinfo_t *v)
 {
     vinfo_t *newobj;
     vinfo_t *code;
@@ -56,7 +56,7 @@ compute_function(PsycoObject *po, vinfo_t *v)
 
 DEFINEFN
 vinfo_t *
-PsycoFunction_NewWithQualName(PsycoObject *po, vinfo_t *codeobj,
+PsycoFunction_NewWithQualName(CompilerState *po, vinfo_t *codeobj,
                               vinfo_t *globals, vinfo_t *qualname)
 {
     vinfo_t *r = vinfo_new(VirtualTime_New(&psyco_computed_function));
@@ -85,7 +85,7 @@ PsycoFunction_NewWithQualName(PsycoObject *po, vinfo_t *codeobj,
 
 DEFINEFN
 vinfo_t *
-pfunction_simple_call(PsycoObject *po, PyObject *f, vinfo_t *arg,
+pfunction_simple_call(CompilerState *po, PyObject *f, vinfo_t *arg,
                       bool allow_inline)
 {
     PyObject *glob;
@@ -131,7 +131,7 @@ fallback:
 
 DEFINEFN
 vinfo_t *
-pfunction_call(PsycoObject *po, vinfo_t *func, vinfo_t *arg, vinfo_t *kw)
+pfunction_call(CompilerState *po, vinfo_t *func, vinfo_t *arg, vinfo_t *kw)
 {
     if (!psyco_known_NULL(kw))
         goto fallback;
@@ -184,7 +184,7 @@ fallback:
 }
 
 static vinfo_t *
-pfunc_descr_get(PsycoObject *po, PyObject *func, vinfo_t *obj, PyObject *type)
+pfunc_descr_get(CompilerState *po, PyObject *func, vinfo_t *obj, PyObject *type)
 {
     /* see comments of pmember_get() in pdescrobject.c. */
 

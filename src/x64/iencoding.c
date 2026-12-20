@@ -28,7 +28,7 @@ DEFINEVAR reg_t RegistersLoop[REG_TOTAL] = {
     /* R15 > */ REG_X64_RBX};
 
 DEFINEFN void *
-psyco_call_code_builder(PsycoObject *po, void *fn, int restore,
+psyco_call_code_builder(CompilerState *po, void *fn, int restore,
                         RunTimeSource extraarg, size_t block_size)
 {
     code_t *block_start;
@@ -76,7 +76,7 @@ minus_1_bits(int flags)
 }
 
 static vinfo_t *
-compile_time_check(PsycoObject *po, long result, int flags)
+compile_time_check(CompilerState *po, long result, int flags)
 {
     switch (flags & CfPyErrMask) {
         case CfPyErrDontCheck:
@@ -206,7 +206,7 @@ var_call(void *c_function, int flags, int arg_count, char argtags[],
 }
 
 DEFINEFN vinfo_t *
-compile_time_call(PsycoObject *po, void *c_function, int flags, int arg_count,
+compile_time_call(CompilerState *po, void *c_function, int flags, int arg_count,
                   char argtags[], long args[])
 {
     vinfo_t *vresult;
@@ -233,7 +233,7 @@ compile_time_call(PsycoObject *po, void *c_function, int flags, int arg_count,
 }
 
 static vinfo_t *
-run_time_result_check(PsycoObject *po, int flags)
+run_time_result_check(CompilerState *po, int flags)
 {
     condition_code_t error_cc;
 #define CMP_RETURN_MINUS_1()                                 \
@@ -334,7 +334,7 @@ error:
 
 /* run-time vinfo_t creation */
 PSY_INLINE vinfo_t *
-new_rtvinfo(PsycoObject *po, reg_t reg, bool ref, bool nonneg)
+new_rtvinfo(CompilerState *po, reg_t reg, bool ref, bool nonneg)
 {
     vinfo_t *vi = vinfo_new(RunTime_New(reg, ref, nonneg));
     REG_NUMBER(po, reg) = vi;
@@ -342,7 +342,7 @@ new_rtvinfo(PsycoObject *po, reg_t reg, bool ref, bool nonneg)
 }
 
 static vinfo_t *
-run_time_result(PsycoObject *po, int flags)
+run_time_result(CompilerState *po, int flags)
 {
     reg_t rg;
     BEGIN_CODE
@@ -367,7 +367,7 @@ run_time_result(PsycoObject *po, int flags)
 }
 
 DEFINEFN vinfo_t *
-run_time_call(PsycoObject *po, void *c_function, int flags, int arg_count,
+run_time_call(CompilerState *po, void *c_function, int flags, int arg_count,
               char argtags[], long args[], int total_output_array_size)
 {
     int stackbase, i, double_arg_count, double_arg_i, int_arg_i;
@@ -453,7 +453,7 @@ run_time_call(PsycoObject *po, void *c_function, int flags, int arg_count,
 
 DEFINEFN
 vinfo_t *
-psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
+psyco_call_psyco(CompilerState *po, CodeBufferObject *codebuf,
                  Source argsources[], int argcount)
 {
     /* this is a simplified version of psyco_generic_call() which
@@ -538,7 +538,7 @@ cc_from_vsource(Source source); /* in codegen.c */
 
 DEFINEFN
 code_t *
-psyco_compute_cc(PsycoObject *po, code_t *code, reg_t reserved)
+psyco_compute_cc(CompilerState *po, code_t *code, reg_t reserved)
 {
     int i;
     vinfo_t *v;
@@ -565,7 +565,7 @@ psyco_compute_cc(PsycoObject *po, code_t *code, reg_t reserved)
 
 DEFINEFN
 vinfo_t *
-bininstrgrp(PsycoObject *po, int group, bool ovf, bool nonneg, vinfo_t *v1,
+bininstrgrp(CompilerState *po, int group, bool ovf, bool nonneg, vinfo_t *v1,
             vinfo_t *v2)
 {
     reg_t rg;
@@ -581,7 +581,7 @@ bininstrgrp(PsycoObject *po, int group, bool ovf, bool nonneg, vinfo_t *v1,
 
 DEFINEFN
 vinfo_t *
-bint_add_i(PsycoObject *po, vinfo_t *rt1, long value2, bool unsafe)
+bint_add_i(CompilerState *po, vinfo_t *rt1, long value2, bool unsafe)
 {
     reg_t rg, dst;
     extra_assert(is_runtime(rt1->source));
@@ -619,7 +619,7 @@ bint_add_i(PsycoObject *po, vinfo_t *rt1, long value2, bool unsafe)
 
 DEFINEFN
 vinfo_t *
-bininstrshift(PsycoObject *po, int group, bool nonneg, vinfo_t *v1,
+bininstrshift(CompilerState *po, int group, bool nonneg, vinfo_t *v1,
               vinfo_t *v2)
 {
     reg_t rg;
@@ -638,17 +638,17 @@ bininstrshift(PsycoObject *po, int group, bool nonneg, vinfo_t *v1,
 
 DEFINEFN
 vinfo_t *
-bint_lshift_i(PsycoObject *po, vinfo_t *v1,
+bint_lshift_i(CompilerState *po, vinfo_t *v1,
               int counter) GENERIC_SHIFT_BY(SHIFT_LEFT_BY, false)
 
-    DEFINEFN vinfo_t *bint_rshift_i(PsycoObject *po, vinfo_t *v1, int counter)
+    DEFINEFN vinfo_t *bint_rshift_i(CompilerState *po, vinfo_t *v1, int counter)
         GENERIC_SHIFT_BY(SHIFT_SIGNED_RIGHT_BY, is_nonneg(v1->source))
 
-            DEFINEFN vinfo_t *bint_urshift_i(PsycoObject *po, vinfo_t *v1,
+            DEFINEFN vinfo_t *bint_urshift_i(CompilerState *po, vinfo_t *v1,
                                              int counter)
                 GENERIC_SHIFT_BY(SHIFT_RIGHT_BY, true)
 
-                    DEFINEFN vinfo_t *bint_mul_i(PsycoObject *po, vinfo_t *v1,
+                    DEFINEFN vinfo_t *bint_mul_i(CompilerState *po, vinfo_t *v1,
                                                  long value2, bool ovf)
 {
     reg_t rg;
@@ -665,7 +665,7 @@ bint_lshift_i(PsycoObject *po, vinfo_t *v1,
 
 DEFINEFN
 vinfo_t *
-bininstrmul(PsycoObject *po, bool ovf, bool nonneg, vinfo_t *v1, vinfo_t *v2)
+bininstrmul(CompilerState *po, bool ovf, bool nonneg, vinfo_t *v1, vinfo_t *v2)
 {
     reg_t rg;
     BEGIN_CODE
@@ -680,7 +680,7 @@ bininstrmul(PsycoObject *po, bool ovf, bool nonneg, vinfo_t *v1, vinfo_t *v2)
 
 DEFINEFN
 vinfo_t *
-unaryinstrgrp(PsycoObject *po, int group, bool ovf, bool nonneg, vinfo_t *v1)
+unaryinstrgrp(CompilerState *po, int group, bool ovf, bool nonneg, vinfo_t *v1)
 {
     reg_t rg;
     BEGIN_CODE
@@ -696,7 +696,7 @@ unaryinstrgrp(PsycoObject *po, int group, bool ovf, bool nonneg, vinfo_t *v1)
 /* XXX assumes RAX is free to trash */
 DEFINEFN
 vinfo_t *
-unaryinstrabs(PsycoObject *po, bool ovf, bool nonneg, vinfo_t *v1)
+unaryinstrabs(CompilerState *po, bool ovf, bool nonneg, vinfo_t *v1)
 {
     reg_t rg;
     BEGIN_CODE
@@ -750,7 +750,7 @@ static const condition_code_t direct_results[16] = {
 
 DEFINEFN
 condition_code_t
-bint_cmp_i(PsycoObject *po, int base_py_op, vinfo_t *rt1, long immed2)
+bint_cmp_i(CompilerState *po, int base_py_op, vinfo_t *rt1, long immed2)
 {
     BEGIN_CODE
     NEED_CC();
@@ -761,7 +761,7 @@ bint_cmp_i(PsycoObject *po, int base_py_op, vinfo_t *rt1, long immed2)
 
 DEFINEFN
 condition_code_t
-bininstrcmp(PsycoObject *po, int base_py_op, vinfo_t *v1, vinfo_t *v2)
+bininstrcmp(CompilerState *po, int base_py_op, vinfo_t *v1, vinfo_t *v2)
 {
     BEGIN_CODE
     NEED_CC();
@@ -773,7 +773,7 @@ bininstrcmp(PsycoObject *po, int base_py_op, vinfo_t *v1, vinfo_t *v2)
 
 DEFINEFN
 vinfo_t *
-bininstrcond(PsycoObject *po, condition_code_t cc, long immed_true,
+bininstrcond(CompilerState *po, condition_code_t cc, long immed_true,
              long immed_false)
 {
     reg_t rg;
@@ -789,7 +789,7 @@ bininstrcond(PsycoObject *po, condition_code_t cc, long immed_true,
 
 DEFINEFN
 vinfo_t *
-make_runtime_copy(PsycoObject *po, vinfo_t *v)
+make_runtime_copy(CompilerState *po, vinfo_t *v)
 {
     reg_t rg;
     if (!compute_vinfo(v, po))
@@ -803,7 +803,7 @@ make_runtime_copy(PsycoObject *po, vinfo_t *v)
 
 #if 0
 DEFINEFN   -- unused --
-vinfo_t* integer_and_i(PsycoObject* po, vinfo_t* v1, long value2)
+vinfo_t* integer_and_i(CompilerState* po, vinfo_t* v1, long value2)
      GENERIC_BINARY_INSTR_2(4, a & b,    /* AND */
 			    value2>=0 || is_rtnonneg(v1->source))
 #define GENERIC_BINARY_INSTR_2(group, c_code, nonneg)                   \
@@ -830,7 +830,7 @@ vinfo_t* integer_and_i(PsycoObject* po, vinfo_t* v1, long value2)
 
 #if 0
 DEFINEFN      (not used)
-vinfo_t* integer_seqindex(PsycoObject* po, vinfo_t* vi, vinfo_t* vn, bool ovf)
+vinfo_t* integer_seqindex(CompilerState* po, vinfo_t* vi, vinfo_t* vn, bool ovf)
 {
   NonVirtualSource vns, vis;
   vns = vinfo_compute(vn, po);

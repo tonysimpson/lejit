@@ -19,7 +19,7 @@
    Conversely, dispatcher.c implements the following function
    which is declared here because it is really internal: */
 typedef void (*fz_find_fn) (vinfo_t* a, RunTimeSource bsource, void* extra);
-EXTERNFN void fz_find_runtimes(vinfo_array_t* aa, FrozenPsycoObject* fpo,
+EXTERNFN void fz_find_runtimes(vinfo_array_t* aa, CompilerSnapshot* fpo,
                                fz_find_fn callback, void* extra, bool clear);
 
 
@@ -67,7 +67,7 @@ PSY_INLINE code_t* fix_fast_common_case(void* fs, long value,
 }
 
 
-PSY_INLINE void* ipromotion_finish(PsycoObject* po, vinfo_t* fix, void* do_promotion, size_t block_size)
+PSY_INLINE void* ipromotion_finish(CompilerState* po, vinfo_t* fix, void* do_promotion, size_t block_size)
 {
   long xsource;
   struct ipromotion_s* fs;
@@ -104,7 +104,7 @@ PSY_INLINE void* ipromotion_finish(PsycoObject* po, vinfo_t* fix, void* do_promo
 /***************************************************************/
  /***   Misc.                                                 ***/
 
-PSY_INLINE void* conditional_jump_to(PsycoObject* po, code_t* target,
+PSY_INLINE void* conditional_jump_to(CompilerState* po, code_t* target,
                                  condition_code_t condition)
 {
   BEGIN_CODE
@@ -137,7 +137,7 @@ PSY_INLINE code_t* resume_after_cond_jump(void* tag)
 
 /* reserve a small buffer of code behind po->code in which conditional
    code can be stored.  See make_code_conditional(). */
-PSY_INLINE void* setup_conditional_code_bounds(PsycoObject* po, PsycoObject* po2,
+PSY_INLINE void* setup_conditional_code_bounds(CompilerState* po, CompilerState* po2,
                                            condition_code_t condition)
 {
   code_t* code2 = po->code + SIZE_OF_SHORT_CONDITIONAL_JUMP;
@@ -148,7 +148,7 @@ PSY_INLINE void* setup_conditional_code_bounds(PsycoObject* po, PsycoObject* po2
 
 /* mark a small buffer reserved by setup_conditional_code_bounds() to be
    only executed if 'condition' holds. */
-PSY_INLINE void make_code_conditional(PsycoObject* po, code_t* codeend,
+PSY_INLINE void make_code_conditional(CompilerState* po, code_t* codeend,
                                   condition_code_t condition, void* extra)
 {
   code_t* target;

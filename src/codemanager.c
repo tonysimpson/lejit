@@ -119,7 +119,7 @@ static void close_buffer_use(code_t *code) {
   Py_FatalError("psyco: code buffer allocator corruption");
 }
 
-static CodeBufferObject *new_code_buffer(PsycoObject *po, global_entries_t *ge,
+static CodeBufferObject *new_code_buffer(CompilerState *po, global_entries_t *ge,
                                          code_t *proxy_to, code_t **plimit) {
   CodeBufferObject *b;
   code_t *limit;
@@ -140,13 +140,13 @@ static CodeBufferObject *new_code_buffer(PsycoObject *po, global_entries_t *ge,
     SET_CODEMODE(b, "(compiling)");
   }
 
-  fpo_mark_new(&b->snapshot);
+  CompilerSnapshot_MarkNew(&b->snapshot);
   if (po == NULL)
-    fpo_mark_unused(&b->snapshot);
+    CompilerSnapshot_MarkUnused(&b->snapshot);
   else {
     if (is_respawning(po))
       Py_FatalError("psyco: internal bug: respawning in new_code_buffer()");
-    fpo_build(&b->snapshot, po);
+    CompilerSnapshot_Build(&b->snapshot, po);
     if (ge != NULL)
       register_codebuf(ge, b);
     po->respawn_cnt = 0;
@@ -156,13 +156,13 @@ static CodeBufferObject *new_code_buffer(PsycoObject *po, global_entries_t *ge,
 }
 
 DEFINEFN
-CodeBufferObject *psyco_new_code_buffer(PsycoObject *po, global_entries_t *ge,
+CodeBufferObject *psyco_new_code_buffer(CompilerState *po, global_entries_t *ge,
                                         code_t **plimit) {
   return new_code_buffer(po, ge, NULL, plimit);
 }
 
 DEFINEFN
-CodeBufferObject *psyco_proxy_code_buffer(PsycoObject *po,
+CodeBufferObject *psyco_proxy_code_buffer(CompilerState *po,
                                           global_entries_t *ge) {
   return new_code_buffer(po, ge, po->code, NULL);
 }
@@ -208,7 +208,7 @@ static PyObject *codebuf_repr(CodeBufferObject *self) {
 }
 
 static void codebuf_dealloc(CodeBufferObject *self) {
-  fpo_release(&self->snapshot);
+  CompilerSnapshot_Release(&self->snapshot);
   PyObject_Del(self);
 }
 

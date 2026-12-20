@@ -32,16 +32,16 @@
 #define FUNC_TOTAL FIELDS_TOTAL(FUNC_qualname)
 
 EXTERNFN vinfo_t *
-pfunction_call(PsycoObject *po, vinfo_t *func, vinfo_t *arg, vinfo_t *kw);
+pfunction_call(CompilerState *po, vinfo_t *func, vinfo_t *arg, vinfo_t *kw);
 EXTERNFN vinfo_t *
-pfunction_simple_call(PsycoObject *po, PyObject *f, vinfo_t *arg,
+pfunction_simple_call(CompilerState *po, PyObject *f, vinfo_t *arg,
                       bool allow_inline);
 
 /***************************************************************/
 /* virtual functions.                                          */
 /* 'fdefaults' may be NULL.                                    */
 EXTERNFN vinfo_t *
-PsycoFunction_NewWithQualName(PsycoObject *po, vinfo_t *codeobj,
+PsycoFunction_NewWithQualName(CompilerState *po, vinfo_t *codeobj,
                               vinfo_t *globals, vinfo_t *qualname);
 
 #endif /* _PSY_FUNCOBJECT_H */
