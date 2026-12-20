@@ -249,50 +249,44 @@ psyco_unify(CompilerState *state, Match *lastmatch, CodeBufferObject **target)
        Values it actually used from 'state') */
     code = data_free_unused(code, &dm, &state->values);
 
-    /* update the registers (1): reg-to-reg moves and exchanges */
+    /* update the registers (1): move or exchange each value that is in the
+       wrong register. A value can be wanted in more than one register, so
+       leave it alone once it is in one of them. */
     for (i = 0; i < REG_TOTAL; i++) {
         Value *v = dm.copy_regs[i];
-        if (v != NULL) {
-            Register reg = RUNTIME_REG(v);
-            if (reg != REG_NONE) {
-                if (reg != i) {
-                    /* Value v is in reg but needs to be in register i */
-                    Value *v2 = REG_NUMBER(state, i);
-                    if (v2 != NULL) {
-                        /* Theres something in register i exchange and
-                           update */
-                        le_trace_begin_simple_code(code);
-                        XCHG_R_R(reg, i);
-                        REG_NUMBER(state, i) = v;
-                        SET_RUNTIME_REG_TO(v, i);
-                        REG_NUMBER(state, reg) = v2;
-                        SET_RUNTIME_REG_TO(v2, reg);
-                        le_trace_end_simple_code(code);
-                    }
-                    else {
-                        /* Register i is free just move reg to i */
-                        le_trace_begin_simple_code(code);
-                        MOV_R_R(i, reg);
-                        REG_NUMBER(state, reg) = NULL;
-                        REG_NUMBER(state, i) = v;
-                        SET_RUNTIME_REG_TO(v, i);
-                        le_trace_end_simple_code(code);
-                    }
-                }
-                dm.copy_regs[i] = NULL;
+        Register reg = v == NULL ? REG_NONE : RUNTIME_REG(v);
+        if (reg != REG_NONE && dm.copy_regs[reg] != v) {
+            Value *v2 = REG_NUMBER(state, i);
+            le_trace_begin_simple_code(code);
+            if (v2 != NULL) {
+                XCHG_R_R(reg, i);
+                SET_RUNTIME_REG_TO(v2, reg);
             }
+            else {
+                MOV_R_R(i, reg);
+            }
+            REG_NUMBER(state, reg) = v2;
+            REG_NUMBER(state, i) = v;
+            SET_RUNTIME_REG_TO(v, i);
+            le_trace_end_simple_code(code);
         }
     }
     if (code > dm.code_limit) {
         /* start a new buffer if we wrote past the end */
         code = data_new_buffer(code, &dm);
     }
-    /* update the registers (2): stack-to-register loads */
+    /* update the registers (2): load the values that are only in the stack,
+       and copy the ones wanted in more than one register */
     for (i = 0; i < REG_TOTAL; i++) {
         Value *v = dm.copy_regs[i];
-        if (v != NULL) {
+        if (v != NULL && RUNTIME_REG(v) != i) {
             le_trace_begin_simple_code(code);
-            RUNTIME_VALUE_FROM_STACK_TO_REG(v, i);
+            if (RUNTIME_REG_IS_NONE(v)) {
+                RUNTIME_VALUE_FROM_STACK_TO_REG(v, i);
+            }
+            else {
+                MOV_R_R(i, RUNTIME_REG(v));
+            }
             le_trace_end_simple_code(code);
         }
     }
