@@ -155,7 +155,8 @@ _build_merge_points(PyCodeObject *co, int module)
             case POP_JUMP_IF_TRUE:
             case GET_ITER:
             case FOR_ITER:
-            case CALL_FUNCTION:
+            case PUSH_NULL:
+            case CALL:
             case MAKE_FUNCTION:
             case BUILD_SLICE:
                 continue;

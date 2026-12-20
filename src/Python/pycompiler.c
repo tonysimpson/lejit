@@ -436,150 +436,6 @@ done:
   return builtins;
 }
 
-static int cimpl_pydict_setitem_new(PyObject *mp, PyObject *key,
-                                    PyObject *item) {
-  if (PyDict_GetItem(mp, key) != NULL) {
-    const char *argname;
-    if (PyUnicode_Check(key))
-      argname = PyUnicode_AsUTF8(key);
-    else
-      argname = "?";
-    PyErr_Format(PyExc_TypeError,
-                 "got multiple values for keyword argument '%s'", argname);
-    return -1;
-  }
-  return PyDict_SetItem(mp, key, item);
-}
-
-#define CALL_FLAG_VAR 1
-#define CALL_FLAG_KW 2
-static vinfo_t *psyco_ext_do_calls(PsycoObject *po, int opcode, int oparg,
-                                   vinfo_t **stack_top, int *stack_to_pop) {
-  int na = oparg & 0xff;
-  int nk = (oparg >> 8) & 0xff;
-  int flags = (opcode - CALL_FUNCTION) & 3;
-  int n = na + 2 * nk;
-  vinfo_t **args;
-  vinfo_t *vargs = NULL;
-  vinfo_t *wdict = NULL;
-  vinfo_t *result = NULL;
-
-  if (flags & CALL_FLAG_VAR)
-    n++;
-  if (flags & CALL_FLAG_KW)
-    n++;
-  args = stack_top - n;
-  *stack_to_pop = n + 1;
-
-  /* reminder: the stack layout, top-to-bottom, is:
-
-     - keyword dictionary (for '**kw' call syntax)
-     - arguments tuple    (for '*args' call syntax)
-     - kw value (nk-1)
-     - kw key   (nk-1)
-     ...
-     - kw value (0)
-     - kw key   (0)
-     - argument value (na-1)
-     ...
-     - argument value (0)
-     - callable object
-
-     We use 'n' as the current stack depth (not including
-     the callable object) while processing arguments.
-  */
-
-  /* keyword arguments */
-  if (nk == 0 && !(flags & CALL_FLAG_KW))
-    wdict = psyco_vi_Zero(); /* no keyword arguments */
-  else {
-    int i;
-    int (*setter)(PyObject *, PyObject *, PyObject *);
-    setter = PyDict_SetItem;
-    if (flags & CALL_FLAG_KW) { /*  '**kw' call syntax */
-      vinfo_t *w = args[--n];   /* pop keyword dictionary */
-      /* check that it is a dictionary */
-      switch (Psyco_VerifyType(po, w, &PyDict_Type)) {
-      case true: /* fine */
-        break;
-      case false: /* not a dict */
-        /* don't bother displaying the function name
-           which might not be known yet */
-        PycException_SetString(po, PyExc_TypeError,
-                               "argument after ** "
-                               "must be a dictionary");
-      default: /* fall through */
-        goto fail;
-      }
-      if (nk != 0) {
-        /* make a copy of the dictionary;
-           the original one must not be modified */
-        wdict = PsycoDict_Copy(po, w);
-        setter = cimpl_pydict_setitem_new;
-      } else {
-        wdict = w;
-        vinfo_incref(wdict);
-      }
-    } else
-      wdict = PsycoDict_NewPresized(po, nk);
-
-    if (wdict == NULL)
-      goto fail;
-
-    /* update 'wdict' with the explicit keyword arguments */
-    /* XXX do something closer to
-       update_keyword_args() in ceval.c, e.g.
-       check for duplicate keywords */
-    for (i = na + 2 * nk; i > na;) {
-      i -= 2;
-      if (!psyco_generic_call(po, setter, CfCommonIntZeroOk, "vvv", wdict,
-                              args[i], args[i + 1]))
-        goto fail;
-    }
-  }
-
-  /* non-keyword arguments */
-  vargs = PsycoTuple_New(na, args); /* virtual tuple */
-
-  if (flags & CALL_FLAG_VAR) {
-    vinfo_t *vtotal;
-    vinfo_t *v = args[--n]; /* pop argument tuple */
-    PyTypeObject *vt = Psyco_NeedType(po, v);
-    if (vt == NULL)
-      goto fail;
-    if (!PyType_TypeCheck(vt, &PyTuple_Type)) {
-      /* 'v' is not a tuple */
-      v = PsycoSequence_Tuple(po, v);
-      if (v == NULL) {
-        /* catch PyExc_TypeError */
-        v = PycException_Matches(po, PyExc_TypeError);
-        if (runtime_NON_NULL_t(po, v) != true)
-          goto fail;
-
-        PycException_SetString(po, PyExc_TypeError,
-                               "argument after * "
-                               "must be a sequence");
-        goto fail;
-      }
-    } else
-      vinfo_incref(v);
-
-    vtotal = PsycoTuple_Concat(po, vargs, v);
-    vinfo_decref(v, po);
-    vinfo_decref(vargs, po);
-    vargs = vtotal;
-    if (vargs == NULL)
-      goto fail;
-  }
-
-  result = PsycoObject_Call(po, args[-1], vargs, wdict);
-  /* fall through */
-fail:
-  vinfo_xdecref(vargs, po);
-  vinfo_xdecref(wdict, po);
-  return result;
-}
-
 /***************************************************************/
 /***   Run-time implementation of various opcodes            ***/
 
@@ -1438,16 +1294,33 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
         goto fine;
       }
 
-      case CALL_FUNCTION:
-      case CALL_FUNCTION_KW: {
-        int i, stack_to_pop;
-        vinfo_t *result = psyco_ext_do_calls(
-            po, instr.opcode, instr.oparg, STACK_POINTER(), &stack_to_pop);
+      case PUSH_NULL:
+        PUSH(psyco_vi_Zero());
+        goto fine;
+
+      case CALL: {
+        int i;
+        int arg_count = instr.oparg;
+        vinfo_t **args = STACK_POINTER() - arg_count;
+        vinfo_t *self_or_null = args[-1];
+        vinfo_t *callable = args[-2];
+        vinfo_t *args_tuple, *no_keywords, *result;
+
+        if (!psyco_knowntobe(self_or_null, 0)) {
+          /* self is the first argument */
+          args--;
+          arg_count++;
+        }
+        args_tuple = PsycoTuple_New(arg_count, args); /* virtual tuple */
+        no_keywords = psyco_vi_Zero();
+        result = PsycoObject_Call(po, callable, args_tuple, no_keywords);
+        vinfo_decref(args_tuple, po);
+        vinfo_decref(no_keywords, po);
         if (result == NULL)
           break;
 
-        /* clean up the stack (remove args and func) */
-        for (i = stack_to_pop; i--;)
+        /* pop the arguments, self_or_null and callable */
+        for (i = instr.oparg + 2; i--;)
           POP_DECREF();
         PUSH(result);
         goto fine;
@@ -1633,13 +1506,13 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
         /* caught EReturn from the inlined frame */
 
         /* 'po' is now in the parent frame, pointing to the instruction
-           (typically CALL_FUNCTION) which triggered the inline
+           (typically CALL) which triggered the inline
            compilation in the first place.  We restart this instruction
            entierely.  With almost no code emitted we should reach the
            psyco_call_pyfunc() again, which will at that point return
            the expected result.  To this end we save the result in
            LOC_INLINING.  It might be exceptionally possible that the
-           restarting CALL_FUNCTION does not reach psyco_call_pyfunc()
+           restarting CALL does not reach psyco_call_pyfunc()
            again in some cases; this hopefully corresponds to cases
            that can never occur at run-time.  The waste of code is
            minimal. */
