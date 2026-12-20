@@ -36,7 +36,7 @@ static code_t* data_new_buffer(code_t* code, struct dmove_s* dm)
     {
       /* overflowing the small buffer, start a new (regular) one */
       codebuf = psyco_new_code_buffer(NULL, NULL, &dm->code_limit);
-      codebuf->snapshot.fz_stuff.fz_stack_depth = dm->original_stack_depth;
+      codebuf->snapshot.stack_depth = dm->original_stack_depth;
       /* the new buffer should be at least as large as the old one */
       codesize = code - dm->code_origin;
       if ((code_t*) codebuf->codestart + codesize > dm->code_limit)
@@ -221,8 +221,8 @@ code_t* psyco_unify(CompilerState* state, vcompatible_t* lastmatch,
     OUT_OF_MEMORY();
   memset(dm.usages, 0, dm.usages_size);   /* set to all NULL */
   memset(dm.copy_regs, 0, sizeof(dm.copy_regs));
-  fz_find_runtimes(&state->vlocals, &target_codebuf->snapshot,
-                   (fz_find_fn) &data_original_table,
+  CompilerSnapshot_FindRuntimes(&state->vlocals, &target_codebuf->snapshot,
+                   (find_runtime_fn) &data_original_table,
                    &dm, false);
 
   dm.state = state;
@@ -243,8 +243,8 @@ code_t* psyco_unify(CompilerState* state, vcompatible_t* lastmatch,
 
   /* update the stack */
   dm.code = code;
-  fz_find_runtimes(&state->vlocals, &target_codebuf->snapshot,
-                   (fz_find_fn) &data_update_stack,
+  CompilerSnapshot_FindRuntimes(&state->vlocals, &target_codebuf->snapshot,
+                   (find_runtime_fn) &data_update_stack,
                    &dm, true);
   code = dm.code;
 

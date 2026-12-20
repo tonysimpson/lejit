@@ -42,7 +42,7 @@ typedef struct {
    and the lookups. */
 static vcompat_internal_t cmpinternal = {NULL, NULL};
 
-static signed char *fz_internal_copy(vcompat_internal_t *current, int nsize) {
+static signed char *copy_buffer(vcompat_internal_t *current, int nsize) {
   int opc_size = current->buf_end - current->buf_opc;
   signed char *buf = (signed char *)PyMem_MALLOC(nsize);
   if (buf == NULL)
@@ -53,14 +53,14 @@ static signed char *fz_internal_copy(vcompat_internal_t *current, int nsize) {
   return buf;
 }
 
-static void fz_internal_expand(void) {
+static void expand_buffer(void) {
   signed char *nbuf;
   int opc_size = cmpinternal.buf_end - cmpinternal.buf_opc;
   int arg_size = ((signed char *)cmpinternal.buf_args) - cmpinternal.buf_begin;
   int nsize = (cmpinternal.buf_end - cmpinternal.buf_begin) * 3 / 2;
   if (nsize < 64)
     nsize = 64;
-  nbuf = fz_internal_copy(&cmpinternal, nsize);
+  nbuf = copy_buffer(&cmpinternal, nsize);
   if (cmpinternal.buf_begin != cmpinternal.buf_end)
     PyMem_FREE(cmpinternal.buf_begin);
   cmpinternal.buf_begin = nbuf;
@@ -69,30 +69,30 @@ static void fz_internal_expand(void) {
   cmpinternal.buf_args = (Source *)(nbuf + arg_size);
 }
 
-#define FZ_OPC_EXT (-1)
-#define FZ_OPC_NULL (-2)
-#define FZ_OPC_LINK (-3) /* and the following negative numbers */
+#define OPC_EXT (-1)
+#define OPC_NULL (-2)
+#define OPC_LINK (-3) /* and the following negative numbers */
 
 /* Note: the pseudo-code is built in left-to-right array order,
    but it is intended to be read backwards, thus uncompression creates
    the arrays right-to-left. */
-PSY_INLINE void fz_putarg(Source arg) {
+PSY_INLINE void put_arg(Source arg) {
   if (cmpinternal.buf_opc < (signed char *)(cmpinternal.buf_args + 1))
-    fz_internal_expand();
+    expand_buffer();
   *cmpinternal.buf_args++ = arg;
 }
 
-PSY_INLINE void fz_putopc(int opc) {
+PSY_INLINE void put_opc(int opc) {
   if (!(-128 <= opc && opc < 128)) {
-    fz_putarg((Source)opc);
-    opc = FZ_OPC_EXT;
+    put_arg((Source)opc);
+    opc = OPC_EXT;
   }
   if (cmpinternal.buf_opc == (signed char *)cmpinternal.buf_args)
-    fz_internal_expand();
+    expand_buffer();
   *--cmpinternal.buf_opc = opc;
 }
 
-static void fz_compress(vinfo_array_t *aa) {
+static void compress_array(vinfo_array_t *aa) {
   int i;
   int length = aa->count;
   /*while (length > 0 && aa->items[length-1] == NULL)
@@ -100,10 +100,10 @@ static void fz_compress(vinfo_array_t *aa) {
   for (i = 0; i < length; i++) {
     vinfo_t *a = aa->items[i];
     if (a == NULL) {
-      fz_putopc(FZ_OPC_NULL); /* emit FZ_OPC_NULL */
+      put_opc(OPC_NULL); /* emit OPC_NULL */
     } else if (a->tmp != NULL) {
       long prevcounter = (long)a->tmp; /* already seen, emit a link */
-      fz_putopc(FZ_OPC_LINK - (cmpinternal.tmp_counter - prevcounter));
+      put_opc(OPC_LINK - (cmpinternal.tmp_counter - prevcounter));
     } else {
       int length;
       Source arg;
@@ -115,10 +115,10 @@ static void fz_compress(vinfo_array_t *aa) {
       } else {
         length = a->array->count;
         if (length)              /* avoid recursive call if unneeded */
-          fz_compress(a->array); /* store the subarray */
+          compress_array(a->array); /* store the subarray */
       }
-      fz_putarg(a->source); /* store the 'source' field */
-      fz_putopc(length);    /* store the length of the subarray */
+      put_arg(a->source); /* store the 'source' field */
+      put_opc(length);    /* store the length of the subarray */
     }
   }
 }
@@ -127,17 +127,17 @@ static void fz_compress(vinfo_array_t *aa) {
    the 'source' field *before* its sub-array. This will complicate
    compatible_array() a bit. */
 
-PSY_INLINE Source fz_getarg(void) { return *--cmpinternal.buf_args; }
+PSY_INLINE Source get_arg(void) { return *--cmpinternal.buf_args; }
 
-PSY_INLINE int fz_getopc(void) {
+PSY_INLINE int get_opc(void) {
   int result = *cmpinternal.buf_opc++;
-  if (result == FZ_OPC_EXT)
-    result = (int)fz_getarg();
+  if (result == OPC_EXT)
+    result = (int)get_arg();
   return result;
 }
 
-static void fz_pushstack(int opc, void *ndata) {
-  int ntime = cmpinternal.tmp_counter + (FZ_OPC_LINK - opc);
+static void push_link(int opc, void *ndata) {
+  int ntime = cmpinternal.tmp_counter + (OPC_LINK - opc);
   struct vcilink_s **q;
   struct vcilink_s *p = psyco_llalloc_vci();
   p->time = ntime;
@@ -154,21 +154,21 @@ static void fz_pushstack(int opc, void *ndata) {
   *q = p;
 }
 
-static void fz_uncompress(vinfo_array_t *result) {
+static void uncompress_array(vinfo_array_t *result) {
   int i = result->count;
   while (i--) {
     vinfo_t *a;
-    int opc = fz_getopc();
+    int opc = get_opc();
     if (opc >= 0) { /* new item, potentially with its sub-array */
-      a = vinfo_new_skref(fz_getarg());
+      a = vinfo_new_skref(get_arg());
       if (opc != 0) { /* test to make the common path (opc==0) faster */
         a->array = array_new(opc);
-        fz_uncompress(a->array);
+        uncompress_array(a->array);
       }
-    } else if (opc == FZ_OPC_NULL) { /* NULL */
+    } else if (opc == OPC_NULL) { /* NULL */
       continue; /* there is already NULL in result->items[i] */
     } else {    /* link to an item not built yet */
-      fz_pushstack(opc, &result->items[i]);
+      push_link(opc, &result->items[i]);
       continue;
     }
 
@@ -186,102 +186,102 @@ static void fz_uncompress(vinfo_array_t *result) {
   }
 }
 
-static void fz_parse(int length,
+static void parse_array(int length,
                      bool clear) { /* highly simplified version of
-                                      fz_uncompress() that does nothing */
+                                      uncompress_array() that does nothing */
   extra_assert(length >= 0);
   while (length--) {
-    int opc = fz_getopc();
+    int opc = get_opc();
     if (opc >= 0) {
-      Source arg = fz_getarg();
-      fz_parse(opc, clear);
+      Source arg = get_arg();
+      parse_array(opc, clear);
       if (clear && is_compiletime(arg))
         sk_decref(CompileTime_Get(arg));
     }
   }
 }
 
-static void fz_find_rt1(vinfo_array_t *aa, int length, fz_find_fn callback,
-                        void *extra) { /* simplified version of fz_uncompress()
+static void find_runtimes_in_array(vinfo_array_t *aa, int length, find_runtime_fn callback,
+                        void *extra) { /* simplified version of uncompress_array()
                                           that does not build anything */
   extra_assert(length >= 0);
   while (length--) {
-    int opc = fz_getopc();
+    int opc = get_opc();
     if (opc >= 0) {
       vinfo_t *a;
-      Source source = fz_getarg();
+      Source source = get_arg();
       if (is_compiletime(source)) {
         /* no run-time value should exist under a compile-time one */
         extra_assert(aa == NULL || length < aa->count);
         if (opc > 0)
-          fz_find_rt1(NULL, opc, NULL, NULL);
+          find_runtimes_in_array(NULL, opc, NULL, NULL);
       } else {
         extra_assert(aa != NULL && length < aa->count);
         a = aa->items[length];
         if (is_runtime(source))
           (*callback)(a, source, extra);
         if (opc > 0)
-          fz_find_rt1(a->array, opc, callback, extra);
+          find_runtimes_in_array(a->array, opc, callback, extra);
       }
     }
   }
 }
 
-PSY_INLINE void fz_load_snapshot(CompilerSnapshot *snapshot) {
-  cmpinternal.buf_opc = (signed char *)snapshot->fz_vlocals_opc;
-  cmpinternal.buf_args = snapshot->fz_vlocals_opc;
+PSY_INLINE void load_snapshot(CompilerSnapshot *snapshot) {
+  cmpinternal.buf_opc = (signed char *)snapshot->vlocals;
+  cmpinternal.buf_args = snapshot->vlocals;
 }
 
-DEFINEFN void fz_find_runtimes(vinfo_array_t *aa, CompilerSnapshot *snapshot,
-                               fz_find_fn callback, void *extra, bool clear) {
-  fz_load_snapshot(snapshot);
-  fz_find_rt1(aa, fz_getopc(), callback, extra);
+DEFINEFN void CompilerSnapshot_FindRuntimes(vinfo_array_t *aa, CompilerSnapshot *snapshot,
+                               find_runtime_fn callback, void *extra, bool clear) {
+  load_snapshot(snapshot);
+  find_runtimes_in_array(aa, get_opc(), callback, extra);
 }
 
-PSY_INLINE void fz_build(CompilerSnapshot *snapshot, vinfo_array_t *aa) {
+PSY_INLINE void compress_vlocals(CompilerSnapshot *snapshot, vinfo_array_t *aa) {
   int opc_size, arg_size;
   signed char *nbuf;
   cmpinternal.buf_opc = cmpinternal.buf_end;
   cmpinternal.buf_args = (Source *)cmpinternal.buf_begin;
   cmpinternal.tmp_counter = 0;
   clear_tmp_marks(aa);
-  fz_compress(aa);
-  fz_putopc(aa->count);
+  compress_array(aa);
+  put_opc(aa->count);
   opc_size = cmpinternal.buf_end - cmpinternal.buf_opc;
   arg_size = ((signed char *)cmpinternal.buf_args) - cmpinternal.buf_begin;
-  nbuf = fz_internal_copy(&cmpinternal, arg_size + opc_size);
-  snapshot->fz_vlocals_opc = (Source *)(nbuf + arg_size);
+  nbuf = copy_buffer(&cmpinternal, arg_size + opc_size);
+  snapshot->vlocals = (Source *)(nbuf + arg_size);
 }
 
-PSY_INLINE void fz_load_snapshot_stack(CompilerSnapshot *snapshot) {
-  fz_load_snapshot(snapshot);
+PSY_INLINE void load_snapshot_and_links(CompilerSnapshot *snapshot) {
+  load_snapshot(snapshot);
   cmpinternal.tmp_counter = 0;
   cmpinternal.vcilink = &cmpinternal.sentinel;
   cmpinternal.sentinel.time = INT_MAX; /* sentinel */
 }
 
-PSY_INLINE int fz_top_array_count(CompilerSnapshot *snapshot) {
+PSY_INLINE int vlocals_count(CompilerSnapshot *snapshot) {
   int result;
-  if (snapshot->fz_vlocals_opc == NULL)
+  if (snapshot->vlocals == NULL)
     return 0;
-  fz_load_snapshot(snapshot);
-  result = fz_getopc();
+  load_snapshot(snapshot);
+  result = get_opc();
   extra_assert(result >= 0);
   return result;
 }
 
-PSY_INLINE void fz_unfreeze(vinfo_array_t *aa, CompilerSnapshot *snapshot) {
-  fz_load_snapshot_stack(snapshot);
-  aa->count = fz_getopc();
-  fz_uncompress(aa);
+PSY_INLINE void uncompress_vlocals(vinfo_array_t *aa, CompilerSnapshot *snapshot) {
+  load_snapshot_and_links(snapshot);
+  aa->count = get_opc();
+  uncompress_array(aa);
   /* no more pending link should be left */
   extra_assert(cmpinternal.vcilink == &cmpinternal.sentinel);
 }
 
-PSY_INLINE void fz_release(CompilerSnapshot *snapshot) {
-  if (snapshot->fz_vlocals_opc != NULL) {
-    fz_load_snapshot(snapshot);
-    fz_parse(fz_getopc(), true); /* find the beginning of the pseudo-code */
+PSY_INLINE void release_vlocals(CompilerSnapshot *snapshot) {
+  if (snapshot->vlocals != NULL) {
+    load_snapshot(snapshot);
+    parse_array(get_opc(), true); /* find the beginning of the pseudo-code */
     PyMem_FREE(cmpinternal.buf_args);
   }
 }
@@ -293,17 +293,17 @@ DEFINEFN
 void CompilerSnapshot_Build(CompilerSnapshot *snapshot, CompilerState *state) {
   psyco_assert_coherent1(state, false);
   clear_tmp_marks(&state->vlocals);
-  fz_build(snapshot, &state->vlocals);
-  snapshot->fz_stuff.fz_stack_depth = state->stack_depth;
+  compress_vlocals(snapshot, &state->vlocals);
+  snapshot->stack_depth = state->stack_depth;
   SAVE_PROCESSOR_SNAPSHOT(snapshot, state);
-  snapshot->fz_pyc_data = pyc_data_new(&state->pr);
+  snapshot->pyc_data = pyc_data_new(&state->pr);
 }
 
 DEFINEFN
 void CompilerSnapshot_Release(CompilerSnapshot *snapshot) {
-  if (snapshot->fz_pyc_data != NULL)
-    pyc_data_delete(snapshot->fz_pyc_data);
-  fz_release(snapshot);
+  if (snapshot->pyc_data != NULL)
+    pyc_data_delete(snapshot->pyc_data);
+  release_vlocals(snapshot);
 }
 
 static void find_regs_array(vinfo_array_t *source, CompilerState *state) {
@@ -335,12 +335,12 @@ static void find_regs_array(vinfo_array_t *source, CompilerState *state) {
 DEFINEFN
 CompilerState *CompilerSnapshot_Unfreeze(CompilerSnapshot *snapshot) {
   /* rebuild a CompilerState from 'this' */
-  CompilerState *state = CompilerState_New(fz_top_array_count(snapshot));
+  CompilerState *state = CompilerState_New(vlocals_count(snapshot));
   state->stack_depth = get_stack_depth(snapshot);
   RESTORE_PROCESSOR_SNAPSHOT(snapshot, state);
-  fz_unfreeze(&state->vlocals, snapshot);
+  uncompress_vlocals(&state->vlocals, snapshot);
   find_regs_array(&state->vlocals, state);
-  frozen_copy(&state->pr, snapshot->fz_pyc_data);
+  frozen_copy(&state->pr, snapshot->pyc_data);
   pyc_data_build(state, psyco_get_merge_points(state->pr.co, -1));
   psyco_assert_coherent(state);
   return state;
@@ -392,22 +392,22 @@ static code_t *do_respawn(respawn_t *rs) {
 
      The structure 'rs' is stored in the last block (the proxy).
      'rs->respawn_from' is the previous code buffer.
-     'rs->respawn_from->snapshot.fz_respawned_from' is the previous one.
+     'rs->respawn_from->snapshot.respawned_from' is the previous one.
      etc.
   */
   int respawn_cnt = rs->respawn_cnt;
   /* find the first code buffer in the chain */
   for (firstcodebuf = rs->respawn_from;
-       firstcodebuf->snapshot.fz_respawned_from != NULL;
-       firstcodebuf = firstcodebuf->snapshot.fz_respawned_from)
-    respawn_cnt = firstcodebuf->snapshot.fz_respawned_cnt;
+       firstcodebuf->snapshot.respawned_from != NULL;
+       firstcodebuf = firstcodebuf->snapshot.respawned_from)
+    respawn_cnt = firstcodebuf->snapshot.respawned_cnt;
   /* respawn there */
   state = CompilerSnapshot_Unfreeze(&firstcodebuf->snapshot);
 
   codebuf = psyco_new_code_buffer(NULL, NULL, &state->codelimit);
-  codebuf->snapshot.fz_stuff.respawning = rs;
-  codebuf->snapshot.fz_respawned_cnt = rs->respawn_cnt;
-  codebuf->snapshot.fz_respawned_from = firstcodebuf;
+  codebuf->snapshot.respawning = rs;
+  codebuf->snapshot.respawned_cnt = rs->respawn_cnt;
+  codebuf->snapshot.respawned_from = firstcodebuf;
   state->code = insn_code_label(codebuf->codestart);
   /* respawn by restarting the Python compiler at the beginning of the
      instruction where it left. It will probably re-emit a few machine
@@ -421,7 +421,7 @@ static code_t *do_respawn(respawn_t *rs) {
 
   SHRINK_CODE_BUFFER(codebuf, code, "respawned");
   /* make sure detect_respawn() succeeded */
-  psyco_assert(codebuf->snapshot.fz_respawned_from == rs->respawn_from);
+  psyco_assert(codebuf->snapshot.respawned_from == rs->respawn_from);
 
   /* fix the jump to point to 'codebuf->codestart' */
   change_cond_jump_target(rs->write_jmp, (code_t *)codebuf->codestart);
@@ -442,8 +442,8 @@ void psyco_respawn_detected(CompilerState *state) {
      a conditional jump -- the one that is not compiled yet.
   */
   CodeBufferObject *codebuf = state->respawn_proxy;
-  CodeBufferObject *current = codebuf->snapshot.fz_respawned_from;
-  respawn_t *rs = codebuf->snapshot.fz_stuff.respawning;
+  CodeBufferObject *current = codebuf->snapshot.respawned_from;
+  respawn_t *rs = codebuf->snapshot.respawning;
 
   /* 'codebuf' is the new block we are writing.
      'current' is the block we are currently respawning.
@@ -451,17 +451,17 @@ void psyco_respawn_detected(CompilerState *state) {
         do_respawn(). */
   if (current == rs->respawn_from) {
     /* respawn finished */
-    extra_assert(fz_top_array_count(&codebuf->snapshot) == 0);
+    extra_assert(vlocals_count(&codebuf->snapshot) == 0);
     CompilerSnapshot_Build(&codebuf->snapshot, state);
   } else {
     /* proceed to the next block */
     CodeBufferObject *nextblock;
     int respawn_cnt = rs->respawn_cnt;
     for (nextblock = rs->respawn_from;
-         nextblock->snapshot.fz_respawned_from != current;
-         nextblock = nextblock->snapshot.fz_respawned_from)
-      respawn_cnt = nextblock->snapshot.fz_respawned_cnt;
-    codebuf->snapshot.fz_respawned_from = nextblock;
+         nextblock->snapshot.respawned_from != current;
+         nextblock = nextblock->snapshot.respawned_from)
+      respawn_cnt = nextblock->snapshot.respawned_cnt;
+    codebuf->snapshot.respawned_from = nextblock;
     state->respawn_cnt = -respawn_cnt;
   }
   /* restart at the beginning of the buffer, overriding the code written
@@ -722,7 +722,7 @@ static bool compatible_vinfo(vinfo_t *a, Source bsource, int bcount,
    Returns false if incompatible, otherwise fills the 'result' array with the
    variables to un-promote.
 
-   'bb' is never built: this reads the pseudo-code directly, as fz_uncompress()
+   'bb' is never built: this reads the pseudo-code directly, as uncompress_array()
    does. */
 static bool compatible_array(vinfo_array_t *aa, int count,
                              vinfo_array_t **result, vinfo_array_t *reference,
@@ -753,7 +753,7 @@ static bool compatible_array(vinfo_array_t *aa, int count,
     if (aa->count < count) /* array too short; ok only if the extra items */
     {                      /*   in 'bb' are all NULL.                     */
       do {
-        if (fz_getopc() != FZ_OPC_NULL)
+        if (get_opc() != OPC_NULL)
           return false; /* differs */
       } while (aa->count < --count);
     } else /* array too long */
@@ -775,13 +775,13 @@ static bool compatible_array(vinfo_array_t *aa, int count,
     }
   }
   for (i = count; i--;) {
-    int opc = fz_getopc();
+    int opc = get_opc();
     vinfo_t *a = aa->items[i];
 
     /* invariant */
     extra_assert(cmpinternal.tmp_counter <= cmpinternal.vcilink->time);
 
-    if (opc == FZ_OPC_NULL) /* 'b' is NULL */
+    if (opc == OPC_NULL) /* 'b' is NULL */
     {
       /* if b == NULL, any value in 'a' is ok --
          with the exception of a fixed compile-time value, as
@@ -797,10 +797,10 @@ static bool compatible_array(vinfo_array_t *aa, int count,
          "to be done later" in the linked list. */
       if (a == NULL)
         return false; /* shortcut: cannot match later */
-      fz_pushstack(opc, a);
+      push_link(opc, a);
     } else /* 'b' is a vinfo_t */
     {
-      Source bsource = fz_getarg();
+      Source bsource = get_arg();
 
       /* Save the current position (resolving links require backtracking) */
       signed char *saved_buf_opc = cmpinternal.buf_opc;
@@ -874,7 +874,7 @@ static bool compatible_array(vinfo_array_t *aa, int count,
              in [pbegin, pend[. They must be freed now because they are
              no longer members of the main linked list --
              the members of the linked list are freed automatically by
-             fz_compatible_array() */
+             compatible_snapshot() */
         }
 
         if (!ok)
@@ -890,11 +890,11 @@ static bool compatible_array(vinfo_array_t *aa, int count,
 }
 
 
-PSY_INLINE bool fz_compatible_array(vinfo_array_t *aa, CompilerSnapshot *snapshot,
+PSY_INLINE bool compatible_snapshot(vinfo_array_t *aa, CompilerSnapshot *snapshot,
                                     vcompatible_t *result) {
   bool ok;
-  fz_load_snapshot_stack(snapshot);
-  ok = compatible_array(aa, fz_getopc(), &result->diff, aa, 0);
+  load_snapshot_and_links(snapshot);
+  ok = compatible_array(aa, get_opc(), &result->diff, aa, 0);
 
   /* free the linked list (it should already be free if 'ok') */
   while (cmpinternal.vcilink != &cmpinternal.sentinel) {
@@ -936,7 +936,7 @@ void psyco_delete_unused_vars(CompilerState *state, global_entries_t *ge) {
  the return addess on the stack and compare there locations for 16 byte
  alignment
 
- fz_find_runtimes walks the arrays in reverse order so the return value is the
+ CompilerSnapshot_FindRuntimes walks the arrays in reverse order so the return value is the
  last thing to be visited so its of to do this test and just overwrite the
  previous none-return address results.
 
@@ -966,10 +966,10 @@ vcompatible_t *psyco_compatible(CompilerState *state, global_entries_t *patterns
     codebuf = (CodeBufferObject *)o1;
     result.matching = codebuf;
     result.diff = NullArray;
-    if (fz_compatible_array(&state->vlocals, &codebuf->snapshot, &result)) {
+    if (compatible_snapshot(&state->vlocals, &codebuf->snapshot, &result)) {
       int alignment_match = -1;
-      fz_find_runtimes(&state->vlocals, &codebuf->snapshot,
-                       (fz_find_fn)&compare_return_address_in_a_stupid_way,
+      CompilerSnapshot_FindRuntimes(&state->vlocals, &codebuf->snapshot,
+                       (find_runtime_fn)&compare_return_address_in_a_stupid_way,
                        &alignment_match, false);
       if (alignment_match != 1)
         continue;

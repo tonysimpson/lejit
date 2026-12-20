@@ -18,9 +18,9 @@
    whose header is given in dispatcher.h.
    Conversely, dispatcher.c implements the following function
    which is declared here because it is really internal: */
-typedef void (*fz_find_fn) (vinfo_t* a, RunTimeSource bsource, void* extra);
-EXTERNFN void fz_find_runtimes(vinfo_array_t* aa, CompilerSnapshot* snapshot,
-                               fz_find_fn callback, void* extra, bool clear);
+typedef void (*find_runtime_fn) (vinfo_t* a, RunTimeSource bsource, void* extra);
+EXTERNFN void CompilerSnapshot_FindRuntimes(vinfo_array_t* aa, CompilerSnapshot* snapshot,
+                               find_runtime_fn callback, void* extra, bool clear);
 
 
 /***************************************************************/

@@ -115,11 +115,11 @@ typedef enum {
   reg_t last_used_reg;           /* the most recently used register        */
 #define INIT_PROCESSOR_STATE(state) (state->last_used_reg = REG_LOOP_START)
 
-#define PROCESSOR_SNAPSHOT_FIELDS short fz_last_used_reg;
+#define PROCESSOR_SNAPSHOT_FIELDS short last_used_reg;
 #define SAVE_PROCESSOR_SNAPSHOT(snapshot, state)                                   \
-  (snapshot->fz_last_used_reg = (int)state->last_used_reg)
+  (snapshot->last_used_reg = (int)state->last_used_reg)
 #define RESTORE_PROCESSOR_SNAPSHOT(snapshot, state)                                \
-  (state->last_used_reg = (reg_t)snapshot->fz_last_used_reg)
+  (state->last_used_reg = (reg_t)snapshot->last_used_reg)
 
 #define INIT_CODE_EMISSION(code)                                               \
   do { /* nothing */                                                           \

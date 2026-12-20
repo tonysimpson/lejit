@@ -25,25 +25,25 @@
 
 struct CompilerSnapshot_s {
   union {
-    int fz_stack_depth;
+    int stack_depth;
     struct respawn_s* respawning;
-  } fz_stuff;
-  Source* fz_vlocals_opc;     /* compact pseudo-code copy */
+  };
+  Source* vlocals;     /* compact pseudo-code copy */
   PROCESSOR_SNAPSHOT_FIELDS
-  short fz_respawned_cnt;
-  CodeBufferObject* fz_respawned_from;
-  pyc_data_t* fz_pyc_data;  /* only partially allocated */
+  short respawned_cnt;
+  CodeBufferObject* respawned_from;
+  pyc_data_t* pyc_data;  /* only partially allocated */
 };
 
 
 /* construction */
 PSY_INLINE void CompilerSnapshot_MarkNew(CompilerSnapshot* snapshot) {
-	snapshot->fz_respawned_cnt = 0;
-	snapshot->fz_respawned_from = NULL;
+	snapshot->respawned_cnt = 0;
+	snapshot->respawned_from = NULL;
 }
 PSY_INLINE void CompilerSnapshot_MarkUnused(CompilerSnapshot* snapshot) {
-	snapshot->fz_vlocals_opc = NULL;
-	snapshot->fz_pyc_data = NULL;
+	snapshot->vlocals = NULL;
+	snapshot->pyc_data = NULL;
 }
 EXTERNFN void CompilerSnapshot_Build(CompilerSnapshot* snapshot, CompilerState* state);
 EXTERNFN void CompilerSnapshot_Release(CompilerSnapshot* snapshot);
@@ -53,7 +53,7 @@ EXTERNFN CompilerState* CompilerSnapshot_Unfreeze(CompilerSnapshot* snapshot);
 
 /* inspection */
 PSY_INLINE int get_stack_depth(CompilerSnapshot* snapshot) {
-	return snapshot->fz_stuff.fz_stack_depth;
+	return snapshot->stack_depth;
 }
 
 /* psyco_compatible():
