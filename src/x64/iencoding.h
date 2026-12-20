@@ -147,21 +147,21 @@ typedef enum {
 
 #define RUNTIME_STACK_MAX RunTime_StackMax
 #define RUNTIME_STACK_NONE RunTime_StackNone
-#define RUNTIME_REG(vi) RSOURCE_REG(((Value *)(vi))->source)
-#define RUNTIME_REG_IS_NONE(vi) RSOURCE_REG_IS_NONE(((Value *)(vi))->source)
-#define RUNTIME_STACK(vi) RSOURCE_STACK(((Value *)(vi))->source)
+#define RUNTIME_REG(value) RSOURCE_REG(((Value *)(value))->source)
+#define RUNTIME_REG_IS_NONE(value) RSOURCE_REG_IS_NONE(((Value *)(value))->source)
+#define RUNTIME_STACK(value) RSOURCE_STACK(((Value *)(value))->source)
 
-#define SET_RUNTIME_REG_TO(vi, rg)                                             \
-  (((Value *)(vi))->source = set_rtreg_to(((Value *)(vi))->source, rg))
-#define SET_RUNTIME_REG_TO_NONE(vi)                                            \
-  (((Value *)(vi))->source = set_rtreg_to_none(((Value *)(vi))->source))
-#define SET_RUNTIME_STACK_TO(vi, s)                                            \
-  (((Value *)(vi))->source = set_rtstack_to(((Value *)(vi))->source, (s)))
-#define SET_RUNTIME_STACK_TO_NONE(vi)                                          \
-  (((Value *)(vi))->source = set_rtstack_to_none(((Value *)(vi))->source))
+#define SET_RUNTIME_REG_TO(value, rg)                                             \
+  (((Value *)(value))->source = set_rtreg_to(((Value *)(value))->source, rg))
+#define SET_RUNTIME_REG_TO_NONE(value)                                            \
+  (((Value *)(value))->source = set_rtreg_to_none(((Value *)(value))->source))
+#define SET_RUNTIME_STACK_TO(value, s)                                            \
+  (((Value *)(value))->source = set_rtstack_to(((Value *)(value))->source, (s)))
+#define SET_RUNTIME_STACK_TO_NONE(value)                                          \
+  (((Value *)(value))->source = set_rtstack_to_none(((Value *)(value))->source))
 
 #define KSOURCE_SOURCE(src) CompileTime_Get(src)
-#define KNOWN_SOURCE(vi) KSOURCE_SOURCE(((Value *)(vi))->source)
+#define KNOWN_SOURCE(value) KSOURCE_SOURCE(((Value *)(value))->source)
 
 #define NEXT_FREE_REG() next_free_reg(state)
 #define REG_NUMBER(state, rg) ((state)->reg_array[(int)(rg)])
@@ -1138,10 +1138,10 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
   while (0)
 #define CHECK_AND_UPDATE_TARGET_REG(reg)                                       \
   do {                                                                         \
-    Value *vi = REG_NUMBER(state, reg);                                         \
-    if (vi != NULL) {                                                          \
-      extra_assert(RUNTIME_STACK(vi) != RUNTIME_STACK_NONE);                   \
-      SET_RUNTIME_REG_TO_NONE(vi);                                             \
+    Value *value = REG_NUMBER(state, reg);                                         \
+    if (value != NULL) {                                                          \
+      extra_assert(RUNTIME_STACK(value) != RUNTIME_STACK_NONE);                   \
+      SET_RUNTIME_REG_TO_NONE(value);                                             \
       REG_NUMBER(state, (reg)) = NULL;                                            \
     }                                                                          \
   } while (0)
@@ -1159,11 +1159,11 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
   } while (0)
 #define CHECK_AND_UPDATE_SOURCE_REG(reg)                                       \
   do {                                                                         \
-    Value *vi = REG_NUMBER(state, reg);                                         \
-    if (vi != NULL) {                                                          \
-      if (!callee_saved_reg_table[RUNTIME_REG(vi)]) {                          \
-        extra_assert(RUNTIME_STACK(vi) != RUNTIME_STACK_NONE);                 \
-        SET_RUNTIME_REG_TO_NONE(vi);                                           \
+    Value *value = REG_NUMBER(state, reg);                                         \
+    if (value != NULL) {                                                          \
+      if (!callee_saved_reg_table[RUNTIME_REG(value)]) {                          \
+        extra_assert(RUNTIME_STACK(value) != RUNTIME_STACK_NONE);                 \
+        SET_RUNTIME_REG_TO_NONE(value);                                           \
         REG_NUMBER(state, (reg)) = NULL;                                          \
       }                                                                        \
     }                                                                          \
@@ -1242,12 +1242,12 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
 /*****************************************************************/
 /***   Value saving                                          ***/
 
-/* save 'vi', which is currently in register 'rg'. */
-#define SAVE_REG_VALUE(vi, rg)                                                 \
+/* save 'value', which is currently in register 'rg'. */
+#define SAVE_REG_VALUE(value, rg)                                                 \
   do {                                                                         \
     PUSH_R(rg);                                                                \
     psyco_inc_stackdepth(state);                                                  \
-    SET_RUNTIME_STACK_TO(vi, state->stack_depth);                                 \
+    SET_RUNTIME_STACK_TO(value, state->stack_depth);                                 \
   } while (0)
 
 /* ensure that the register 'rg' is free */
@@ -1340,31 +1340,31 @@ EXTERNFN code_t *psyco_compute_cc(CompilerState *state, code_t *code,
   } while (0)
 
 /* ensure that a run-time value is in a register */
-#define RUNTIME_VALUE_IN_REG(vi)                                                     \
+#define RUNTIME_VALUE_IN_REG(value)                                                     \
   do {                                                                         \
-    if (RUNTIME_REG_IS_NONE(vi)) {                                             \
+    if (RUNTIME_REG_IS_NONE(value)) {                                             \
       /* reload the value from the stack */                                    \
       reg_t _rg;                                                               \
       long _stack;                                                             \
       NEED_FREE_REG(_rg);                                                      \
-      REG_NUMBER(state, _rg) = (vi);                                              \
-      _stack = RUNTIME_STACK(vi);                                              \
-      SET_RUNTIME_REG_TO(vi, _rg);                                             \
+      REG_NUMBER(state, _rg) = (value);                                              \
+      _stack = RUNTIME_STACK(value);                                              \
+      SET_RUNTIME_REG_TO(value, _rg);                                             \
       LOAD_REG_FROM_EBP_BASE(_rg, _stack);                                     \
     }                                                                          \
   } while (0)
 
-#define RUNTIME_VALUE_IN_BYTE_REG(vi, resrv1, resrv2)                                \
+#define RUNTIME_VALUE_IN_BYTE_REG(value, resrv1, resrv2)                                \
   do {                                                                         \
-    reg_t _currg = RUNTIME_REG(vi);                                            \
+    reg_t _currg = RUNTIME_REG(value);                                            \
     if (!IS_BYTE_REG(_currg)) {                                                \
       reg_t _rg;                                                               \
       NEED_FREE_BYTE_REG(_rg, resrv1, resrv2);                                 \
       if (_currg != REG_NONE)                                                  \
         REG_NUMBER(state, _currg) = NULL;                                         \
-      REG_NUMBER(state, _rg) = (vi);                                              \
-      LOAD_REG_FROM_RT((vi)->source, _rg);                                     \
-      SET_RUNTIME_REG_TO(vi, _rg);                                             \
+      REG_NUMBER(state, _rg) = (value);                                              \
+      LOAD_REG_FROM_RT((value)->source, _rg);                                     \
+      SET_RUNTIME_REG_TO(value, _rg);                                             \
     }                                                                          \
   } while (0)
 
@@ -1486,20 +1486,20 @@ EXTERNFN code_t *psyco_compute_cc(CompilerState *state, code_t *code,
   } while (0)
 
 /* convenience macros */
-#define COPY_IN_REG(vi, rg)                                                    \
+#define COPY_IN_REG(value, rg)                                                    \
   do {                                                                         \
     NEED_FREE_REG(rg);                                                         \
-    if (((vi)->source & (TimeMask | RunTime_StackMask)) ==                     \
+    if (((value)->source & (TimeMask | RunTime_StackMask)) ==                     \
         (RunTime | RunTime_StackNone)) {                                       \
       reg_t _rg2 = rg;                                                         \
-      rg = RUNTIME_REG(vi);                                                    \
+      rg = RUNTIME_REG(value);                                                    \
       extra_assert(rg != _rg2);                                                \
       MOV_R_R(_rg2, rg);                                                       \
-      SET_RUNTIME_REG_TO(vi, _rg2);                                            \
-      REG_NUMBER(state, _rg2) = vi;                                               \
+      SET_RUNTIME_REG_TO(value, _rg2);                                            \
+      REG_NUMBER(state, _rg2) = value;                                               \
       REG_NUMBER(state, rg) = NULL;                                               \
     } else {                                                                   \
-      LOAD_REG_FROM(vi->source, rg);                                           \
+      LOAD_REG_FROM(value->source, rg);                                           \
     }                                                                          \
   } while (0)
 

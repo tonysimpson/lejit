@@ -12,7 +12,7 @@
 EXTERNFN Value* PsycoObject_Call(CompilerState* state, Value* callable_object,
                                    Value* args, Value* kw);
 
-EXTERNFN Value* PsycoObject_Size(CompilerState* state, Value* vi);
+EXTERNFN Value* PsycoObject_Size(CompilerState* state, Value* o);
 EXTERNFN Value* PsycoObject_GetItem(CompilerState* state, Value* o, Value* key);
 EXTERNFN bool PsycoObject_SetItem(CompilerState* state, Value* o, Value* key,
                                   Value* value);
@@ -24,10 +24,10 @@ EXTERNFN Value* PsycoSequence_Contains(CompilerState* state, Value* seq,
                                          Value* ob);
 EXTERNFN Value* PsycoSequence_Tuple(CompilerState* state, Value* seq);
 
-EXTERNFN Value* PsycoNumber_Positive(CompilerState* state, Value* vi);
-EXTERNFN Value* PsycoNumber_Negative(CompilerState* state, Value* vi);
-EXTERNFN Value* PsycoNumber_Invert(CompilerState* state, Value* vi);
-EXTERNFN Value* PsycoNumber_Absolute(CompilerState* state, Value* vi);
+EXTERNFN Value* PsycoNumber_Positive(CompilerState* state, Value* o);
+EXTERNFN Value* PsycoNumber_Negative(CompilerState* state, Value* o);
+EXTERNFN Value* PsycoNumber_Invert(CompilerState* state, Value* o);
+EXTERNFN Value* PsycoNumber_Absolute(CompilerState* state, Value* o);
 
 EXTERNFN Value* PsycoNumber_Add(CompilerState* state, Value* v, Value* w);
 EXTERNFN Value* PsycoNumber_Or(CompilerState* state, Value* v, Value* w);
@@ -89,14 +89,14 @@ Value* PsycoNumber_InPlaceMatrixMultiply(CompilerState* state, Value* v,
       exceptions being virtualized and not really set at Python's
       eyes): */
 EXTERNFN Value* PsycoIter_Next(CompilerState* state, Value* iter);
-EXTERNFN Value* PsycoObject_GetIter(CompilerState* state, Value* vi);
+EXTERNFN Value* PsycoObject_GetIter(CompilerState* state, Value* o);
 
 
 /* generic implementations of len() that reads the object's ob_size field
    and the tp_subscript of all sequences.
    See e.g. plistobject.c */
-EXTERNFN Value* psyco_generic_immut_ob_size(CompilerState* state, Value* vi);
-EXTERNFN Value* psyco_generic_mut_ob_size(CompilerState* state, Value* vi);
+EXTERNFN Value* psyco_generic_immut_ob_size(CompilerState* state, Value* o);
+EXTERNFN Value* psyco_generic_mut_ob_size(CompilerState* state, Value* o);
 EXTERNFN Value* psyco_generic_subscript(CompilerState* state, Value* o,
 					  Value* key);
 EXTERNFN Value* psyco_generic_ass_subscript(CompilerState* state, Value* o,

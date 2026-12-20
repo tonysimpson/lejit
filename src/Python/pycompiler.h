@@ -16,24 +16,24 @@
 /***   Common constants                                        ***/
 
 /* the following known values have the SkFlagFixed set */
-#define DEF_SK_AND_VI(name)                                                    \
+#define DEF_CONSTANT(name)                                                    \
   EXTERNVAR source_known_t psyco_sk##name;                                     \
-  PSY_INLINE Value *psyco_vi_##name(void) {                                  \
+  PSY_INLINE Value *Value_##name(void) {                                  \
     sk_incref(&psyco_sk##name);                                                \
     return Value_New(CompileTime_NewSk(&psyco_sk##name));                      \
   }
 
-DEF_SK_AND_VI(Zero)           /* known value 0 */
-DEF_SK_AND_VI(One)            /* known value 1 */
-DEF_SK_AND_VI(None)           /* known value 'Py_None'  */
-DEF_SK_AND_VI(Py_False)       /* known value 'Py_False' */
-DEF_SK_AND_VI(Py_True)        /* known value 'Py_True'  */
-DEF_SK_AND_VI(NotImplemented) /* 'Py_NotImplemented' */
+DEF_CONSTANT(Zero)           /* known value 0 */
+DEF_CONSTANT(One)            /* known value 1 */
+DEF_CONSTANT(None)           /* known value 'Py_None'  */
+DEF_CONSTANT(False)       /* known value 'Py_False' */
+DEF_CONSTANT(True)        /* known value 'Py_True'  */
+DEF_CONSTANT(NotImplemented) /* 'Py_NotImplemented' */
 
-/* the macro defines psyco_vi_None(), psyco_vi_Zero(),
-   psyco_vi_One() and psyco_vi_NotImplemented(). */
+/* the macro defines Value_None(), Value_Zero(),
+   Value_One() and Value_NotImplemented(). */
 
-#undef DEF_SK_AND_VI
+#undef DEF_CONSTANT
 
 /*****************************************************************/
 /***   Compile-time Pseudo exceptions                          ***/
@@ -103,40 +103,40 @@ EXTERNFN void psyco_virtualize_exception(CompilerState *state);
 /*****************************************************************/
 /***   Promotion                                               ***/
 
-/* Raise a pseudo-exception meaning "promote 'vi' from run-time to
+/* Raise a pseudo-exception meaning "promote 'value' from run-time to
    compile-time". If 'promotion->fs' is not NULL, only promote if the
    run-time value turns out to be in the given set.
 */
-EXTERNFN void PycException_Promote(CompilerState *state, Value *vi,
+EXTERNFN void PycException_Promote(CompilerState *state, Value *value,
                                    c_promotion_t *promotion);
 
 /* A powerful function: it appears to return the value of the
-   variable 'vi', even if it is a run-time variable. Implemented
+   variable 'value', even if it is a run-time variable. Implemented
    by raising a EPromotion exception if needed. Returns -1 in
    this case; use PycException_Occurred() to know if it is really
    an exception or a plain normal -1. */
-PSY_INLINE long psyco_atcompiletime(CompilerState *state, Value *vi) {
-  if (!Value_Compute(vi, state))
+PSY_INLINE long psyco_atcompiletime(CompilerState *state, Value *value) {
+  if (!Value_Compute(value, state))
     return -1;
-  if (is_runtime(vi->source)) {
-    PycException_Promote(state, vi, &psyco_nonfixed_promotion);
+  if (is_runtime(value->source)) {
+    PycException_Promote(state, value, &psyco_nonfixed_promotion);
     return -1;
   } else {
-    source_known_t *sk = CompileTime_Get(vi->source);
+    source_known_t *sk = CompileTime_Get(value->source);
     sk->refcount1_flags |= SkFlagFixed;
     return sk->value;
   }
 }
 /* the same if the value to promote is itself a PyObject* which can be
    used as key in the look-up dictionary */
-PSY_INLINE PyObject *psyco_pyobj_atcompiletime(CompilerState *state, Value *vi) {
-  if (!Value_Compute(vi, state))
+PSY_INLINE PyObject *psyco_pyobj_atcompiletime(CompilerState *state, Value *value) {
+  if (!Value_Compute(value, state))
     return NULL;
-  if (is_runtime(vi->source)) {
-    PycException_Promote(state, vi, &psyco_nonfixed_pyobj_promotion);
+  if (is_runtime(value->source)) {
+    PycException_Promote(state, value, &psyco_nonfixed_pyobj_promotion);
     return NULL;
   } else {
-    source_known_t *sk = CompileTime_Get(vi->source);
+    source_known_t *sk = CompileTime_Get(value->source);
     sk->refcount1_flags |= SkFlagFixed;
     return (PyObject *)sk->value;
   }
@@ -144,23 +144,23 @@ PSY_INLINE PyObject *psyco_pyobj_atcompiletime(CompilerState *state, Value *vi) 
 /* the same again, detecting megamorphic sites: if many different run-time
    values keep showing up, return 0.  If successfully promoted, return 1.
    In case of exception, return -1. */
-/*EXTERNFN int psyco_atcompiletime_mega(CompilerState* state, Value *vi,
+/*EXTERNFN int psyco_atcompiletime_mega(CompilerState* state, Value *value,
                                         long *out);*/
-EXTERNFN int psyco_pyobj_atcompiletime_mega(CompilerState *state, Value *vi,
+EXTERNFN int psyco_pyobj_atcompiletime_mega(CompilerState *state, Value *value,
                                             PyObject **out);
 
 
-/* lazy comparison. Returns true if 'vi' is non-NULL, compile-time, and has the
-   given value, and false otherwise. */
-PSY_INLINE bool psyco_knowntobe(Value *vi, long value) {
-  return vi != NULL && is_compiletime(vi->source) &&
-         CompileTime_Get(vi->source)->value == value;
+/* lazy comparison. Returns true if 'value' is non-NULL, compile-time, and has the
+   'expected' value, and false otherwise. */
+PSY_INLINE bool psyco_knowntobe(Value *value, long expected) {
+  return value != NULL && is_compiletime(value->source) &&
+         CompileTime_Get(value->source)->value == expected;
 }
 
 /* like psyco_knowntobe but tests for NULL */
-PSY_INLINE bool psyco_known_NULL(Value *vi) {
-  return vi != NULL && is_compiletime(vi->source) &&
-         CompileTime_Get(vi->source)->value == 0;
+PSY_INLINE bool psyco_known_NULL(Value *value) {
+  return value != NULL && is_compiletime(value->source) &&
+         CompileTime_Get(value->source)->value == 0;
 }
 
 /*****************************************************************/

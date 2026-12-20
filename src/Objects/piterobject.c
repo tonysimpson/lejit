@@ -12,7 +12,7 @@ DEFINEFN Value* PsycoSeqIter_NEW(CompilerState* state, Value* seq)
 		Value_New(CompileTime_New((long)(&PySeqIter_Type)));
 	/* the iterator index is immediately run-time because it is
 	   very likely to be unpromoted to run-time anyway */
-	zero = psyco_vi_Zero();
+	zero = Value_Zero();
 	result->array->items[iSEQITER_IT_INDEX] = make_runtime_copy(state, zero);
 	Value_Decref(zero, state);
 	/*result->array->items[SEQITER_IT_INDEX] =
@@ -62,7 +62,7 @@ static Value* piter_iternext(CompilerState* state, Value* v)
 		Value* matches = PycException_Matches(state, PyExc_IndexError);
 		if (runtime_NON_NULL_t(state, matches) == true) {
 			PycException_SetValue(state, PyExc_StopIteration,
-					      psyco_vi_None());
+					      Value_None());
 		}
 	}
 	else {

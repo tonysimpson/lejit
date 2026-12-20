@@ -336,11 +336,11 @@ struct Value_s {
 BLOCKALLOC_INTERFACE(value, Value)
 
 PSY_INLINE Value *Value_New(Source src) {
-  Value *vi = psyco_llalloc_value();
-  vi->refcount = 1;
-  vi->source = src;
-  vi->array = NullArray;
-  return vi;
+  Value *value = psyco_llalloc_value();
+  value->refcount = 1;
+  value->source = src;
+  value->array = NullArray;
+  return value;
 }
 PSY_INLINE Value *Value_NewSkRef(Source src) {
   if (is_compiletime(src))
@@ -349,37 +349,37 @@ PSY_INLINE Value *Value_NewSkRef(Source src) {
 }
 
 /* copy constructor */
-EXTERNFN Value *Value_Copy(Value *vi);
+EXTERNFN Value *Value_Copy(Value *value);
 
 /* refcounting */
 #define VALUE_CHECKREF                                                         \
-  extra_assert(vi->refcount >= 1);                                             \
-  extra_assert(vi->refcount < 0x1000000 /* arbitrary */);
-EXTERNFN void Value_Release(Value *vi, CompilerState *state);
-PSY_INLINE void Value_Incref(Value *vi) { VALUE_CHECKREF++ vi->refcount; }
-PSY_INLINE void Value_Decref(Value *vi, CompilerState *state) {
+  extra_assert(value->refcount >= 1);                                             \
+  extra_assert(value->refcount < 0x1000000 /* arbitrary */);
+EXTERNFN void Value_Release(Value *value, CompilerState *state);
+PSY_INLINE void Value_Incref(Value *value) { VALUE_CHECKREF++ value->refcount; }
+PSY_INLINE void Value_Decref(Value *value, CompilerState *state) {
   VALUE_CHECKREF
-  if (!--vi->refcount)
-    Value_Release(vi, state);
+  if (!--value->refcount)
+    Value_Release(value, state);
 }
-PSY_INLINE void Value_XDecref(Value *vi, CompilerState *state) {
-  if (vi != NULL)
-    Value_Decref(vi, state);
+PSY_INLINE void Value_XDecref(Value *value, CompilerState *state) {
+  if (value != NULL)
+    Value_Decref(value, state);
 }
 
 /* promoting out of virtual-time */
-PSY_INLINE bool Value_Compute(Value *vi, CompilerState *state) {
-  if (is_virtualtime(vi->source)) {
-    if (!VirtualTime_Get(vi->source)->compute_fn(state, vi))
+PSY_INLINE bool Value_Compute(Value *value, CompilerState *state) {
+  if (is_virtualtime(value->source)) {
+    if (!VirtualTime_Get(value->source)->compute_fn(state, value))
       return false;
-    extra_assert(!is_virtualtime(vi->source));
+    extra_assert(!is_virtualtime(value->source));
   }
   return true;
 }
 EXTERNFN bool psyco_limit_nested_weight(CompilerState *state, ValueArray *array,
                                         int nw_index, signed char nw_end);
-EXTERNFN long direct_read_value(Value *vi, char *data);
-EXTERNFN PyObject *direct_xobj_value(Value *vi, char *data);
+EXTERNFN long direct_read_value(Value *value, char *data);
+EXTERNFN PyObject *direct_xobj_value(Value *value, char *data);
 
 PSY_INLINE bool Value_KnownEqual(Value *v, Value *w) {
   return (v->source == w->source && (v == w || !is_virtualtime(v->source)));
@@ -404,39 +404,39 @@ PSY_INLINE void assert_nonneg(Value *v) {
 }
 
 /* sub-array (see also psyco_get_field()&co.) */
-PSY_INLINE void Value_GrowArray(Value *vi, int ncount) {
-  if (ncount > vi->array->count)
-    vi->array = ValueArray_Grow(vi->array, ncount);
+PSY_INLINE void Value_GrowArray(Value *value, int ncount) {
+  if (ncount > value->array->count)
+    value->array = ValueArray_Grow(value->array, ncount);
 }
-EXTERNFN void Value_ShrinkArray(CompilerState *state, Value *vi, int ncount);
-PSY_INLINE Value *Value_GetItem(Value *vi, int index) {
-  if (((unsigned int)index) < ((unsigned int)vi->array->count))
-    return vi->array->items[index];
+EXTERNFN void Value_ShrinkArray(CompilerState *state, Value *value, int ncount);
+PSY_INLINE Value *Value_GetItem(Value *value, int index) {
+  if (((unsigned int)index) < ((unsigned int)value->array->count))
+    return value->array->items[index];
   else
     return NULL;
 }
-PSY_INLINE Value *Value_NeedItem(Value *vi, int index) {
-  Value_GrowArray(vi, index + 1);
-  return vi->array->items[index];
+PSY_INLINE Value *Value_NeedItem(Value *value, int index) {
+  Value_GrowArray(value, index + 1);
+  return value->array->items[index];
 }
-PSY_INLINE void Value_SetItem(CompilerState *state, Value *vi, int index,
+PSY_INLINE void Value_SetItem(CompilerState *state, Value *value, int index,
                               Value *newitem) {
   /* consumes a reference to 'newitem' */
   if (newitem != NULL) {
     extra_assert(
-        !(is_compiletime(vi->source) && !is_compiletime(newitem->source)));
+        !(is_compiletime(value->source) && !is_compiletime(newitem->source)));
   }
-  Value_GrowArray(vi, index + 1);
-  Value_XDecref(vi->array->items[index], state);
-  vi->array->items[index] = newitem;
+  Value_GrowArray(value, index + 1);
+  Value_XDecref(value->array->items[index], state);
+  value->array->items[index] = newitem;
 }
-EXTERNFN bool Value_WouldBeRecursive(Value *vi, Value *newitem);
+EXTERNFN bool Value_WouldBeRecursive(Value *value, Value *newitem);
 
 /* array management */
 EXTERNFN void clear_tmp_marks(ValueArray *array);
 #if ALL_CHECKS
 EXTERNFN void assert_cleared_tmp_marks(ValueArray *array);
-EXTERNFN void assert_array_contains_nonct(ValueArray *array, Value *vi);
+EXTERNFN void assert_array_contains_nonct(ValueArray *array, Value *value);
 #else
 PSY_INLINE void assert_cleared_tmp_marks(ValueArray *array) {} /* nothing */
 PSY_INLINE void assert_array_contains_nonct(ValueArray *a, Value *v) {}
@@ -455,16 +455,16 @@ PSY_INLINE void ValueArray_Delete(ValueArray *array, CompilerState *state) {
 /*****************************************************************/
 /***   read and write fields of structures in memory           ***/
 
-/* Implementation of defield_t as a single packed bitfield,
+/* Implementation of Field as a single packed bitfield,
    stored as a pointer to enable type checks in the C compiler */
 /* [This is internal stuff: see comments below for an introduction.] */
 /* type is defined by its size (given as the nth power of two)
    and a handful of flags */
-typedef long defield_t;
+typedef long Field;
 EXTERNFN Value *psyco_internal_getfld(CompilerState *state, int findex,
-                                        defield_t df, Value *vi, long offset);
-EXTERNFN bool psyco_internal_putfld(CompilerState *state, int findex, defield_t df,
-                                    Value *vi, long offset, Value *value);
+                                        Field field, Value *object, long offset);
+EXTERNFN bool psyco_internal_putfld(CompilerState *state, int findex, Field field,
+                                    Value *object, long offset, Value *value);
 #define FIELD_INDEX_MASK 0x00FF
 #define FIELD_MUTABLE 0x0100
 #define FIELD_ARRAY 0x0200
@@ -475,7 +475,7 @@ EXTERNFN bool psyco_internal_putfld(CompilerState *state, int findex, defield_t 
 #define FIELD_SIZE2_MASK 0x7
 #define FIELD_INTL_NOREF 0x8000
 #define FIELD_OFS_SHIFT 32
-#define NO_PREV_FIELD ((defield_t)-1)
+#define NO_PREV_FIELD ((Field)-1)
 #define FIELD_RESERVED_INDEX 0xCC
 #define SIZE2_FROM_CTYPE(ctype)                                                \
   (sizeof(ctype) == 1                                                          \
@@ -491,42 +491,42 @@ EXTERNFN bool psyco_internal_putfld(CompilerState *state, int findex, defield_t 
                                : (extra_assert(!"field size is not a small "   \
                                                 "power of two"),               \
                                   0))
-/*#define FIELD_NTH(df, n)
-        (extra_assert(FIELD_INDEX(df)+(n) == FIELD_INDEX((df)+(n))),
-        ((df) + (n) + (((n) << FIELD_SIZE2(df)) << FIELD_OFS_SHIFT))*/
-#define STRUCT_FIELD_BUILD(cstruct, ctype, cfield, prevf, flags)               \
-  ((defield_t)((offsetof(cstruct, cfield) << FIELD_OFS_SHIFT) |                \
+/*#define FIELD_NTH(field, n)
+        (extra_assert(FIELD_INDEX(field)+(n) == FIELD_INDEX((field)+(n))),
+        ((field) + (n) + (((n) << FIELD_SIZE2(field)) << FIELD_OFS_SHIFT))*/
+#define STRUCT_FIELD_BUILD(cstruct, ctype, cfield, previous, flags)               \
+  ((Field)((offsetof(cstruct, cfield) << FIELD_OFS_SHIFT) |                \
                (SIZE2_FROM_CTYPE(ctype) << FIELD_SIZE2_SHIFT) |                \
-               field_next_index(prevf, true) | flags))
+               field_next_index(previous, true) | flags))
 #define ARRAY_FIELD_BUILD(ctype, baseofs, flags)                               \
-  ((defield_t)(((long)(baseofs) << FIELD_OFS_SHIFT) |                          \
+  ((Field)(((long)(baseofs) << FIELD_OFS_SHIFT) |                          \
                (SIZE2_FROM_CTYPE(ctype) << FIELD_SIZE2_SHIFT) |                \
                FIELD_RESERVED_INDEX | FIELD_ARRAY | flags))
 
 /*****************************************************************
  * You must describe the fields of each C structure of the interpreter
  * that you want Psyco to work with.  Use the following macros field
- * by field.  Each macro returns a defield_t which contains the
+ * by field.  Each macro returns a Field which contains the
  * definition of the field. */
 
 /* build the field definition corresponding to:
     - the C structure whose name is in 'cstruct';
     - the C type given by 'ctype';
     - the field name given by 'cfield'.
-   For the field order you must give in 'prevf' the defield_t
+   For the field order you must give in 'previous' the Field
    corresponding to the previous field of the C structure,
    or NO_PREV_FIELD if you are defining the first field. */
-#define DEF_FIELD(cstruct, ctype, cfield, prevf)                               \
-  STRUCT_FIELD_BUILD(cstruct, ctype, cfield, prevf, 0)
+#define DEF_FIELD(cstruct, ctype, cfield, previous)                               \
+  STRUCT_FIELD_BUILD(cstruct, ctype, cfield, previous, 0)
 
 /* special case: use the following macro instead of DEF_FIELD
    if 'ctype' is an unsigned numeric type. */
-#define UNSIGNED_FIELD(cstruct, ctype, cfield, prevf)                          \
-  STRUCT_FIELD_BUILD(cstruct, ctype, cfield, prevf, FIELD_UNSIGNED)
+#define UNSIGNED_FIELD(cstruct, ctype, cfield, previous)                          \
+  STRUCT_FIELD_BUILD(cstruct, ctype, cfield, previous, FIELD_UNSIGNED)
 
 /* signed fields that are known to be non-negative */
-#define NONNEG_FIELD(cstruct, ctype, cfield, prevf)                            \
-  STRUCT_FIELD_BUILD(cstruct, ctype, cfield, prevf, FIELD_NONNEG)
+#define NONNEG_FIELD(cstruct, ctype, cfield, previous)                            \
+  STRUCT_FIELD_BUILD(cstruct, ctype, cfield, previous, FIELD_NONNEG)
 
 /* the same, for pure arrays instead of structures */
 #define DEF_ARRAY(ctype, baseofs) ARRAY_FIELD_BUILD(ctype, baseofs, 0)
@@ -538,110 +538,110 @@ EXTERNFN bool psyco_internal_putfld(CompilerState *state, int findex, defield_t 
       structure, as for example 'ob_items' in PyTupleObject;
     - FMUT() means that the field is mutable;
     - FPYREF() means that we want to read or store a PyObject* reference */
-#define FARRAY(df) ((defield_t)((long)(df) | FIELD_ARRAY))
-#define FMUT(df) ((defield_t)((long)(df) | FIELD_MUTABLE))
-#define FPYREF(df)                                                             \
-  (extra_assert(1 << FIELD_SIZE2(df) == sizeof(PyObject *)),                   \
-   (defield_t)((long)(df) | FIELD_PYOBJ_REF))
+#define FARRAY(field) ((Field)((long)(field) | FIELD_ARRAY))
+#define FMUT(field) ((Field)((long)(field) | FIELD_MUTABLE))
+#define FPYREF(field)                                                             \
+  (extra_assert(1 << FIELD_SIZE2(field) == sizeof(PyObject *)),                   \
+   (Field)((long)(field) | FIELD_PYOBJ_REF))
 
-/* inspection of a defield_t:
-    - FIELDS_TOTAL(df) returns the number of fields of the structure
-      defined so far, if 'df' is the defield_t of the last field;
-    - FIELD_INDEX(df) returns the 0-based index of 'df' in value->array;
-    - 1<<FIELD_SIZE2(df) computes the size of the field 'df';
-    - FIELD_C_OFFSET(df) is the offset of 'df' in the C structure. */
-#define FIELDS_TOTAL(lastdf) (field_next_index(lastdf, false))
-#define FIELD_INDEX(df) ((long)(df)&FIELD_INDEX_MASK)
-#define FIELD_SIZE2(df) (((long)(df) >> FIELD_SIZE2_SHIFT) & FIELD_SIZE2_MASK)
-#define FIELD_C_OFFSET(df) ((long)(df) >> FIELD_OFS_SHIFT)
-#define FIELD_HAS_REF(df) ((long)(df)&FIELD_PYOBJ_REF)
+/* inspection of a Field:
+    - FIELDS_TOTAL(field) returns the number of fields of the structure
+      defined so far, if 'field' is the Field of the last field;
+    - FIELD_INDEX(field) returns the 0-based index of 'field' in value->array;
+    - 1<<FIELD_SIZE2(field) computes the size of the field 'field';
+    - FIELD_C_OFFSET(field) is the offset of 'field' in the C structure. */
+#define FIELDS_TOTAL(last_field) (field_next_index(last_field, false))
+#define FIELD_INDEX(field) ((long)(field)&FIELD_INDEX_MASK)
+#define FIELD_SIZE2(field) (((long)(field) >> FIELD_SIZE2_SHIFT) & FIELD_SIZE2_MASK)
+#define FIELD_C_OFFSET(field) ((long)(field) >> FIELD_OFS_SHIFT)
+#define FIELD_HAS_REF(field) ((long)(field)&FIELD_PYOBJ_REF)
 #define CHECK_FIELD_INDEX(n)                                                   \
   extra_assert((unsigned)FIELD_INDEX(n) < FIELD_RESERVED_INDEX)
 
 /* functions to read or write a field from or to the structure
-   pointed to by 'vi': */
-PSY_INLINE Value *psyco_get_field(CompilerState *state, Value *vi,
-                                    defield_t df) {
-  return psyco_internal_getfld(state, FIELD_INDEX(df), df, vi, FIELD_C_OFFSET(df));
+   pointed to by 'object': */
+PSY_INLINE Value *psyco_get_field(CompilerState *state, Value *object,
+                                    Field field) {
+  return psyco_internal_getfld(state, FIELD_INDEX(field), field, object, FIELD_C_OFFSET(field));
 }
-PSY_INLINE Value *psyco_get_nth_field(CompilerState *state, Value *vi,
-                                        defield_t df, int index) {
-  long ofs = index << FIELD_SIZE2(df);
-  return psyco_internal_getfld(state, FIELD_INDEX(df) + index, df, vi,
-                               FIELD_C_OFFSET(df) + ofs);
+PSY_INLINE Value *psyco_get_nth_field(CompilerState *state, Value *object,
+                                        Field field, int index) {
+  long ofs = index << FIELD_SIZE2(field);
+  return psyco_internal_getfld(state, FIELD_INDEX(field) + index, field, object,
+                               FIELD_C_OFFSET(field) + ofs);
 }
-PSY_INLINE Value *psyco_get_field_offset(CompilerState *state, Value *vi,
-                                           defield_t df, long offset) {
-  extra_assert((long)df & FIELD_MUTABLE);
-  return psyco_internal_getfld(state, FIELD_RESERVED_INDEX, df, vi,
-                               FIELD_C_OFFSET(df) + offset);
+PSY_INLINE Value *psyco_get_field_offset(CompilerState *state, Value *object,
+                                           Field field, long offset) {
+  extra_assert((long)field & FIELD_MUTABLE);
+  return psyco_internal_getfld(state, FIELD_RESERVED_INDEX, field, object,
+                               FIELD_C_OFFSET(field) + offset);
 }
-EXTERNFN Value *psyco_get_field_array(CompilerState *state, Value *vi,
-                                        defield_t df, Value *vindex);
-PSY_INLINE bool psyco_put_field(CompilerState *state, Value *vi, defield_t df,
+EXTERNFN Value *psyco_get_field_array(CompilerState *state, Value *object,
+                                        Field field, Value *vindex);
+PSY_INLINE bool psyco_put_field(CompilerState *state, Value *object, Field field,
                                 Value *value) {
-  return psyco_internal_putfld(state, FIELD_INDEX(df), df, vi, FIELD_C_OFFSET(df),
+  return psyco_internal_putfld(state, FIELD_INDEX(field), field, object, FIELD_C_OFFSET(field),
                                value);
 }
-PSY_INLINE bool psyco_put_nth_field(CompilerState *state, Value *vi, defield_t df,
+PSY_INLINE bool psyco_put_nth_field(CompilerState *state, Value *object, Field field,
                                     int index, Value *value) {
-  long ofs = index << FIELD_SIZE2(df);
-  return psyco_internal_putfld(state, FIELD_INDEX(df) + index, df, vi,
-                               FIELD_C_OFFSET(df) + ofs, value);
+  long ofs = index << FIELD_SIZE2(field);
+  return psyco_internal_putfld(state, FIELD_INDEX(field) + index, field, object,
+                               FIELD_C_OFFSET(field) + ofs, value);
 }
-EXTERNFN bool psyco_put_field_array(CompilerState *state, Value *vi, defield_t df,
+EXTERNFN bool psyco_put_field_array(CompilerState *state, Value *object, Field field,
                                     Value *vindex, Value *value);
 
 /* fields of size 8 (like those of type 'double') are accessed as two
    Value's, for the second of which we use the following macro */
-#define FIELD_PART2(df)                                                        \
-  ((defield_t)((long)(df) + 1 +                    /* next index */            \
+#define FIELD_PART2(field)                                                        \
+  ((Field)((long)(field) + 1 +                    /* next index */            \
                (sizeof(long) << FIELD_OFS_SHIFT))) /* next ofs */
 
 /* these special-case convenient functions do not return a new
    Value* reference that you have to worry about and eventually release;
    but they only work for immutable fields. */
-PSY_INLINE Value *psyco_get_const(CompilerState *state, Value *vi,
-                                    defield_t df) {
-  return psyco_internal_getfld(state, FIELD_INDEX(df),
-                               (defield_t)((long)df | FIELD_INTL_NOREF), vi,
-                               FIELD_C_OFFSET(df));
+PSY_INLINE Value *psyco_get_const(CompilerState *state, Value *object,
+                                    Field field) {
+  return psyco_internal_getfld(state, FIELD_INDEX(field),
+                               (Field)((long)field | FIELD_INTL_NOREF), object,
+                               FIELD_C_OFFSET(field));
 }
-PSY_INLINE Value *psyco_get_nth_const(CompilerState *state, Value *vi,
-                                        defield_t df, int index) {
-  long ofs = index << FIELD_SIZE2(df);
-  return psyco_internal_getfld(state, FIELD_INDEX(df) + index,
-                               (defield_t)((long)df | FIELD_INTL_NOREF), vi,
-                               FIELD_C_OFFSET(df) + ofs);
+PSY_INLINE Value *psyco_get_nth_const(CompilerState *state, Value *object,
+                                        Field field, int index) {
+  long ofs = index << FIELD_SIZE2(field);
+  return psyco_internal_getfld(state, FIELD_INDEX(field) + index,
+                               (Field)((long)field | FIELD_INTL_NOREF), object,
+                               FIELD_C_OFFSET(field) + ofs);
 }
 
-/* "forgets" the saved value for the field 'df' in 'vi'.  Used when an
+/* "forgets" the saved value for the field 'field' in 'object'.  Used when an
    immutable field changes after all, or when a virtual-time structure that
    stores mutable fields is computed (because the mutable fields can actually
    be mutated by anyone after the structure is computed). */
-PSY_INLINE void psyco_forget_field(CompilerState *state, Value *vi, defield_t df) {
-  CHECK_FIELD_INDEX(df);
-  Value_SetItem(state, vi, FIELD_INDEX(df), NULL);
+PSY_INLINE void psyco_forget_field(CompilerState *state, Value *object, Field field) {
+  CHECK_FIELD_INDEX(field);
+  Value_SetItem(state, object, FIELD_INDEX(field), NULL);
 }
-PSY_INLINE void psyco_forget_nth_field(CompilerState *state, Value *vi,
-                                       defield_t df, int index) {
-  CHECK_FIELD_INDEX(df);
-  Value_SetItem(state, vi, FIELD_INDEX(df) + index, NULL);
+PSY_INLINE void psyco_forget_nth_field(CompilerState *state, Value *object,
+                                       Field field, int index) {
+  CHECK_FIELD_INDEX(field);
+  Value_SetItem(state, object, FIELD_INDEX(field) + index, NULL);
 }
 
 /* to tell Psyco you are sure you know the value of a given field */
-EXTERNFN void psyco_assert_field(CompilerState *state, Value *vi, defield_t df,
+EXTERNFN void psyco_assert_field(CompilerState *state, Value *object, Field field,
                                  long value);
 
-PSY_INLINE int field_next_index(defield_t df, bool ovf) {
-  if (df == NO_PREV_FIELD)
+PSY_INLINE int field_next_index(Field field, bool ovf) {
+  if (field == NO_PREV_FIELD)
     return 0;
   else {
-    int n = FIELD_INDEX(df);
-    int field_size = 1 << FIELD_SIZE2(df);
-    CHECK_FIELD_INDEX(df);
+    int n = FIELD_INDEX(field);
+    int field_size = 1 << FIELD_SIZE2(field);
+    CHECK_FIELD_INDEX(field);
     /* arrays are variable-sized */
-    extra_assert(!((long)df & FIELD_ARRAY));
+    extra_assert(!((long)field & FIELD_ARRAY));
     /* round up */
     n += (field_size + sizeof(long) - 1) / sizeof(long);
     if (ovf) /* check for index overflow */

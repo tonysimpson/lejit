@@ -58,9 +58,9 @@
 #define CfPyErrAlways         0xA00 /* always set an exception */
 /* Note: CfPyErrNotImplemented means that the C function may return
    Py_NotImplemented, and this is checked; if true, then Psyco_METAX()
-   returns exactly 'psyco_viNotImplemented', and not just a possibly run-time
+   returns exactly 'Value_NotImplemented()', and not just a possibly run-time
    Value* containing Py_NotImplemented. Meta-implementations always return
-   exactly 'psyco_viNotImplemented'. */
+   exactly 'Value_NotImplemented()'. */
 
 /**********************
  * Common combinations

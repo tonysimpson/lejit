@@ -117,10 +117,10 @@ generic:
 }
 
 DEFINEFN
-Value *PsycoObject_Size(CompilerState *state, Value *vi) {
+Value *PsycoObject_Size(CompilerState *state, Value *o) {
   PySequenceMethods *m;
   void *f;
-  PyTypeObject *tp = Psyco_NeedType(state, vi);
+  PyTypeObject *tp = Psyco_NeedType(state, o);
   if (tp == NULL)
     return NULL;
 
@@ -135,17 +135,17 @@ Value *PsycoObject_Size(CompilerState *state, Value *vi) {
       return type_error(state, "len() of unsized object");
   }
 
-  return Psyco_META1(state, f, CfCommonPySSizeTResult, "v", vi);
+  return Psyco_META1(state, f, CfCommonPySSizeTResult, "v", o);
 }
 
 DEFINEFN
-Value *psyco_generic_immut_ob_size(CompilerState *state, Value *vi) {
-  return psyco_get_field(state, vi, FIX_size);
+Value *psyco_generic_immut_ob_size(CompilerState *state, Value *o) {
+  return psyco_get_field(state, o, FIX_size);
 }
 
 DEFINEFN
-Value *psyco_generic_mut_ob_size(CompilerState *state, Value *vi) {
-  return psyco_get_field(state, vi, VAR_size);
+Value *psyco_generic_mut_ob_size(CompilerState *state, Value *o) {
+  return psyco_get_field(state, o, VAR_size);
 }
 
 DEFINEFN
@@ -263,23 +263,23 @@ Value *PsycoSequence_Tuple(CompilerState *state, Value *seq) {
 /* In the functions below, 'python_op' is Python's own function for the
    operation. We call it if a class could be given new methods later. */
 
-static Value *unary_op(CompilerState *state, Value *vi, const int op_slot,
+static Value *unary_op(CompilerState *state, Value *o, const int op_slot,
                          unaryfunc python_op) {
-  PyTypeObject *tp = Psyco_NeedType(state, vi);
+  PyTypeObject *tp = Psyco_NeedType(state, o);
   if (tp == NULL)
     return NULL;
 
   if (!Psyco_TypeCanChange(tp) && tp->tp_as_number != NULL) {
     unaryfunc slot = *NB_UNARYOP(tp->tp_as_number, op_slot);
     if (slot != NULL)
-      return Psyco_META1(state, slot, CfCommonNewRefPyObject, "v", vi);
+      return Psyco_META1(state, slot, CfCommonNewRefPyObject, "v", o);
   }
-  return psyco_generic_call(state, python_op, CfCommonNewRefPyObject, "v", vi);
+  return psyco_generic_call(state, python_op, CfCommonNewRefPyObject, "v", o);
 }
 
 #define UNARY_FUNC(name, op)                                                   \
-  DEFINEFN Value *PsycoNumber_##name(CompilerState *state, Value *vi) {         \
-    return unary_op(state, vi, NB_SLOT(op), PyNumber_##name);                     \
+  DEFINEFN Value *PsycoNumber_##name(CompilerState *state, Value *o) {         \
+    return unary_op(state, o, NB_SLOT(op), PyNumber_##name);                     \
   }
 
 UNARY_FUNC(Positive, nb_positive)
@@ -331,7 +331,7 @@ static Value *binary_op1(CompilerState *state, Value *v, Value *w,
       return x;
     Value_Decref(x, state); /* can't do it */
   }
-  return psyco_vi_NotImplemented();
+  return Value_NotImplemented();
 }
 
 static Value *binop_type_error(CompilerState *state, Value *v, Value *w,
@@ -468,7 +468,7 @@ fallback:
 
 DEFINEFN
 Value *PsycoNumber_PowerNoMod(CompilerState *state, Value *v, Value *w) {
-  Value *none = psyco_vi_None();
+  Value *none = Value_None();
   Value *result = PsycoNumber_Power(state, v, w, none);
   Value_Decref(none, state);
   return result;
@@ -590,7 +590,7 @@ Value *PsycoNumber_InPlacePower(CompilerState *state, Value *v1, Value *v2,
 DEFINEFN
 Value *PsycoNumber_InPlacePowerNoMod(CompilerState *state, Value *v,
                                        Value *w) {
-  Value *none = psyco_vi_None();
+  Value *none = Value_None();
   Value *result = PsycoNumber_InPlacePower(state, v, w, none);
   Value_Decref(none, state);
   return result;
@@ -610,19 +610,19 @@ Value *PsycoNumber_InPlaceMatrixMultiply(CompilerState *state, Value *v,
 }
 
 DEFINEFN
-Value *PsycoObject_GetIter(CompilerState *state, Value *vi) {
+Value *PsycoObject_GetIter(CompilerState *state, Value *o) {
   getiterfunc f;
-  PyTypeObject *t = Psyco_NeedType(state, vi);
+  PyTypeObject *t = Psyco_NeedType(state, o);
   if (t == NULL)
     return NULL;
   f = t->tp_iter;
   if (f == NULL) {
     if (PsycoSequence_Check(t))
-      return PsycoSeqIter_New(state, vi);
+      return PsycoSeqIter_New(state, o);
     PycException_SetString(state, PyExc_TypeError, "iteration over non-sequence");
     return NULL;
   } else {
-    return Psyco_META1(state, f, CfCommonNewRefPyObject, "v", vi);
+    return Psyco_META1(state, f, CfCommonNewRefPyObject, "v", o);
   }
 }
 

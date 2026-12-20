@@ -191,7 +191,7 @@ EXTERNFN code_t* psyco_finish_promotion(CompilerState* state, Value* fix,
    Note: this does not release 'state'. Un-promoting is easy and
    don't require encoding calls to the dispatcher.
 */
-EXTERNFN void psyco_unfix(CompilerState* state, Value* vi);
+EXTERNFN void psyco_unfix(CompilerState* state, Value* value);
 
 
 /*****************************************************************/
@@ -244,15 +244,15 @@ PSY_INLINE bool runtime_condition_t(CompilerState* state, condition_code_t cond)
 
 /* the following functions let you test at compile-time the fact that a
    value is 0 or not. Returns 0 or 1, or -1 in case of error.
-   Uses integer_NON_NULL() and so accepts 'vi==NULL' and !!consumes a ref!!
+   Uses integer_NON_NULL() and so accepts 'value==NULL' and !!consumes a ref!!
    *Do not use* for values that might hold a reference to a PyObject;
    use object_non_null() in this case. */
-EXTERNFN int runtime_NON_NULL_f(CompilerState* state, Value* vi);
-EXTERNFN int runtime_NON_NULL_t(CompilerState* state, Value* vi);
+EXTERNFN int runtime_NON_NULL_f(CompilerState* state, Value* value);
+EXTERNFN int runtime_NON_NULL_t(CompilerState* state, Value* value);
 
 /* check if an integer is between the given *inclusive* bounds.
    Same return values as above.  Does not consume a ref. */
-EXTERNFN int runtime_in_bounds(CompilerState* state, Value* vi,
+EXTERNFN int runtime_in_bounds(CompilerState* state, Value* value,
                                long lowbound, long highbound);
 
 

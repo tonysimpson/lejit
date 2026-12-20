@@ -130,7 +130,7 @@ DEFINEVAR source_virtual_t psyco_computed_float;
     return ERRORACTION; /* error or promotion */                               \
   default:                                                                     \
     ERRORACTION;                                                               \
-    return psyco_vi_NotImplemented(); /* cannot do it */                       \
+    return Value_NotImplemented(); /* cannot do it */                       \
   }
 
 #define CONVERT_TO_DOUBLE(vobj, v)                                             \
@@ -239,7 +239,7 @@ static Value *pfloat_richcompare(CompilerState *state, Value *v, Value *w,
     return result;
   }
 
-  return psyco_vi_NotImplemented();
+  return Value_NotImplemented();
 }
 
 static Value *pfloat_pos(CompilerState *state, Value *v) {

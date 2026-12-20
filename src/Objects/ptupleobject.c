@@ -25,8 +25,8 @@ static bool compute_tuple(CompilerState* state, Value* v)
 	
 	/* check whether all tuple objects are constant */
 	for (i=iTUPLE_OB_ITEM; i<tuple_end; i++) {
-		Value* vi = v->array->items[i];
-		if (!is_compiletime(vi->source))
+		Value* item = v->array->items[i];
+		if (!is_compiletime(item->source))
 			break;  /* no */
 	}
 	if (i == tuple_end) {
@@ -58,10 +58,10 @@ static bool compute_tuple(CompilerState* state, Value* v)
 
 		/* write the storing of the objects in the tuple */
 		for (i=0; i<tuple_len; i++) {
-			Value* vi = PsycoTuple_GET_ITEM(v, i);
+			Value* item = PsycoTuple_GET_ITEM(v, i);
 			if (!psyco_put_nth_field(state, tuple,
 						 FMUT(FPYREF(TUPLE_ob_item)),
-						 i, vi)) {
+						 i, item)) {
 				Value_Decref(tuple, state);
 				return false;
 			}

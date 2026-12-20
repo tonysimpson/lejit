@@ -73,10 +73,10 @@ PsycoFunction_NewWithQualName(CompilerState *state, Value *codeobj,
     Value_Incref(qualname);
     r->array->items[iFUNC_QUALNAME] = qualname;
 
-    r->array->items[iFUNC_CLOSURE] = psyco_vi_Zero();
-    r->array->items[iFUNC_ANNOTATIONS] = psyco_vi_Zero();
-    r->array->items[iFUNC_KWDEFAULTS] = psyco_vi_Zero();
-    r->array->items[iFUNC_DEFAULTS] = psyco_vi_Zero();
+    r->array->items[iFUNC_CLOSURE] = Value_Zero();
+    r->array->items[iFUNC_ANNOTATIONS] = Value_Zero();
+    r->array->items[iFUNC_KWDEFAULTS] = Value_Zero();
+    r->array->items[iFUNC_DEFAULTS] = Value_Zero();
     return r;
 }
 
@@ -107,7 +107,7 @@ pfunction_simple_call(CompilerState *state, PyObject *f, Value *arg,
     Py_INCREF(glob);
     fglobals = Value_New(CompileTime_NewSk(sk_new((long)glob, SkFlagPyObj)));
     if (defl == NULL)
-        fdefaults = psyco_vi_Zero();
+        fdefaults = Value_Zero();
     else {
         Py_INCREF(defl);
         fdefaults =

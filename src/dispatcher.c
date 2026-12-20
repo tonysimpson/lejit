@@ -543,36 +543,36 @@ code_t *psyco_dont_respawn(void *arg, int extrasize) {
 }
 
 DEFINEFN
-int runtime_NON_NULL_f(CompilerState *state, Value *vi) {
-  condition_code_t cc = integer_NON_NULL(state, vi);
+int runtime_NON_NULL_f(CompilerState *state, Value *value) {
+  condition_code_t cc = integer_NON_NULL(state, value);
   return cc == CC_ERROR ? -1 : runtime_condition_f(state, cc);
 }
 
 DEFINEFN
-int runtime_NON_NULL_t(CompilerState *state, Value *vi) {
-  condition_code_t cc = integer_NON_NULL(state, vi);
+int runtime_NON_NULL_t(CompilerState *state, Value *value) {
+  condition_code_t cc = integer_NON_NULL(state, value);
   return cc == CC_ERROR ? -1 : runtime_condition_t(state, cc);
 }
 
 DEFINEFN
-int runtime_in_bounds(CompilerState *state, Value *vi, long lowbound,
+int runtime_in_bounds(CompilerState *state, Value *value, long lowbound,
                       long highbound) {
   condition_code_t cc;
   if (highbound == LONG_MAX) {
     if (lowbound == LONG_MIN)
       return 1;
-    cc = integer_cmp_i(state, vi, lowbound, Py_GE);
+    cc = integer_cmp_i(state, value, lowbound, Py_GE);
   } else if (lowbound == 0) {
-    cc = integer_cmp_i(state, vi, highbound, Py_LE | COMPARE_UNSIGNED);
+    cc = integer_cmp_i(state, value, highbound, Py_LE | COMPARE_UNSIGNED);
   } else {
     if (lowbound != LONG_MIN) {
-      cc = integer_cmp_i(state, vi, lowbound, Py_GE);
+      cc = integer_cmp_i(state, value, lowbound, Py_GE);
       if (cc == CC_ERROR)
         return -1;
       if (!runtime_condition_t(state, cc))
         return 0;
     }
-    cc = integer_cmp_i(state, vi, highbound, Py_LE);
+    cc = integer_cmp_i(state, value, highbound, Py_LE);
   }
   return cc == CC_ERROR ? -1 : runtime_condition_t(state, cc);
 }
@@ -917,7 +917,7 @@ void psyco_delete_unused_vars(CompilerState *state, global_entries_t *ge) {
   limit = PyList_GET_SIZE(plist);
   for (i = 0; i < limit; i++) {
     int num;
-    Value *vi;
+    Value *value;
     PyObject *o1 = PyList_GET_ITEM(plist, i);
     if (!PyLong_Check(o1))
       break;
@@ -926,9 +926,9 @@ void psyco_delete_unused_vars(CompilerState *state, global_entries_t *ge) {
     /* note that if psyco_delete_unused_vars() is called by
        psyco_compile_code(), before any buffer is allocated,
        it may not emit any code. */
-    vi = LOC_LOCALS_PLUS[num];
-    LOC_LOCALS_PLUS[num] = Psyco_SafelyDeleteVar(state, vi);
-    Value_Decref(vi, state);
+    value = LOC_LOCALS_PLUS[num];
+    LOC_LOCALS_PLUS[num] = Psyco_SafelyDeleteVar(state, value);
+    Value_Decref(value, state);
   }
 }
 
@@ -1038,17 +1038,17 @@ CodeBufferObject *psyco_unify_code(CompilerState *state, vcompatible_t *lastmatc
 static int mark_to_keep(ValueArray *array, bool virtual_parent) {
   int i, total = 0;
   for (i = array->count; i--;) {
-    Value *vi = array->items[i];
-    if (vi != NULL) {
-      if (is_runtime(vi->source) && vi->tmp == NULL) {
+    Value *value = array->items[i];
+    if (value != NULL) {
+      if (is_runtime(value->source) && value->tmp == NULL) {
         if (!virtual_parent)
           continue;
         /* mark this item to be kept */
-        vi->tmp = KEEP_MARK;
+        value->tmp = KEEP_MARK;
         total++;
       }
-      if (vi->array != NullArray)
-        total += mark_to_keep(vi->array, is_virtualtime(vi->source));
+      if (value->array != NullArray)
+        total += mark_to_keep(value->array, is_virtualtime(value->source));
     }
   }
   return total;
@@ -1057,16 +1057,16 @@ static int mark_to_keep(ValueArray *array, bool virtual_parent) {
 static void remove_non_marked(ValueArray *array, CompilerState *state) {
   int i;
   for (i = array->count; i--;) {
-    Value *vi = array->items[i];
-    if (vi != NULL) {
-      if (is_runtime(vi->source) && vi->tmp == NULL) {
+    Value *value = array->items[i];
+    if (value != NULL) {
+      if (is_runtime(value->source) && value->tmp == NULL) {
         /* remove this item */
         array->items[i] = NULL;
-        Value_Decref(vi, state);
-      } else if (vi->array != NullArray) {
-        if (is_compiletime(vi->source)) {
+        Value_Decref(value, state);
+      } else if (value->array != NullArray) {
+        if (is_compiletime(value->source)) {
           /* remove all sub-items */
-          ValueArray *array = vi->array;
+          ValueArray *array = value->array;
 #if ALL_CHECKS
           /* we just verify that there are only compile-time
              subitems. */
@@ -1075,10 +1075,10 @@ static void remove_non_marked(ValueArray *array, CompilerState *state) {
             extra_assert(array->items[j] == NULL ||
                          is_compiletime(array->items[j]->source));
 #endif
-          vi->array = NullArray;
+          value->array = NullArray;
           ValueArray_Delete(array, state);
         } else
-          remove_non_marked(vi->array, state);
+          remove_non_marked(value->array, state);
       }
     }
   }
@@ -1106,11 +1106,11 @@ static void remove_non_compiletime(Value *v, CompilerState *state) {
   ValueArray *array = v->array;
   int j, length = array->count, newlength = 0;
   for (j = 0; j < length; j++) {
-    Value *vi = array->items[j];
-    if (vi != NULL) {
-      if (!is_compiletime(vi->source)) {
+    Value *value = array->items[j];
+    if (value != NULL) {
+      if (!is_compiletime(value->source)) {
         array->items[j] = NULL;
-        Value_Decref(vi, state);
+        Value_Decref(value, state);
       } else
         newlength = j + 1;
     }
@@ -1452,64 +1452,64 @@ code_t *psyco_finish_promotion(CompilerState *state, Value *fix, int pflags) {
 /*****************************************************************/
 /***   Un-Promotion from non-fixed compile-time into run-time  ***/
 
-static void array_remove_value(ValueArray *array, Value *vi) {
+static void array_remove_value(ValueArray *array, Value *value) {
   int i = array->count;
   while (i--) {
     Value *a = array->items[i];
     if (a != NULL) {
-      if (a == vi) {
+      if (a == value) {
         extra_assert(a->refcount > 1);
         Value_Decref(a, NULL); /* other references expected */
         array->items[i] = NULL;
       } else if (a->array != NullArray)
-        array_remove_value(a->array, vi);
+        array_remove_value(a->array, value);
     }
   }
 }
 
-static void array_remove_inside_ct(ValueArray *array, Value *vi) {
+static void array_remove_inside_ct(ValueArray *array, Value *value) {
   int i = array->count;
   while (i--) {
     Value *a = array->items[i];
     if (a != NULL && a->array != NullArray) {
       if (is_compiletime(a->source))
-        array_remove_value(a->array, vi);
+        array_remove_value(a->array, value);
       else
-        array_remove_inside_ct(a->array, vi);
+        array_remove_inside_ct(a->array, value);
     }
   }
 }
 
 DEFINEFN
-void psyco_unfix(CompilerState *state, Value *vi) {
-  /* Convert 'vi' from compile-time to run-time variable. */
-  Value *newvi;
-  CHKTIME(vi->source, CompileTime);
+void psyco_unfix(CompilerState *state, Value *value) {
+  /* Convert 'value' from compile-time to run-time variable. */
+  Value *new_value;
+  CHKTIME(value->source, CompileTime);
 
-  /* forget all sub-items of the compile-time 'vi',
+  /* forget all sub-items of the compile-time 'value',
      which should all be compile-time */
-  if (vi->array != NullArray) {
-    ValueArray_Delete(vi->array, state);
-    vi->array = NullArray;
+  if (value->array != NullArray) {
+    ValueArray_Delete(value->array, state);
+    value->array = NullArray;
   }
 
   /* A particular case that *does* occur:
-     'vi' was always selected as a compile-time Value not within
+     'value' was always selected as a compile-time Value not within
      another compile-time Value's subarray; but it could
      actually appear more than once in state->vlocals, and another
      occurrence could be inside another compile-time Value.
      As compile-time Values are not allowed to contain anything
-     but compile-time Values, unfixing 'vi' would break it.
+     but compile-time Values, unfixing 'value' would break it.
      In this situation we remove the faulty occurrences. */
-  if (vi->refcount > 1)
-    array_remove_inside_ct(&state->vlocals, vi);
-  assert_array_contains_nonct(&state->vlocals, vi);
+  if (value->refcount > 1)
+    array_remove_inside_ct(&state->vlocals, value);
+  assert_array_contains_nonct(&state->vlocals, value);
 
-  newvi = make_runtime_copy(state, vi);
+  new_value = make_runtime_copy(state, value);
   /* make_runtime_copy() never fails for compile-time sources */
-  extra_assert(newvi != NULL);
+  extra_assert(new_value != NULL);
 
-  /* release 'vi->source' and move 'newvi->source' into it */
-  sk_decref(CompileTime_Get(vi->source));
-  Value_Move(state, vi, newvi);
+  /* release 'value->source' and move 'new_value->source' into it */
+  sk_decref(CompileTime_Get(value->source));
+  Value_Move(state, value, new_value);
 }

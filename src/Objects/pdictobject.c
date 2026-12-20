@@ -87,9 +87,9 @@ Value* PsycoDict_FromPairs(CompilerState* state, int count, Value** pairs)
 	return dict;
 }
 
-static Value* psyco_dict_length(CompilerState* state, Value* vi)
+static Value* psyco_dict_length(CompilerState* state, Value* o)
 {
-	return psyco_get_field(state, vi, DICT_ma_used);
+	return psyco_get_field(state, o, DICT_ma_used);
 }
 
 

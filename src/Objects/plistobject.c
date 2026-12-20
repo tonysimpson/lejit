@@ -41,11 +41,11 @@ static bool compute_vlist(CompilerState* state, Value* v)
 			goto fail;
 
 		for (i=0; i<length; i++) {
-			Value* vi = v->array->items[VLIST_ITEMS + i];
-			extra_assert(vi != NULL);
+			Value* item = v->array->items[VLIST_ITEMS + i];
+			extra_assert(item != NULL);
 			if (!psyco_put_nth_field(state, ob_item,
 						 FPYREF(LIST_itemsarray),
-						 i, vi))
+						 i, item))
 				goto fail2;
 		}
                 Value_Decref(ob_item, state);

@@ -114,7 +114,7 @@ compile_time_check(CompilerState *state, long result, int flags)
         case CfPyErrNotImplemented:
             if ((PyObject *)result == Py_NotImplemented) {
                 Py_DECREF(Py_NotImplemented);
-                return psyco_vi_NotImplemented();
+                return Value_NotImplemented();
             }
             if (result == 0) {
                 goto error;
@@ -293,7 +293,7 @@ run_time_result_check(CompilerState *state, int flags)
                 BEGIN_CODE
                 DEC_OB_REFCNT(REG_FUNCTIONS_RETURN);
                 END_CODE
-                return psyco_vi_NotImplemented();
+                return Value_NotImplemented();
             }
             TEST_RETURN();
             error_cc = CC_E;
@@ -309,7 +309,7 @@ run_time_result_check(CompilerState *state, int flags)
             }
             /* NULL result with no error set; it is the end of the
                iteration. Raise a pseudo PyErr_StopIteration. */
-            PycException_SetValue(state, PyExc_StopIteration, psyco_vi_None());
+            PycException_SetValue(state, PyExc_StopIteration, Value_None());
             return NULL;
         case CfPyErrAlways: /* always set an exception */
             goto error;
@@ -336,9 +336,9 @@ error:
 PSY_INLINE Value *
 new_runtime_value(CompilerState *state, reg_t reg, bool ref, bool nonneg)
 {
-    Value *vi = Value_New(RunTime_New(reg, ref, nonneg));
-    REG_NUMBER(state, reg) = vi;
-    return vi;
+    Value *value = Value_New(RunTime_New(reg, ref, nonneg));
+    REG_NUMBER(state, reg) = value;
+    return value;
 }
 
 static Value *
@@ -827,68 +827,3 @@ Value* integer_and_i(CompilerState* state, Value* v1, long value2)
         }                                                               \
     }
 #endif
-
-#if 0
-DEFINEFN      (not used)
-Value* integer_seqindex(CompilerState* state, Value* vi, Value* vn, bool ovf)
-{
-  NonVirtualSource vns, vis;
-  vns = Value_Compute(vn, state);
-  if (vns == SOURCE_ERROR) return NULL;
-  vis = Value_Compute(vi, state);
-  if (vis == SOURCE_ERROR) return NULL;
-  
-  if (!is_compiletime(vis))
-    {
-      reg_t rg, tmprg;
-      BEGIN_CODE
-      NEED_CC_SRC(vis);
-      NEED_FREE_REG(rg);
-      LOAD_REG_FROM_RT(vis, rg);
-      DELAY_USE_OF(rg);
-      NEED_FREE_REG(tmprg);
-
-      /* Increase 'rg' by 'vns' unless it is already in the range(0, vns). */
-         /* CMP i, n */
-      vns = vn->source;  /* reload, could have been moved by NEED_FREE_REG */
-      COMMON_INSTR_FROM(7, rg, vns);
-         /* SBB t, t */
-      COMMON_INSTR_FROM_RT(3, tmprg, RunTime_New(tmprg, false...));
-         /* AND t, n */
-      COMMON_INSTR_FROM(4, tmprg, vns);
-         /* SUB i, t */
-      COMMON_INSTR_FROM_RT(5, rg, RunTime_New(tmprg, false...));
-         /* ADD i, n */
-      COMMON_INSTR_FROM(0, rg, vns);
-      END_CODE
-
-      if (ovf && runtime_condition_f(state, CC_NB))  /* if out of range */
-        return NULL;
-      return new_runtime_value(state, rg, false...);
-    }
-  else
-    {
-      long index = CompileTime_Get(vis)->value;
-      long reqlength;
-      if (index >= 0)
-        reqlength = index;  /* index is known, length must be greater than it */
-      else
-        reqlength = ~index;  /* idem for negative index */
-      if (ovf)
-        {
-          /* test for out of range index -- more precisely, test that the
-             length is not large enough for the known index */
-          condition_code_t cc = integer_cmp_i(state, vn, reqlength, Py_LE);
-          if (cc == CC_ERROR || runtime_condition_f(state, cc))
-            return NULL;
-        }
-      if (index >= 0)
-        {
-          Value_Incref(vi);
-          return vi;
-        }
-      else
-        return integer_add_i(state, vn, index...);
-    }
-}
-#endif /* 0 */

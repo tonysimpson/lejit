@@ -143,17 +143,17 @@ Value *Psyco_Meta3x(CompilerState *state, void *c_function, int flags,
 }
 
 DEFINEFN
-int psyco_pyobj_atcompiletime_mega(CompilerState *state, Value *vi,
+int psyco_pyobj_atcompiletime_mega(CompilerState *state, Value *value,
                                    PyObject **out) {
-  if (!Value_Compute(vi, state))
+  if (!Value_Compute(value, state))
     return -1;
-  if (is_runtime(vi->source)) {
-    if (vi->source & RunTime_Megamorphic)
+  if (is_runtime(value->source)) {
+    if (value->source & RunTime_Megamorphic)
       return 0;
-    PycException_Promote(state, vi, &psyco_nonfixed_pyobj_promotion_mega);
+    PycException_Promote(state, value, &psyco_nonfixed_pyobj_promotion_mega);
     return -1;
   } else {
-    source_known_t *sk = CompileTime_Get(vi->source);
+    source_known_t *sk = CompileTime_Get(value->source);
     sk->refcount1_flags |= SkFlagFixed;
     *out = (PyObject *)sk->value;
     return 1;
@@ -205,10 +205,10 @@ void PycException_SetValue(CompilerState *state, PyObject *e, Value *v) {
 }
 
 DEFINEFN
-void PycException_Promote(CompilerState *state, Value *vi,
+void PycException_Promote(CompilerState *state, Value *value,
                           c_promotion_t *promotion) {
-  Value_Incref(vi);
-  PycException_Raise(state, Value_New(VirtualTime_New(&promotion->header)), vi);
+  Value_Incref(value);
+  PycException_Raise(state, Value_New(VirtualTime_New(&promotion->header)), value);
 }
 
 DEFINEFN
@@ -241,7 +241,7 @@ Value *PycException_Matches(CompilerState *state, PyObject *e) {
         psyco_generic_call(state, PyErr_GivenExceptionMatches,
                            CfPure | CfReturnTypeInt, "vl", state->pr.exc, (long)e);
   } else { /* pseudo exceptions don't match real Python ones */
-    result = psyco_vi_Zero();
+    result = Value_Zero();
   }
   return result;
 }
@@ -322,8 +322,8 @@ PSY_INLINE void PsycoTraceBack_Here(CompilerState *state, int lasti) {
 DEFINEVAR source_known_t psyco_skZero;     /* known value 0 */
 DEFINEVAR source_known_t psyco_skOne;      /* known value 1 */
 DEFINEVAR source_known_t psyco_skNone;     /* known value 'Py_None' */
-DEFINEVAR source_known_t psyco_skPy_False; /* known value 'Py_False' */
-DEFINEVAR source_known_t psyco_skPy_True;  /* known value 'Py_True' */
+DEFINEVAR source_known_t psyco_skFalse; /* known value 'Py_False' */
+DEFINEVAR source_known_t psyco_skTrue;  /* known value 'Py_True' */
 DEFINEVAR source_known_t psyco_skNotImplemented;
 
 static PyObject *s_builtin_object; /* intern string '__builtins__' */
@@ -338,10 +338,10 @@ void psyco_pycompiler_init(void) {
   psyco_skOne.value = (long)1;
   psyco_skNone.refcount1_flags = SkFlagFixed;
   psyco_skNone.value = (long)Py_None;
-  psyco_skPy_False.refcount1_flags = SkFlagFixed;
-  psyco_skPy_False.value = (long)Py_False;
-  psyco_skPy_True.refcount1_flags = SkFlagFixed;
-  psyco_skPy_True.value = (long)Py_True;
+  psyco_skFalse.refcount1_flags = SkFlagFixed;
+  psyco_skFalse.value = (long)Py_False;
+  psyco_skTrue.refcount1_flags = SkFlagFixed;
+  psyco_skTrue.value = (long)Py_True;
   psyco_skNotImplemented.refcount1_flags = SkFlagFixed;
   psyco_skNotImplemented.value = (long)Py_NotImplemented;
 
@@ -1118,7 +1118,7 @@ code_t *psyco_pycompiler_mainloop(CompilerState *state) {
           break;
         }
 
-        SETLOCAL(instr.oparg, psyco_vi_Zero());
+        SETLOCAL(instr.oparg, Value_Zero());
         goto fine;
       }
 
@@ -1337,7 +1337,7 @@ code_t *psyco_pycompiler_mainloop(CompilerState *state) {
       }
 
       case PUSH_NULL:
-        PUSH(psyco_vi_Zero());
+        PUSH(Value_Zero());
         goto fine;
 
       case CALL: {
@@ -1354,7 +1354,7 @@ code_t *psyco_pycompiler_mainloop(CompilerState *state) {
           arg_count++;
         }
         args_tuple = PsycoTuple_New(arg_count, args); /* virtual tuple */
-        no_keywords = psyco_vi_Zero();
+        no_keywords = Value_Zero();
         result = PsycoObject_Call(state, callable, args_tuple, no_keywords);
         Value_Decref(args_tuple, state);
         Value_Decref(no_keywords, state);
@@ -1411,7 +1411,7 @@ code_t *psyco_pycompiler_mainloop(CompilerState *state) {
           stop = NTOP(2);
           start = NTOP(3);
         } else {
-          step = psyco_vi_Zero();
+          step = Value_Zero();
           stop = NTOP(1);
           start = NTOP(2);
         }

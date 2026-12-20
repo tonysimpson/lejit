@@ -124,8 +124,8 @@ typedef struct mergepoint_s mergepoint_t;   /* defined in mergepoint.h */
 
 /* moved here from vcompiler.h because needed by numerous header files.
    See vcompiler.h for comments */
-typedef bool (*compute_fn_t)(CompilerState* state, Value* vi);
-typedef PyObject* (*direct_compute_fn_t)(Value* vi, char* data);
+typedef bool (*compute_fn_t)(CompilerState* state, Value* value);
+typedef PyObject* (*direct_compute_fn_t)(Value* value, char* data);
 typedef struct {
   compute_fn_t compute_fn;
   direct_compute_fn_t direct_compute_fn;

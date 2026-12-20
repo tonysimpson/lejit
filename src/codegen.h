@@ -103,15 +103,15 @@ PSY_INLINE int get_arguments_count(ValueArray* vlocals) {
 /*****************************************************************/
  /***   Emit common instructions                                ***/
 
-/* Returns a condition code for: "'vi' is not null". Warning, when a
+/* Returns a condition code for: "'value' is not null". Warning, when a
    function returns a condition code it must be used immediately, before
    there is any chance for new code to be emitted. If you are unsure, use
    Value_FromCondition() to turn the condition code into a 0 or 1 integer. */
-EXTERNFN condition_code_t integer_non_null(CompilerState* state, Value* vi);
+EXTERNFN condition_code_t integer_non_null(CompilerState* state, Value* value);
 
-/* Same as above, but consumes the reference on 'vi'. Also checks if
-   'vi==NULL' and returns CC_ERROR in this case. */
-EXTERNFN condition_code_t integer_NON_NULL(CompilerState* state, Value* vi);
+/* Same as above, but consumes the reference on 'value'. Also checks if
+   'value==NULL' and returns CC_ERROR in this case. */
+EXTERNFN condition_code_t integer_NON_NULL(CompilerState* state, Value* value);
 
 /* Instructions with an 'ovf' parameter will check for overflow
    if 'ovf' is true. They return NULL if an overflow is detected. */

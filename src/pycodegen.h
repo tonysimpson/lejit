@@ -35,12 +35,12 @@ PSY_INLINE void psyco_decref_v(CompilerState* state, Value* v)
 
 /* can eat a reference if we had one in the first place, and
    if no one else will require it (i.e. there is only one reference
-   left to 'vi') */
-PSY_INLINE bool eat_reference(Value* vi)
+   left to 'value') */
+PSY_INLINE bool eat_reference(Value* value)
 {
-  if (has_rtref(vi->source) && vi->refcount == 1)
+  if (has_rtref(value->source) && value->refcount == 1)
     {
-      vi->source = remove_rtref(vi->source);
+      value->source = remove_rtref(value->source);
       return true;
     }
   else
@@ -48,19 +48,19 @@ PSY_INLINE bool eat_reference(Value* vi)
 }
 
 /* force a reference to be consumed */
-PSY_INLINE void consume_reference(CompilerState* state, Value* vi)
+PSY_INLINE void consume_reference(CompilerState* state, Value* value)
 {
-	if (!eat_reference(vi))
-		psyco_incref_v(state, vi);
+	if (!eat_reference(value))
+		psyco_incref_v(state, value);
 }
 
-/* make sure we have a reference on 'vi' */
-PSY_INLINE void need_reference(CompilerState* state, Value* vi)
+/* make sure we have a reference on 'value' */
+PSY_INLINE void need_reference(CompilerState* state, Value* value)
 {
-  if ((vi->source & (TimeMask | RunTime_NoRef)) == (RunTime | RunTime_NoRef))
+  if ((value->source & (TimeMask | RunTime_NoRef)) == (RunTime | RunTime_NoRef))
     {
-      vi->source = add_rtref(vi->source);
-      psyco_incref_rt(state, vi);
+      value->source = add_rtref(value->source);
+      psyco_incref_rt(state, value);
     }
 }
 

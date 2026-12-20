@@ -27,18 +27,18 @@
   EVAR void **psyco_linked_list_##name;                                        \
   EFN void *psyco_ll_newblock_##name(void);                                    \
   PSY_INLINE type *psyco_llalloc_##name(void) {                                \
-    type *vi;                                                                  \
+    type *value;                                                                  \
     if (psyco_linked_list_##name == NULL)                                      \
-      vi = (type *)psyco_ll_newblock_##name();                                 \
+      value = (type *)psyco_ll_newblock_##name();                                 \
     else {                                                                     \
-      vi = (type *)psyco_linked_list_##name;                                   \
-      psyco_linked_list_##name = *(void **)vi;                                 \
+      value = (type *)psyco_linked_list_##name;                                   \
+      psyco_linked_list_##name = *(void **)value;                                 \
     }                                                                          \
-    return vi;                                                                 \
+    return value;                                                                 \
   }                                                                            \
-  PSY_INLINE void psyco_llfree_##name(type *vi) {                              \
-    *(void **)vi = psyco_linked_list_##name;                                   \
-    psyco_linked_list_##name = (void **)vi;                                    \
+  PSY_INLINE void psyco_llfree_##name(type *value) {                              \
+    *(void **)value = psyco_linked_list_##name;                                   \
+    psyco_linked_list_##name = (void **)value;                                    \
   }
 
 #define BLOCKALLOC_INTERN_IMPL(name, type, blocksize, DVAR, DFN)               \

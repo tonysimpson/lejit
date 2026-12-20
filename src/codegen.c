@@ -196,7 +196,7 @@ psyco_generic_call(CompilerState *state, void *c_function, int flags,
     for (count = 0; arguments[count]; count++) {
         long arg;
         char tag;
-        Value *vi;
+        Value *value;
 
         extra_assert(count <= MAX_ARGUMENTS_COUNT);
         raw_args[count] = arg = va_arg(vargs, long);
@@ -206,48 +206,48 @@ psyco_generic_call(CompilerState *state, void *c_function, int flags,
             case 'l':
                 break;
             case 'd':
-                vi = (Value *)arg;
-                if (!Value_Compute(vi, state))
+                value = (Value *)arg;
+                if (!Value_Compute(value, state))
                     return NULL;
-                if (!is_compiletime(vi->source)) {
+                if (!is_compiletime(value->source)) {
                     flags &= ~CfPure;
                 }
                 else {
                     /* compile-time: get the value */
-                    arg = CompileTime_Get(vi->source)->value;
+                    arg = CompileTime_Get(value->source)->value;
                     tag = 'D';
                 }
                 break;
             case 'v':
                 /* Compute all values first */
-                vi = (Value *)arg;
-                if (!Value_Compute(vi, state))
+                value = (Value *)arg;
+                if (!Value_Compute(value, state))
                     return NULL;
-                if (!is_compiletime(vi->source)) {
+                if (!is_compiletime(value->source)) {
                     flags &= ~CfPure;
                 }
                 else {
                     /* compile-time: get the value */
-                    arg = CompileTime_Get(vi->source)->value;
+                    arg = CompileTime_Get(value->source)->value;
                     tag = 'l';
                 }
                 break;
             case 'r':
                 /* Push by-reference values in the stack now */
-                vi = (Value *)arg;
-                extra_assert(is_runtime(vi->source));
-                if (getstack(vi->source) == RunTime_StackNone) {
-                    reg_t rg = getreg(vi->source);
+                value = (Value *)arg;
+                extra_assert(is_runtime(value->source));
+                if (getstack(value->source) == RunTime_StackNone) {
+                    reg_t rg = getreg(value->source);
                     if (rg == REG_NONE) {
                         /* for undefined sources, pushing
                            just any register will be fine */
                         rg = REG_TRANSIENT_1;
                     }
                     BEGIN_CODE
-                    SAVE_REG_VALUE(vi, rg);
+                    SAVE_REG_VALUE(value, rg);
                     END_CODE
                 }
-                arg = RunTime_NewStack(getstack(vi->source), false, false);
+                arg = RunTime_NewStack(getstack(value->source), false, false);
                 has_refs = true;
                 flags &= ~CfPure;
                 break;
@@ -334,50 +334,50 @@ int_cmp_i(CompilerState *state, Value *rt1, long immed2, int py_op);
 
 DEFINEFN
 condition_code_t
-integer_non_null(CompilerState *state, Value *vi)
+integer_non_null(CompilerState *state, Value *value)
 {
     condition_code_t result;
 
-    if (is_virtualtime(vi->source)) {
-        result = psyco_vsource_cc(vi->source);
+    if (is_virtualtime(value->source)) {
+        result = psyco_vsource_cc(value->source);
         if (result != CC_ALWAYS_FALSE)
             return result;
-        if (!Value_Compute(vi, state))
+        if (!Value_Compute(value, state))
             return CC_ERROR;
     }
-    if (is_compiletime(vi->source)) {
-        if (CompileTime_Get(vi->source)->value != 0)
+    if (is_compiletime(value->source)) {
+        if (CompileTime_Get(value->source)->value != 0)
             return CC_ALWAYS_TRUE;
         else
             return CC_ALWAYS_FALSE;
     }
     BEGIN_CODE
-    CHECK_NONZERO_FROM_RT(vi->source, result);
+    CHECK_NONZERO_FROM_RT(value->source, result);
     END_CODE
     return result;
 }
 
 DEFINEFN
 condition_code_t
-integer_NON_NULL(CompilerState *state, Value *vi)
+integer_NON_NULL(CompilerState *state, Value *value)
 {
     condition_code_t result;
 
-    if (vi == NULL)
+    if (value == NULL)
         return CC_ERROR;
 
-    result = integer_non_null(state, vi);
+    result = integer_non_null(state, value);
 
-    /* 'vi' cannot be a reference to a Python object if we are
+    /* 'value' cannot be a reference to a Python object if we are
        asking ourselves if it is NULL or not. So the following
        Value_Decref() will not emit a Py_DECREF() that would
        clobber the condition code. We check all this. */
 #if ALL_CHECKS
-    extra_assert(!has_rtref(vi->source));
+    extra_assert(!has_rtref(value->source));
     {
         code_t *code1 = state->code;
 #endif
-        Value_Decref(vi, state);
+        Value_Decref(value, state);
 #if ALL_CHECKS
         extra_assert(state->code == code1);
     }

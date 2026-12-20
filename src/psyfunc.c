@@ -137,7 +137,7 @@ static void fncall_store_arguments(struct fncall_arg_s *fncall,
 
   /* the rest of locals is uninitialized */
   for (; i < co->co_nlocals; i++)
-    vlocals[INDEX_LOC_LOCALS_PLUS + i] = psyco_vi_Zero();
+    vlocals[INDEX_LOC_LOCALS_PLUS + i] = Value_Zero();
   /* the rest of the array is the currently empty stack,
      set to NULL by ValueArray_New(). */
 }

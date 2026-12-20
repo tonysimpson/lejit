@@ -3,13 +3,13 @@
 #include "pboolobject.h"
 
 DEFINEFN
-PyTypeObject *Psyco_NeedType(CompilerState *state, Value *vi) {
-  if (is_compiletime(vi->source)) {
+PyTypeObject *Psyco_NeedType(CompilerState *state, Value *value) {
+  if (is_compiletime(value->source)) {
     /* optimization for the type of a known object */
-    PyObject *o = (PyObject *)CompileTime_Get(vi->source)->value;
+    PyObject *o = (PyObject *)CompileTime_Get(value->source)->value;
     return o->ob_type;
   } else {
-    Value *vtp = psyco_get_const(state, vi, OB_type);
+    Value *vtp = psyco_get_const(state, value, OB_type);
     if (vtp == NULL)
       return NULL;
     return (PyTypeObject *)psyco_pyobj_atcompiletime(state, vtp);
@@ -17,12 +17,12 @@ PyTypeObject *Psyco_NeedType(CompilerState *state, Value *vi) {
 }
 
 DEFINEFN
-PyTypeObject *Psyco_KnownType(Value *vi) {
-  if (is_compiletime(vi->source)) {
-    PyObject *o = (PyObject *)CompileTime_Get(vi->source)->value;
+PyTypeObject *Psyco_KnownType(Value *value) {
+  if (is_compiletime(value->source)) {
+    PyObject *o = (PyObject *)CompileTime_Get(value->source)->value;
     return o->ob_type;
   } else {
-    Value *vtp = Value_GetItem(vi, iOB_TYPE);
+    Value *vtp = Value_GetItem(value, iOB_TYPE);
     if (vtp != NULL && is_compiletime(vtp->source))
       return (PyTypeObject *)CompileTime_Get(vtp->source)->value;
     else
@@ -31,33 +31,33 @@ PyTypeObject *Psyco_KnownType(Value *vi) {
 }
 
 DEFINEFN
-Value *PsycoObject_IsTrue(CompilerState *state, Value *vi) {
+Value *PsycoObject_IsTrue(CompilerState *state, Value *v) {
   PyTypeObject *tp;
-  tp = (PyTypeObject *)Psyco_NeedType(state, vi);
+  tp = (PyTypeObject *)Psyco_NeedType(state, v);
   if (tp == NULL)
     return NULL;
   if (Psyco_TypeCanChange(tp))
-    return psyco_generic_call(state, PyObject_IsTrue, CfCommonInquiry, "v", vi);
+    return psyco_generic_call(state, PyObject_IsTrue, CfCommonInquiry, "v", v);
   /* XXX tony: Should make sure result is 0 or 1 like cPython */
   if (tp == Py_None->ob_type)
-    return psyco_vi_Zero();
+    return Value_Zero();
   else if (tp->tp_as_number != NULL && tp->tp_as_number->nb_bool != NULL)
-    return Psyco_META1(state, tp->tp_as_number->nb_bool, CfCommonInquiry, "v", vi);
+    return Psyco_META1(state, tp->tp_as_number->nb_bool, CfCommonInquiry, "v", v);
   else if (tp->tp_as_mapping != NULL && tp->tp_as_mapping->mp_length != NULL)
     return Psyco_META1(state, tp->tp_as_mapping->mp_length, CfCommonPySSizeTResult,
-                       "v", vi);
+                       "v", v);
   else if (tp->tp_as_sequence != NULL && tp->tp_as_sequence->sq_length != NULL)
     return Psyco_META1(state, tp->tp_as_sequence->sq_length,
-                       CfCommonPySSizeTResult, "v", vi);
+                       CfCommonPySSizeTResult, "v", v);
   else
-    return psyco_vi_One();
+    return Value_One();
 }
 
 DEFINEFN
-Value *PsycoObject_Repr(CompilerState *state, Value *vi) {
+Value *PsycoObject_Repr(CompilerState *state, Value *v) {
   /* XXX implement me */
   Value *vstr =
-      psyco_generic_call(state, PyObject_Repr, CfCommonNewRefPyObject, "v", vi);
+      psyco_generic_call(state, PyObject_Repr, CfCommonNewRefPyObject, "v", v);
   if (vstr == NULL)
     return NULL;
 
@@ -144,7 +144,7 @@ static Value* try_rich_compare(CompilerState* state, Value* v, Value* w, int op)
   wtp = (PyTypeObject*) Psyco_NeedType(state, w);
   if (wtp == NULL) return NULL;
   if (Psyco_TypeCanChange(vtp) || Psyco_TypeCanChange(wtp))
-    return psyco_vi_NotImplemented();
+    return Value_NotImplemented();
   fv = vtp->tp_richcompare;
   fw = wtp->tp_richcompare;
 
@@ -169,7 +169,7 @@ static Value* try_rich_compare(CompilerState* state, Value* v, Value* w, int op)
           return Psyco_META3(state, fw, CfCommonCheckNotImplemented,
                               "vvl", w, v, swapped_op[op]);
   }
-  return psyco_vi_NotImplemented();
+  return Value_NotImplemented();
 }
 
 DEFINEFN Value *PsycoObject_RichCompare(CompilerState *state, Value *v,
@@ -193,28 +193,28 @@ Value *PsycoObject_RichCompareBool(CompilerState *state, Value *v, Value *w,
   return diff;
 }
 
-static Value *collect_undeletable_vars(Value *vi, Value *link) {
+static Value *collect_undeletable_vars(Value *value, Value *link) {
   int i;
   PyTypeObject *tp;
-  switch (gettime(vi->source)) {
+  switch (gettime(value->source)) {
 
   case RunTime:
-    if (vi->tmp != NULL || (vi->source & RunTime_NoRef) != 0)
+    if (value->tmp != NULL || (value->source & RunTime_NoRef) != 0)
       break; /* already seen or not holding a ref */
-    tp = Psyco_KnownType(vi);
+    tp = Psyco_KnownType(value);
     if (tp &&
         (tp == &PyUnicode_Type || tp == &PyBool_Type || tp == &PyFloat_Type ||
          tp == &PyLong_Type || tp == Py_None->ob_type || tp == &PyRange_Type))
       break; /* known safe type */
     /* make a linked list of results */
-    vi->tmp = link;
-    link = vi;
+    value->tmp = link;
+    link = value;
     break;
 
   case VirtualTime:
-    for (i = vi->array->count; i--;)
-      if (vi->array->items[i] != NULL)
-        link = collect_undeletable_vars(vi->array->items[i], link);
+    for (i = value->array->count; i--;)
+      if (value->array->items[i] != NULL)
+        link = collect_undeletable_vars(value->array->items[i], link);
     break;
 
   default:
@@ -224,16 +224,16 @@ static Value *collect_undeletable_vars(Value *vi, Value *link) {
 }
 
 DEFINEFN
-Value *Psyco_SafelyDeleteVar(CompilerState *state, Value *vi) {
+Value *Psyco_SafelyDeleteVar(CompilerState *state, Value *value) {
   Value *result;
   Value *head;
   Value *queue = (Value *)1;
   Value *p;
   int count;
-  vi->tmp = NULL;
-  clear_tmp_marks(vi->array);
+  value->tmp = NULL;
+  clear_tmp_marks(value->array);
 
-  head = collect_undeletable_vars(vi, queue);
+  head = collect_undeletable_vars(value, queue);
   count = 0;
   for (p = head; p != queue; p = p->tmp) {
     ValueArray *a = p->array;
@@ -242,7 +242,7 @@ Value *Psyco_SafelyDeleteVar(CompilerState *state, Value *vi) {
     count++;
   }
   if (count == 0) {
-    result = psyco_vi_Zero();
+    result = Value_Zero();
   } else if (count == 1) {
     result = head;
     Value_Incref(result);
