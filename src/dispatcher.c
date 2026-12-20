@@ -1855,10 +1855,7 @@ DEFINEFN
 void psyco_unfix(PsycoObject *po, vinfo_t *vi) {
   /* Convert 'vi' from compile-time to run-time variable. */
   vinfo_t *newvi;
-  source_known_t *sk;
   CHKTIME(vi->source, CompileTime);
-
-  /*printf("psyco_unfix(%p, %p, %p)\n", po, po->code, vi);*/
 
   /* forget all sub-items of the compile-time 'vi',
      which should all be compile-time */
@@ -1884,15 +1881,6 @@ void psyco_unfix(PsycoObject *po, vinfo_t *vi) {
   extra_assert(newvi != NULL);
 
   /* release 'vi->source' and move 'newvi->source' into it */
-  sk = CompileTime_Get(vi->source);
-  if (sk->refcount1_flags & SkFlagPyObj) {
-    /* XXX can't release the PyObject anywhere, because we
-       write a pointer to it in the code itself. We should
-       somehow transfer the ownership of this reference to
-       the CodeBufferObject. Fix me when implementing
-       memory releasing! */
-    sk->refcount1_flags &= ~SkFlagPyObj;
-  }
-  sk_decref(sk);
+  sk_decref(CompileTime_Get(vi->source));
   vinfo_move(po, vi, newvi);
 }
