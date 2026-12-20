@@ -1,112 +1,107 @@
 """Runs the code that v_mem_mov() writes, and checks what it loads or stores."""
 
 import ctypes
+import itertools
 import mmap
-from ctypes import c_int, c_long
-from pathlib import Path
+from ctypes import c_bool, c_int, c_long
 
 import pytest
 
-KNOWN = -1  # a value that is known when compiling, so it isn't in a register
-NO_INDEX = -2
 # not RSP, or R10 and R11 which LeJIT keeps for itself
 REGISTERS = [0, 1, 2, 3, 5, 6, 7, 8, 9, 12, 13, 14, 15]
+NO_INDEX = "no index"
+KNOWN = "known when compiling"
+
 BASE = 64
 INDEX = 2
+OFFSETS = [0, -8, 1000]
 SIZES = [1, 2, 4, 8]
-
-ADDRESSES = [
-    (base_reg, index_reg, offset)
-    for base_reg in [KNOWN, *REGISTERS]
-    for index_reg in [NO_INDEX, KNOWN, *REGISTERS]
-    for offset in [0, -8, 1000]
-    if base_reg != index_reg or base_reg == KNOWN
-]
-
-STORED = [5, -1, 0x80, -0x1234, 2**31 - 1, 2**31, -(2**31), 2**32, 0x123456789A]
+VALUES = [5, -1, 0x80, -0x1234, 2**31 - 1, 2**31, -(2**31), 2**32, 0x123456789A]
 
 
-@pytest.fixture(scope="module")
-def moves(compile_c):
-    return compile_c(Path("tests/memory_moves.c").read_text())
+class Value(ctypes.Structure):
+    """test_value_t in src/testing.c"""
+
+    NO_VALUE, KNOWN_WHEN_COMPILING, IN_REGISTER = range(3)
+    _fields_ = [("place", c_int), ("reg", c_int), ("value", c_long)]
 
 
-@pytest.fixture(scope="module")
-def code():
-    map_32bit = 0x40  # at a low address, so other memory is far away
-    flags = mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS | map_32bit
-    prot = mmap.PROT_READ | mmap.PROT_WRITE | mmap.PROT_EXEC
-    memory = mmap.mmap(-1, 8192, flags=flags, prot=prot)
-    return (ctypes.c_char * 8192).from_buffer(memory)
+def value_in(place, value):
+    if place == NO_INDEX:
+        return Value(Value.NO_VALUE)
+    if place == KNOWN:
+        return Value(Value.KNOWN_WHEN_COMPILING, 0, value)
+    return Value(Value.IN_REGISTER, place, value)
+
+
+def in_different_registers(*places):
+    registers = [place for place in places if place in REGISTERS]
+    return len(registers) == len(set(registers))
 
 
 @pytest.fixture(params=["near", "far"])
-def data(request, code):
+def data(request):
     """Memory that is near the code or too far away for a 32-bit offset."""
-    if request.param == "near":
-        return (ctypes.c_char * 2048).from_buffer(code, 4096)
-    return ctypes.create_string_buffer(2048)
+    flags = mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS
+    if request.param == "far":
+        flags |= mmap.MAP_32BIT  # at a low address
+    return (ctypes.c_char * 2048).from_buffer(mmap.mmap(-1, 2048, flags=flags))
 
 
-def position(size, index_reg, offset):
-    return BASE + offset + (0 if index_reg == NO_INDEX else INDEX * size)
-
-
-def address_args(code, data, size, signed, base_reg, index_reg, offset):
-    scale = SIZES.index(size)
+def addresses(data, size):
+    """Every way to give an address, and where in data it is."""
     base = ctypes.addressof(data) + BASE
-    return (code, scale, signed, base_reg, c_long(base), index_reg, c_long(INDEX)) + (
-        c_long(offset),
-    )
+    for base_place, index_place, offset in itertools.product(
+        [KNOWN, *REGISTERS], [NO_INDEX, KNOWN, *REGISTERS], OFFSETS
+    ):
+        if not in_different_registers(base_place, index_place):
+            continue
+        position = BASE + offset + (0 if index_place == NO_INDEX else INDEX * size)
+        yield (
+            (base_place, index_place, offset),
+            (value_in(base_place, base), value_in(index_place, INDEX), c_long(offset)),
+            position,
+        )
 
 
 @pytest.mark.parametrize("signed", [True, False], ids=["signed", "unsigned"])
 @pytest.mark.parametrize("size", SIZES)
-def test_load(moves, code, data, size, signed):
-    moves.load.restype = c_long
+def test_load(lejit_testing, data, size, signed):
+    load = lejit_testing.test_load
+    load.restype = c_long
     data.raw = bytes((i * 7 + 0x85) % 256 for i in range(2048))
     wrong = []
-    for base_reg, index_reg, offset in ADDRESSES:
-        start = position(size, index_reg, offset)
-        want = int.from_bytes(data.raw[start : start + size], "little", signed=signed)
-        args = address_args(code, data, size, signed, base_reg, index_reg, offset)
-        got = moves.load(*args)
-        if got != c_long(want).value:
-            wrong.append((base_reg, index_reg, offset, hex(want), hex(got)))
+    for places, address, position in addresses(data, size):
+        stored = data.raw[position : position + size]
+        want = c_long(int.from_bytes(stored, "little", signed=signed)).value
+        got = load(*address, SIZES.index(size), c_bool(signed))
+        if got != want:
+            wrong.append((places, hex(want), hex(got)))
     assert wrong == []
 
 
-def store_and_check(moves, code, data, size, address, value_reg, value):
+def wrong_stores(lejit_testing, data, size, place, value):
     before = bytes(range(256)) * 8
-    data.raw = before
-    args = address_args(code, data, size, True, *address)
-    moves.store(*args, value_reg, c_long(value))
-    _, index_reg, offset = address
-    start = position(size, index_reg, offset)
     stored = value.to_bytes(8, "little", signed=True)[:size]
-    return data.raw == before[:start] + stored + before[start + size :]
-
-
-@pytest.mark.parametrize("size", SIZES)
-def test_store_register(moves, code, data, size):
-    wrong = [
-        (*address, value_reg)
-        for address in ADDRESSES
-        for value_reg in REGISTERS
-        if value_reg not in address[:2]
-        and not store_and_check(
-            moves, code, data, size, address, value_reg, 0x0807060504030201
+    for places, address, position in addresses(data, size):
+        if not in_different_registers(place, *places[:2]):
+            continue
+        data.raw = before
+        lejit_testing.test_store(
+            value_in(place, value), *address, SIZES.index(size), c_bool(True)
         )
-    ]
-    assert wrong == []
+        if data.raw != before[:position] + stored + before[position + size :]:
+            yield places
 
 
-@pytest.mark.parametrize("value", STORED)
+@pytest.mark.parametrize("register", REGISTERS)
 @pytest.mark.parametrize("size", SIZES)
-def test_store_known_value(moves, code, data, size, value):
-    wrong = [
-        address
-        for address in ADDRESSES
-        if not store_and_check(moves, code, data, size, address, KNOWN, value)
-    ]
-    assert wrong == []
+def test_store_register(lejit_testing, data, size, register):
+    value = 0x0807060504030201
+    assert list(wrong_stores(lejit_testing, data, size, register, value)) == []
+
+
+@pytest.mark.parametrize("value", VALUES)
+@pytest.mark.parametrize("size", SIZES)
+def test_store_known_value(lejit_testing, data, size, value):
+    assert list(wrong_stores(lejit_testing, data, size, KNOWN, value)) == []
