@@ -232,8 +232,10 @@ PSY_INLINE void load_snapshot(CompilerSnapshot *snapshot) {
   cmpinternal.buf_args = snapshot->vlocals;
 }
 
-DEFINEFN void CompilerSnapshot_FindRuntimes(vinfo_array_t *aa, CompilerSnapshot *snapshot,
-                               find_runtime_fn callback, void *extra, bool clear) {
+DEFINEFN void CompilerSnapshot_FindRuntimes(CompilerSnapshot *snapshot,
+                                            vinfo_array_t *aa,
+                                            find_runtime_fn callback,
+                                            void *extra) {
   load_snapshot(snapshot);
   find_runtimes_in_array(aa, get_opc(), callback, extra);
 }
@@ -968,9 +970,10 @@ vcompatible_t *psyco_compatible(CompilerState *state, global_entries_t *patterns
     result.diff = NullArray;
     if (compatible_snapshot(&state->vlocals, &codebuf->snapshot, &result)) {
       int alignment_match = -1;
-      CompilerSnapshot_FindRuntimes(&state->vlocals, &codebuf->snapshot,
-                       (find_runtime_fn)&compare_return_address_in_a_stupid_way,
-                       &alignment_match, false);
+      CompilerSnapshot_FindRuntimes(
+          &codebuf->snapshot, &state->vlocals,
+          (find_runtime_fn)&compare_return_address_in_a_stupid_way,
+          &alignment_match);
       if (alignment_match != 1)
         continue;
       if (result.diff == NullArray) {

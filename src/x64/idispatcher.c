@@ -221,9 +221,8 @@ code_t* psyco_unify(CompilerState* state, vcompatible_t* lastmatch,
     OUT_OF_MEMORY();
   memset(dm.usages, 0, dm.usages_size);   /* set to all NULL */
   memset(dm.copy_regs, 0, sizeof(dm.copy_regs));
-  CompilerSnapshot_FindRuntimes(&state->vlocals, &target_codebuf->snapshot,
-                   (find_runtime_fn) &data_original_table,
-                   &dm, false);
+  CompilerSnapshot_FindRuntimes(&target_codebuf->snapshot, &state->vlocals,
+                                (find_runtime_fn) &data_original_table, &dm);
 
   dm.state = state;
   dm.original_stack_depth = state->stack_depth;
@@ -243,9 +242,8 @@ code_t* psyco_unify(CompilerState* state, vcompatible_t* lastmatch,
 
   /* update the stack */
   dm.code = code;
-  CompilerSnapshot_FindRuntimes(&state->vlocals, &target_codebuf->snapshot,
-                   (find_runtime_fn) &data_update_stack,
-                   &dm, true);
+  CompilerSnapshot_FindRuntimes(&target_codebuf->snapshot, &state->vlocals,
+                                (find_runtime_fn) &data_update_stack, &dm);
   code = dm.code;
 
   /* decref any object that would be present in 'state' but not at all in

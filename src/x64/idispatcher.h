@@ -19,8 +19,10 @@
    Conversely, dispatcher.c implements the following function
    which is declared here because it is really internal: */
 typedef void (*find_runtime_fn) (vinfo_t* a, RunTimeSource bsource, void* extra);
-EXTERNFN void CompilerSnapshot_FindRuntimes(vinfo_array_t* aa, CompilerSnapshot* snapshot,
-                               find_runtime_fn callback, void* extra, bool clear);
+EXTERNFN void CompilerSnapshot_FindRuntimes(CompilerSnapshot* snapshot,
+                                            vinfo_array_t* aa,
+                                            find_runtime_fn callback,
+                                            void* extra);
 
 
 /***************************************************************/
