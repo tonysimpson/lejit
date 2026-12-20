@@ -18,8 +18,9 @@ static void
 report_destructor(PyObject *capsule)
 {
     MergePointReport *report = PyCapsule_GetPointer(capsule, NULL);
-    for (Py_ssize_t i = 0; i < report->mergepoint_count; i++)
+    for (Py_ssize_t i = 0; i < report->mergepoint_count; i++) {
         Py_DECREF(report->mergepoints[i].versions.fatlist);
+    }
     PyMem_Free(report);
 }
 
@@ -27,8 +28,9 @@ report_destructor(PyObject *capsule)
 static void
 add_entry(unsigned char *entry_count, int pos)
 {
-    if (entry_count[pos] < 8)
+    if (entry_count[pos] < 8) {
         entry_count[pos]++;
+    }
 }
 
 static MergePointReport *
@@ -48,27 +50,27 @@ _find_merge_points(PyCodeObject *co)
     for (pos = 0; pos < size; pos = instr.next) {
         instr = read_instruction(bytecode, pos);
         switch (instr.opcode) {
-            case RETURN_VALUE:
-                break;
-            case JUMP_BACKWARD:
-                add_entry(entry_count, jump_target(instr));
-                break;
-            case POP_JUMP_IF_FALSE:
-            case POP_JUMP_IF_TRUE:
-            case POP_JUMP_IF_NONE:
-            case POP_JUMP_IF_NOT_NONE:
-                add_entry(entry_count, jump_target(instr));
-                add_entry(entry_count, instr.next);
-                break;
-            default:
-                /* XXX tony: we only need MPs where we might
-                   respawn/reenter need to tie this with pycompiler
-                   and make effecient. Just making everything a
-                   mergepoints works but I think it causes lots of
-                   unnecessary reentry points to be written.
-                 */
-                entry_count[pos] = 8;
-                add_entry(entry_count, instr.next);
+        case RETURN_VALUE:
+            break;
+        case JUMP_BACKWARD:
+            add_entry(entry_count, jump_target(instr));
+            break;
+        case POP_JUMP_IF_FALSE:
+        case POP_JUMP_IF_TRUE:
+        case POP_JUMP_IF_NONE:
+        case POP_JUMP_IF_NOT_NONE:
+            add_entry(entry_count, jump_target(instr));
+            add_entry(entry_count, instr.next);
+            break;
+        default:
+            /* XXX tony: we only need MPs where we might
+               respawn/reenter need to tie this with pycompiler
+               and make effecient. Just making everything a
+               mergepoints works but I think it causes lots of
+               unnecessary reentry points to be written.
+             */
+            entry_count[pos] = 8;
+            add_entry(entry_count, instr.next);
         }
     }
 
@@ -122,61 +124,61 @@ _build_merge_points(PyCodeObject *co, int module)
     for (pos = 0; pos < size; pos = instr.next) {
         instr = read_instruction(bytecode, pos);
         switch (instr.opcode) {
-            case RESUME:
-            case NOT_TAKEN:
-            case POP_TOP:
-            case COPY:
-            case SWAP:
-            case UNARY_NEGATIVE:
-            case UNARY_NOT:
-            case TO_BOOL:
-            case UNARY_INVERT:
-            case BINARY_OP:
-            case COMPARE_OP:
-            case IS_OP:
-            case CONTAINS_OP:
-            case LIST_APPEND:
-            case STORE_SUBSCR:
-            case DELETE_SUBSCR:
-            case RAISE_VARARGS:
-            case RETURN_VALUE:
-            case NOP:
-            case UNPACK_SEQUENCE:
-            case STORE_ATTR:
-            case DELETE_ATTR:
-            case STORE_GLOBAL:
-            case DELETE_GLOBAL:
-            case LOAD_CONST:
-            case LOAD_SMALL_INT:
-            case LOAD_COMMON_CONSTANT:
-            /* XXX tony: add support for these; neede for class def and modules */
-            /*
-            case LOAD_NAME:
-            case STORE_NAME:
-            */
-            case LOAD_FAST:
-            case LOAD_FAST_BORROW:
-            case LOAD_FAST_CHECK:
-            case LOAD_FAST_LOAD_FAST:
-            case LOAD_FAST_BORROW_LOAD_FAST_BORROW:
-            case STORE_FAST:
-            case STORE_FAST_LOAD_FAST:
-            case STORE_FAST_STORE_FAST:
-            case DELETE_FAST:
-            case BUILD_TUPLE:
-            case BUILD_LIST:
-            case BUILD_MAP:
-            case JUMP_FORWARD:
-            case JUMP_BACKWARD:
-            case POP_JUMP_IF_FALSE:
-            case POP_JUMP_IF_TRUE:
-            case POP_JUMP_IF_NONE:
-            case POP_JUMP_IF_NOT_NONE:
-            case PUSH_NULL:
-            case BUILD_SLICE:
-                continue;
-            default:
-                goto not_ok;
+        case RESUME:
+        case NOT_TAKEN:
+        case POP_TOP:
+        case COPY:
+        case SWAP:
+        case UNARY_NEGATIVE:
+        case UNARY_NOT:
+        case TO_BOOL:
+        case UNARY_INVERT:
+        case BINARY_OP:
+        case COMPARE_OP:
+        case IS_OP:
+        case CONTAINS_OP:
+        case LIST_APPEND:
+        case STORE_SUBSCR:
+        case DELETE_SUBSCR:
+        case RAISE_VARARGS:
+        case RETURN_VALUE:
+        case NOP:
+        case UNPACK_SEQUENCE:
+        case STORE_ATTR:
+        case DELETE_ATTR:
+        case STORE_GLOBAL:
+        case DELETE_GLOBAL:
+        case LOAD_CONST:
+        case LOAD_SMALL_INT:
+        case LOAD_COMMON_CONSTANT:
+        /* XXX tony: add support for these; neede for class def and modules */
+        /*
+        case LOAD_NAME:
+        case STORE_NAME:
+        */
+        case LOAD_FAST:
+        case LOAD_FAST_BORROW:
+        case LOAD_FAST_CHECK:
+        case LOAD_FAST_LOAD_FAST:
+        case LOAD_FAST_BORROW_LOAD_FAST_BORROW:
+        case STORE_FAST:
+        case STORE_FAST_LOAD_FAST:
+        case STORE_FAST_STORE_FAST:
+        case DELETE_FAST:
+        case BUILD_TUPLE:
+        case BUILD_LIST:
+        case BUILD_MAP:
+        case JUMP_FORWARD:
+        case JUMP_BACKWARD:
+        case POP_JUMP_IF_FALSE:
+        case POP_JUMP_IF_TRUE:
+        case POP_JUMP_IF_NONE:
+        case POP_JUMP_IF_NOT_NONE:
+        case PUSH_NULL:
+        case BUILD_SLICE:
+            continue;
+        default:
+            goto not_ok;
         }
     }
 
@@ -191,8 +193,9 @@ PyObject *
 psyco_get_merge_points(PyCodeObject *co, int module)
 {
     EntryPoints *entry_points = get_entry_points(co);
-    if (entry_points->merge_points == NULL)
+    if (entry_points->merge_points == NULL) {
         entry_points->merge_points = _build_merge_points(co, module);
+    }
     return entry_points->merge_points;
 }
 

@@ -17,30 +17,34 @@ compute_function(CompilerState *state, Value *v)
     Value *other;
 
     code = Value_GetItem(v, iFUNC_CODE);
-    if (code == NULL)
+    if (code == NULL) {
         return false;
+    }
 
     globals = Value_GetItem(v, iFUNC_GLOBALS);
-    if (globals == NULL)
+    if (globals == NULL) {
         return false;
+    }
 
     qualname = Value_GetItem(v, iFUNC_QUALNAME);
-    if (qualname == NULL)
+    if (qualname == NULL) {
         return false;
+    }
 
     newobj = psyco_generic_call(state, PyFunction_NewWithQualName,
                                 CfCommonNewRefPyObject, "vvv", code, globals,
                                 qualname);
-    if (newobj == NULL)
+    if (newobj == NULL) {
         return false;
+    }
 
-#define SET_FIELD(def)                                                  \
-    do {                                                                \
-        other = Value_GetItem(v, FIELD_INDEX(def));                     \
-        if (other != NULL && !psyco_known_NULL(other) &&                \
-            !psyco_put_field(state, newobj, FMUT(FPYREF(def)), other)) {   \
-            return false;                                               \
-        }                                                               \
+#define SET_FIELD(def)                                                        \
+    do {                                                                      \
+        other = Value_GetItem(v, FIELD_INDEX(def));                           \
+        if (other != NULL && !psyco_known_NULL(other) &&                      \
+            !psyco_put_field(state, newobj, FMUT(FPYREF(def)), other)) {      \
+            return false;                                                     \
+        }                                                                     \
     } while (0)
 
     SET_FIELD(FUNC_closure);
@@ -97,15 +101,17 @@ pfunction_simple_call(CompilerState *state, PyObject *f, Value *arg,
     /* XXX we capture the code object, so this breaks if someone
        changes the .func_code attribute of the function later */
     co = (PyCodeObject *)PyFunction_GET_CODE(f);
-    if (PyCode_GetNumFree(co) > 0)
+    if (PyCode_GetNumFree(co) > 0) {
         goto fallback;
+    }
 
     glob = PyFunction_GET_GLOBALS(f);
     defl = PyFunction_GET_DEFAULTS(f);
     Py_INCREF(glob);
     fglobals = Value_New(CompileTime_NewSk(sk_new((long)glob, SkFlagPyObj)));
-    if (defl == NULL)
+    if (defl == NULL) {
         fdefaults = Value_Zero();
+    }
     else {
         Py_INCREF(defl);
         fdefaults =
@@ -113,8 +119,9 @@ pfunction_simple_call(CompilerState *state, PyObject *f, Value *arg,
     }
 
     saved_inlining = state->frame.is_inlining;
-    if (!allow_inline)
+    if (!allow_inline) {
         state->frame.is_inlining = true;
+    }
     result = psyco_call_pyfunc(state, co, fglobals, fdefaults, arg,
                                state->frame.auto_recursion);
     state->frame.is_inlining = saved_inlining;
@@ -130,22 +137,23 @@ fallback:
 Value *
 pfunction_call(CompilerState *state, Value *func, Value *arg, Value *kw)
 {
-    if (!psyco_known_NULL(kw))
+    if (!psyco_known_NULL(kw)) {
         goto fallback;
+    }
 
     if (!is_virtualtime(func->source)) {
         /* run-time or compile-time values: promote the
            function object as a whole into compile-time */
         PyObject *f;
         switch (psyco_pyobj_atcompiletime_mega(state, func, &f)) {
-            case 1: /* promotion ok */
-                return pfunction_simple_call(state, f, arg, true);
+        case 1: /* promotion ok */
+            return pfunction_simple_call(state, f, arg, true);
 
-            case 0:            /* megamorphic site */
-                goto fallback; /* XXX could do better */
+        case 0:            /* megamorphic site */
+            goto fallback; /* XXX could do better */
 
-            default:
-                return NULL;
+        default:
+            return NULL;
         }
     }
     else { /* virtual-time function objects: read the
@@ -156,19 +164,23 @@ pfunction_call(CompilerState *state, Value *func, Value *arg, Value *kw)
         Value *fdefaults;
 
         fcode = Value_GetItem(func, iFUNC_CODE);
-        if (fcode == NULL)
+        if (fcode == NULL) {
             return NULL;
+        }
         co = (PyCodeObject *)psyco_pyobj_atcompiletime(state, fcode);
-        if (co == NULL)
+        if (co == NULL) {
             return NULL;
+        }
 
         fglobals = Value_GetItem(func, iFUNC_GLOBALS);
-        if (fglobals == NULL)
+        if (fglobals == NULL) {
             return NULL;
+        }
 
         fdefaults = Value_GetItem(func, iFUNC_DEFAULTS);
-        if (fdefaults == NULL)
+        if (fdefaults == NULL) {
             return NULL;
+        }
 
         return psyco_call_pyfunc(state, co, fglobals, fdefaults, arg,
                                  state->frame.auto_recursion);
@@ -181,7 +193,8 @@ fallback:
 }
 
 static Value *
-pfunc_descr_get(CompilerState *state, PyObject *func, Value *obj, PyObject *type)
+pfunc_descr_get(CompilerState *state, PyObject *func, Value *obj,
+                PyObject *type)
 {
     /* see comments of pmember_get() in pdescrobject.c. */
 

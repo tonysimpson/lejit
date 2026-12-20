@@ -79,53 +79,53 @@ static Value *
 compile_time_check(CompilerState *state, long result, int flags)
 {
     switch (flags & CfPyErrMask) {
-        case CfPyErrDontCheck:
-            break;
-        case CfPyErrIfNull:
-            if (result == 0) {
-                goto error;
-            }
-            break;
-        case CfPyErrIfNonNull:
-            if (result != 0) {
-                goto error;
-            }
-            break;
-        case CfPyErrIfNeg:
-            if (result < 0) {
-                goto error;
-            }
-            break;
-        case CfPyErrIfMinus1:
-            if (result == -1) {
-                goto error;
-            }
-            break;
-        case CfPyErrCheckMinus1:
-            if (result == minus_1_bits(flags) && PyErr_Occurred()) {
-                goto error;
-            }
-            break;
-        case CfPyErrCheckNeg:
-            if (result < 0 && PyErr_Occurred()) {
-                goto error;
-            }
-            break;
-        case CfPyErrNotImplemented:
-            if ((PyObject *)result == Py_NotImplemented) {
-                Py_DECREF(Py_NotImplemented);
-                return Value_NotImplemented();
-            }
-            if (result == 0) {
-                goto error;
-            }
-            break;
-        case CfPyErrIterNext:
-            abort(); /* How can an iterator be pure */
-        case CfPyErrAlways:
+    case CfPyErrDontCheck:
+        break;
+    case CfPyErrIfNull:
+        if (result == 0) {
             goto error;
-        default:
-            abort(); /* Unhandled */
+        }
+        break;
+    case CfPyErrIfNonNull:
+        if (result != 0) {
+            goto error;
+        }
+        break;
+    case CfPyErrIfNeg:
+        if (result < 0) {
+            goto error;
+        }
+        break;
+    case CfPyErrIfMinus1:
+        if (result == -1) {
+            goto error;
+        }
+        break;
+    case CfPyErrCheckMinus1:
+        if (result == minus_1_bits(flags) && PyErr_Occurred()) {
+            goto error;
+        }
+        break;
+    case CfPyErrCheckNeg:
+        if (result < 0 && PyErr_Occurred()) {
+            goto error;
+        }
+        break;
+    case CfPyErrNotImplemented:
+        if ((PyObject *)result == Py_NotImplemented) {
+            Py_DECREF(Py_NotImplemented);
+            return Value_NotImplemented();
+        }
+        if (result == 0) {
+            goto error;
+        }
+        break;
+    case CfPyErrIterNext:
+        abort(); /* How can an iterator be pure */
+    case CfPyErrAlways:
+        goto error;
+    default:
+        abort(); /* Unhandled */
     }
     return VALUE_OK;
 error:
@@ -145,17 +145,17 @@ var_call(void *c_function, int flags, int arg_count, char argtags[],
     int i;
     for (i = 0; i < arg_count; i++) {
         switch (argtags[i]) {
-            case 'l':
-                call_args[i] = &ffi_type_slong;
-                call_values[i] = &args[i];
-                break;
-            case 'D':
-                call_args[i] = &ffi_type_double;
-                call_values[i] = &args[i];
-                break;
-            default:
-                printf("var_call: unsupported '%c'\n", argtags[i]);
-                abort();
+        case 'l':
+            call_args[i] = &ffi_type_slong;
+            call_values[i] = &args[i];
+            break;
+        case 'D':
+            call_args[i] = &ffi_type_double;
+            call_values[i] = &args[i];
+            break;
+        default:
+            printf("var_call: unsupported '%c'\n", argtags[i]);
+            abort();
         }
     }
     if (flags & CfReturnUnsigned) {
@@ -206,8 +206,8 @@ var_call(void *c_function, int flags, int arg_count, char argtags[],
 }
 
 Value *
-compile_time_call(CompilerState *state, void *c_function, int flags, int arg_count,
-                  char argtags[], long args[])
+compile_time_call(CompilerState *state, void *c_function, int flags,
+                  int arg_count, char argtags[], long args[])
 {
     Value *vresult;
     long result;
@@ -236,85 +236,85 @@ static Value *
 run_time_result_check(CompilerState *state, int flags)
 {
     Condition error_condition;
-#define CMP_RETURN_MINUS_1()                                 \
-    do {                                                     \
-        BEGIN_CODE                                           \
-        if ((flags & CfReturnTypeMask) == CfReturnTypeInt) { \
-            CMP_I8_DR(-1, REG_X64_RAX);                      \
-        }                                                    \
-        else {                                               \
-            CMP_I_R(minus_1_bits(flags), REG_X64_RAX);       \
-        }                                                    \
-        END_CODE                                             \
+#define CMP_RETURN_MINUS_1()                                                  \
+    do {                                                                      \
+        BEGIN_CODE                                                            \
+        if ((flags & CfReturnTypeMask) == CfReturnTypeInt) {                  \
+            CMP_I8_DR(-1, REG_X64_RAX);                                       \
+        }                                                                     \
+        else {                                                                \
+            CMP_I_R(minus_1_bits(flags), REG_X64_RAX);                        \
+        }                                                                     \
+        END_CODE                                                              \
     } while (0)
-#define TEST_RETURN()                                        \
-    do {                                                     \
-        BEGIN_CODE                                           \
-        if ((flags & CfReturnTypeMask) == CfReturnTypeInt) { \
-            TEST_DR_DR(REG_X64_RAX, REG_X64_RAX);            \
-        }                                                    \
-        else {                                               \
-            TEST_R_R(REG_X64_RAX, REG_X64_RAX);              \
-        }                                                    \
-        END_CODE                                             \
+#define TEST_RETURN()                                                         \
+    do {                                                                      \
+        BEGIN_CODE                                                            \
+        if ((flags & CfReturnTypeMask) == CfReturnTypeInt) {                  \
+            TEST_DR_DR(REG_X64_RAX, REG_X64_RAX);                             \
+        }                                                                     \
+        else {                                                                \
+            TEST_R_R(REG_X64_RAX, REG_X64_RAX);                               \
+        }                                                                     \
+        END_CODE                                                              \
     } while (0)
     switch (flags & CfPyErrMask) {
-        case CfPyErrDontCheck:
-            break;
-        case CfPyErrIfNull: /* a return == 0 (or NULL) means an error */
-            TEST_RETURN();
-            error_condition = CC_E;
-            goto test_condition;
-        case CfPyErrIfNonNull: /* a return != 0 means an error */
-            TEST_RETURN();
-            error_condition = CC_NE;
-            goto test_condition;
-        case CfPyErrIfNeg: /* a return < 0 means an error */
-            TEST_RETURN();
-            error_condition = CC_S;
-            goto test_condition;
-        case CfPyErrIfMinus1: /* only -1 means an error */
-            CMP_RETURN_MINUS_1();
-            error_condition = CC_E;
-            goto test_condition;
-        case CfPyErrCheckMinus1: /* use PyErr_Occurred() if return is -1 */
-            CMP_RETURN_MINUS_1();
-            error_condition = CC_E;
-            goto test_condition_and_pyerr_occured;
-        case CfPyErrCheckNeg: /* use PyErr_Occurred() if return is < 0 */
-            TEST_RETURN();
-            error_condition = CC_S;
-            goto test_condition_and_pyerr_occured;
-        case CfPyErrNotImplemented: /* test for a Py_NotImplemented result */
+    case CfPyErrDontCheck:
+        break;
+    case CfPyErrIfNull: /* a return == 0 (or NULL) means an error */
+        TEST_RETURN();
+        error_condition = CC_E;
+        goto test_condition;
+    case CfPyErrIfNonNull: /* a return != 0 means an error */
+        TEST_RETURN();
+        error_condition = CC_NE;
+        goto test_condition;
+    case CfPyErrIfNeg: /* a return < 0 means an error */
+        TEST_RETURN();
+        error_condition = CC_S;
+        goto test_condition;
+    case CfPyErrIfMinus1: /* only -1 means an error */
+        CMP_RETURN_MINUS_1();
+        error_condition = CC_E;
+        goto test_condition;
+    case CfPyErrCheckMinus1: /* use PyErr_Occurred() if return is -1 */
+        CMP_RETURN_MINUS_1();
+        error_condition = CC_E;
+        goto test_condition_and_pyerr_occured;
+    case CfPyErrCheckNeg: /* use PyErr_Occurred() if return is < 0 */
+        TEST_RETURN();
+        error_condition = CC_S;
+        goto test_condition_and_pyerr_occured;
+    case CfPyErrNotImplemented: /* test for a Py_NotImplemented result */
+        BEGIN_CODE
+        CMP_I_R((long)Py_NotImplemented, REG_FUNCTIONS_RETURN);
+        END_CODE
+        if (runtime_condition_f(state, CC_E)) {
             BEGIN_CODE
-            CMP_I_R((long)Py_NotImplemented, REG_FUNCTIONS_RETURN);
+            DEC_OB_REFCNT(REG_FUNCTIONS_RETURN);
             END_CODE
-            if (runtime_condition_f(state, CC_E)) {
-                BEGIN_CODE
-                DEC_OB_REFCNT(REG_FUNCTIONS_RETURN);
-                END_CODE
-                return Value_NotImplemented();
-            }
-            TEST_RETURN();
-            error_condition = CC_E;
-            goto test_condition;
-        case CfPyErrIterNext: /* specially for tp_iternext slots */
-            TEST_RETURN();
-            error_condition = CC_E;
-            if (!runtime_condition_f(state, error_condition)) {
-                break; /* PyObject* not NULL so OK */
-            }
-            if (runtime_condition_f(state, PsycoErr_Occurred(state))) {
-                goto error;
-            }
-            /* NULL result with no error set; it is the end of the
-               iteration. Raise a pseudo PyErr_StopIteration. */
-            PycException_SetValue(state, PyExc_StopIteration, Value_None());
-            return NULL;
-        case CfPyErrAlways: /* always set an exception */
+            return Value_NotImplemented();
+        }
+        TEST_RETURN();
+        error_condition = CC_E;
+        goto test_condition;
+    case CfPyErrIterNext: /* specially for tp_iternext slots */
+        TEST_RETURN();
+        error_condition = CC_E;
+        if (!runtime_condition_f(state, error_condition)) {
+            break; /* PyObject* not NULL so OK */
+        }
+        if (runtime_condition_f(state, PsycoErr_Occurred(state))) {
             goto error;
-        default:
-            abort(); /* unhandled */
+        }
+        /* NULL result with no error set; it is the end of the
+           iteration. Raise a pseudo PyErr_StopIteration. */
+        PycException_SetValue(state, PyExc_StopIteration, Value_None());
+        return NULL;
+    case CfPyErrAlways: /* always set an exception */
+        goto error;
+    default:
+        abort(); /* unhandled */
     }
     return VALUE_OK;
 test_condition_and_pyerr_occured:
@@ -349,9 +349,8 @@ run_time_result(CompilerState *state, int flags)
     NEED_FREE_REG(reg);
     if ((flags & CfReturnTypeMask) == CfReturnTypeInt) {
         if (flags & CfReturnUnsigned) {
-            MOVZX_QR_DR(
-                reg,
-                REG_X64_RAX); /* mov unsigned (zero extended) from EAX to reg */
+            MOVZX_QR_DR(reg, REG_X64_RAX); /* mov unsigned (zero extended) from
+                                              EAX to reg */
         }
         else {
             MOVSX_QR_DR(
@@ -363,7 +362,8 @@ run_time_result(CompilerState *state, int flags)
         MOV_R_R(reg, REG_X64_RAX);
     }
     END_CODE
-    return new_runtime_value(state, reg, flags & CfNewRef, flags & CfNotNegative);
+    return new_runtime_value(state, reg, flags & CfNewRef,
+                             flags & CfNotNegative);
 }
 
 Value *
@@ -390,44 +390,44 @@ run_time_call(CompilerState *state, void *c_function, int flags, int arg_count,
     int_arg_i = arg_count - double_arg_count - 1;
     for (i = arg_count; i--;) {
         switch (argtags[i]) {
-            case 'v':
-                CALL_SET_ARG_FROM_RT(((Value *)args[i])->source, int_arg_i);
-                int_arg_i--;
-                break;
-            case 'r':
-                CALL_SET_ARG_FROM_STACK_REF(args[i], int_arg_i);
-                int_arg_i--;
-                break;
-            case 'a':
-            case 'A': {
-                ValueArray *array = (ValueArray *)args[i];
-                bool with_reference = (argtags[i] == 'A');
-                int j = array->count;
-                while (j > 0) {
-                    stackbase += sizeof(long);
-                    array->items[--j] = Value_New(
-                        RunTime_NewStack(stackbase, with_reference, false));
-                }
-                CALL_SET_ARG_FROM_STACK_REF(array->items[0]->source, int_arg_i);
-                int_arg_i--;
-                break;
+        case 'v':
+            CALL_SET_ARG_FROM_RT(((Value *)args[i])->source, int_arg_i);
+            int_arg_i--;
+            break;
+        case 'r':
+            CALL_SET_ARG_FROM_STACK_REF(args[i], int_arg_i);
+            int_arg_i--;
+            break;
+        case 'a':
+        case 'A': {
+            ValueArray *array = (ValueArray *)args[i];
+            bool with_reference = (argtags[i] == 'A');
+            int j = array->count;
+            while (j > 0) {
+                stackbase += sizeof(long);
+                array->items[--j] = Value_New(
+                    RunTime_NewStack(stackbase, with_reference, false));
             }
-            case 'd':
-                CALL_SET_ARG_FROM_RT_DOUBLE(((Value *)args[i])->source,
-                                            double_arg_i);
-                double_arg_i--;
-                break;
-            case 'D':
-                CALL_SET_ARG_IMMED_DOUBLE(args[i], double_arg_i);
-                double_arg_i--;
-                break;
-            case 'l':
-                CALL_SET_ARG_IMMED(args[i], int_arg_i);
-                int_arg_i--;
-                break;
-            default:
-                printf("var_call: unsupported '%c'\n", argtags[i]);
-                abort();
+            CALL_SET_ARG_FROM_STACK_REF(array->items[0]->source, int_arg_i);
+            int_arg_i--;
+            break;
+        }
+        case 'd':
+            CALL_SET_ARG_FROM_RT_DOUBLE(((Value *)args[i])->source,
+                                        double_arg_i);
+            double_arg_i--;
+            break;
+        case 'D':
+            CALL_SET_ARG_IMMED_DOUBLE(args[i], double_arg_i);
+            double_arg_i--;
+            break;
+        case 'l':
+            CALL_SET_ARG_IMMED(args[i], int_arg_i);
+            int_arg_i--;
+            break;
+        default:
+            printf("var_call: unsupported '%c'\n", argtags[i]);
+            abort();
         }
     }
     END_CALL_I(c_function);
@@ -467,8 +467,9 @@ psyco_call_psyco(CompilerState *state, CodeBufferObject *codebuf,
     /* cannot use NEED_CC(): it might clobber one of the registers
        mentioned in argsources */
     ccflags = HAS_CCREG(state);
-    if (ccflags)
+    if (ccflags) {
         PUSH_CC();
+    }
 
     /* PUSH RTs with reg set */
     for (i = 0; i < REG_TOTAL; i++) {
@@ -482,7 +483,8 @@ psyco_call_psyco(CompilerState *state, CodeBufferObject *codebuf,
     /* add 16 byte aligned stack */
     do {
         stack_correction =
-            (16 - (((argcount * sizeof(long)) + STACK_DEPTH_SINCE_CALL()) % 16)) %
+            (16 -
+             (((argcount * sizeof(long)) + STACK_DEPTH_SINCE_CALL()) % 16)) %
             16;
         STACK_CORRECTION(stack_correction);
         state->stack_depth += stack_correction;
@@ -520,8 +522,9 @@ psyco_call_psyco(CompilerState *state, CodeBufferObject *codebuf,
         }
     }
 
-    if (ccflags)
+    if (ccflags) {
         POP_CC();
+    }
 
     END_CODE
     vresult = run_time_result_check(state, CfCommonNewRefPyObject);
@@ -532,8 +535,7 @@ psyco_call_psyco(CompilerState *state, CodeBufferObject *codebuf,
 }
 
 /* internal, see NEED_CC() */
-Condition
-cc_from_vsource(Source source); /* in codegen.c */
+Condition cc_from_vsource(Source source); /* in codegen.c */
 
 MachineCode *
 psyco_compute_cc(CompilerState *state, MachineCode *code, Register reserved)
@@ -544,8 +546,9 @@ psyco_compute_cc(CompilerState *state, MachineCode *code, Register reserved)
     Register reg;
     for (i = 0; i < 2; i++) {
         v = state->ccregs[i];
-        if (v == NULL)
+        if (v == NULL) {
             continue;
+        }
         condition = cc_from_vsource(v->source);
 
         NEED_FREE_BYTE_REG(reg, reserved, REG_NONE);
@@ -571,8 +574,9 @@ bininstrgrp(CompilerState *state, int group, bool ovf, bool nonneg, Value *v1,
     COPY_IN_REG(v1, reg);                      /* MOV reg, (v1) */
     COMMON_INSTR_FROM(group, reg, v2->source); /* XXX reg, (v2) */
     END_CODE
-    if (ovf && runtime_condition_f(state, CC_O))
+    if (ovf && runtime_condition_f(state, CC_O)) {
         return NULL; /* if overflow */
+    }
     return new_runtime_value(state, reg, false, nonneg);
 }
 
@@ -597,21 +601,19 @@ bint_add_i(CompilerState *state, Value *rt1, long value2, bool unsafe)
         LOAD_REG_FROM_REG_PLUS_IMMED(dst, reg, value2);
     }
     END_CODE
-    return new_runtime_value(state, dst, false,
-                       unsafe && value2 >= 0 && is_rtnonneg(rt1->source));
+    return new_runtime_value(
+        state, dst, false, unsafe && value2 >= 0 && is_rtnonneg(rt1->source));
 }
 
-#define GENERIC_SHIFT_BY(rtmacro, nonneg)                \
-    {                                                    \
-        Register reg;                                        \
-        extra_assert(0 < counter && counter < LONG_BIT); \
-        BEGIN_CODE                                       \
-        NEED_CC();                                       \
-        COPY_IN_REG(v1, reg);                             \
-        rtmacro(reg, counter);                            \
-        END_CODE                                         \
-        return new_runtime_value(state, reg, false, nonneg);       \
-    }
+#define GENERIC_SHIFT_BY(rtmacro, nonneg)                                     \
+    Register reg;                                                             \
+    extra_assert(0 < counter && counter < LONG_BIT);                          \
+    BEGIN_CODE                                                                \
+    NEED_CC();                                                                \
+    COPY_IN_REG(v1, reg);                                                     \
+    rtmacro(reg, counter);                                                    \
+    END_CODE                                                                  \
+    return new_runtime_value(state, reg, false, nonneg)
 
 Value *
 bininstrshift(CompilerState *state, int group, bool nonneg, Value *v1,
@@ -632,18 +634,25 @@ bininstrshift(CompilerState *state, int group, bool nonneg, Value *v1,
 }
 
 Value *
-bint_lshift_i(CompilerState *state, Value *v1,
-              int counter) GENERIC_SHIFT_BY(SHIFT_LEFT_BY, false)
+bint_lshift_i(CompilerState *state, Value *v1, int counter)
+{
+    GENERIC_SHIFT_BY(SHIFT_LEFT_BY, false);
+}
 
-    Value *bint_rshift_i(CompilerState *state, Value *v1, int counter)
-        GENERIC_SHIFT_BY(SHIFT_SIGNED_RIGHT_BY, is_nonneg(v1->source))
+Value *
+bint_rshift_i(CompilerState *state, Value *v1, int counter)
+{
+    GENERIC_SHIFT_BY(SHIFT_SIGNED_RIGHT_BY, is_nonneg(v1->source));
+}
 
-            Value *bint_urshift_i(CompilerState *state, Value *v1,
-                                             int counter)
-                GENERIC_SHIFT_BY(SHIFT_RIGHT_BY, true)
+Value *
+bint_urshift_i(CompilerState *state, Value *v1, int counter)
+{
+    GENERIC_SHIFT_BY(SHIFT_RIGHT_BY, true);
+}
 
-                    Value *bint_mul_i(CompilerState *state, Value *v1,
-                                                 long value2, bool ovf)
+Value *
+bint_mul_i(CompilerState *state, Value *v1, long value2, bool ovf)
 {
     Register reg;
     BEGIN_CODE
@@ -651,10 +660,11 @@ bint_lshift_i(CompilerState *state, Value *v1,
     NEED_FREE_REG(reg);
     IMUL_IMMED_FROM_RT(v1->source, value2, reg);
     END_CODE
-    if (ovf && runtime_condition_f(state, CC_O))
+    if (ovf && runtime_condition_f(state, CC_O)) {
         return NULL;
+    }
     return new_runtime_value(state, reg, false,
-                       ovf && value2 >= 0 && is_rtnonneg(v1->source));
+                             ovf && value2 >= 0 && is_rtnonneg(v1->source));
 }
 
 Value *
@@ -666,13 +676,15 @@ bininstrmul(CompilerState *state, bool ovf, bool nonneg, Value *v1, Value *v2)
     COPY_IN_REG(v1, reg);              /* MOV reg, (v1) */
     IMUL_REG_FROM_RT(v2->source, reg); /* IMUL reg, (v2) */
     END_CODE
-    if (ovf && runtime_condition_f(state, CC_O))
+    if (ovf && runtime_condition_f(state, CC_O)) {
         return NULL; /* if overflow */
+    }
     return new_runtime_value(state, reg, false, nonneg);
 }
 
 Value *
-unaryinstrgrp(CompilerState *state, int group, bool ovf, bool nonneg, Value *v1)
+unaryinstrgrp(CompilerState *state, int group, bool ovf, bool nonneg,
+              Value *v1)
 {
     Register reg;
     BEGIN_CODE
@@ -680,8 +692,9 @@ unaryinstrgrp(CompilerState *state, int group, bool ovf, bool nonneg, Value *v1)
     COPY_IN_REG(v1, reg);           /* MOV reg, (v1) */
     UNARY_INSTR_ON_REG(group, reg); /* XXX reg       */
     END_CODE
-    if (ovf && runtime_condition_f(state, CC_O))
+    if (ovf && runtime_condition_f(state, CC_O)) {
         return NULL; /* if overflow */
+    }
     return new_runtime_value(state, reg, false, nonneg);
 }
 
@@ -699,7 +712,7 @@ unaryinstrabs(CompilerState *state, bool ovf, bool nonneg, Value *v1)
         MOV_R_R(REG_X64_RAX, getreg(v1->source));
     }
     NEED_FREE_REG_COND(reg, (reg != REG_X64_RAX && reg != REG_X64_RDX &&
-                            reg != getreg(v1->source)));
+                             reg != getreg(v1->source)));
     if (REG_NUMBER(state, REG_X64_RDX) != NULL) {
         MOV_R_R(reg, REG_X64_RDX);
     }
@@ -714,8 +727,9 @@ unaryinstrabs(CompilerState *state, bool ovf, bool nonneg, Value *v1)
     MOV_R_R(reg, REG_X64_RAX);
     END_CODE
     /* if number is negative we overflowed */
-    if (ovf && runtime_condition_f(state, CC_S))
+    if (ovf && runtime_condition_f(state, CC_S)) {
         return NULL;
+    }
     return new_runtime_value(state, reg, false, nonneg);
 }
 
@@ -772,15 +786,17 @@ bininstrcond(CompilerState *state, Condition condition, long immed_true,
     LOAD_REG_FROM_IMMED(reg, immed_false);
     END_SHORT_JUMP(1);
     END_CODE
-    return new_runtime_value(state, reg, false, immed_true >= 0 && immed_false >= 0);
+    return new_runtime_value(state, reg, false,
+                             immed_true >= 0 && immed_false >= 0);
 }
 
 Value *
 make_runtime_copy(CompilerState *state, Value *v)
 {
     Register reg;
-    if (!Value_Compute(v, state))
+    if (!Value_Compute(v, state)) {
         return NULL;
+    }
     BEGIN_CODE
     NEED_FREE_REG(reg);
     LOAD_REG_FROM(v->source, reg);
@@ -793,24 +809,24 @@ make_runtime_copy(CompilerState *state, Value *v)
 Value* integer_and_i(CompilerState* state, Value* v1, long value2)
      GENERIC_BINARY_INSTR_2(4, a & b,    /* AND */
 			    value2>=0 || is_rtnonneg(v1->source))
-#define GENERIC_BINARY_INSTR_2(group, c_code, nonneg)                   \
-    {                                                                   \
-        if (!Value_Compute(v1, state))                                     \
-            return NULL;                                                \
-        if (is_compiletime(v1->source)) {                               \
-            long a = CompileTime_Get(v1->source)->value;                \
-            long b = value2;                                            \
-            long c = (c_code);                                          \
-            return Value_New(CompileTime_New(c));                       \
-        }                                                               \
-        else {                                                          \
-            Register reg;                                                   \
-            BEGIN_CODE                                                  \
-            NEED_CC();                                                  \
-            COPY_IN_REG(v1, reg);                   /* MOV reg, (v1) */   \
-            COMMON_INSTR_IMMED(group, reg, value2); /* XXX reg, value2 */ \
-            END_CODE                                                    \
-            return new_runtime_value(state, reg, false, nonneg);                  \
-        }                                                               \
+#define GENERIC_BINARY_INSTR_2(group, c_code, nonneg)                         \
+    {                                                                         \
+        if (!Value_Compute(v1, state))                                        \
+            return NULL;                                                      \
+        if (is_compiletime(v1->source)) {                                     \
+            long a = CompileTime_Get(v1->source)->value;                      \
+            long b = value2;                                                  \
+            long c = (c_code);                                                \
+            return Value_New(CompileTime_New(c));                             \
+        }                                                                     \
+        else {                                                                \
+            Register reg;                                                     \
+            BEGIN_CODE                                                        \
+            NEED_CC();                                                        \
+            COPY_IN_REG(v1, reg);                   /* MOV reg, (v1) */       \
+            COMMON_INSTR_IMMED(group, reg, value2); /* XXX reg, value2 */     \
+            END_CODE                                                          \
+            return new_runtime_value(state, reg, false, nonneg);              \
+        }                                                                     \
     }
 #endif

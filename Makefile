@@ -1,6 +1,6 @@
 # make test         build LeJIT and run the tests
 # make test-trace   the same, built with LEJIT_DEV_TRACE=1
-# make format       format the tests with black
+# make format       lay out the code, PEP 7 for C and black for Python
 # make format-check check the formatting without changing anything
 # make clean        remove the builds
 
@@ -12,13 +12,15 @@ PYTHON ?= PYENV_VERSION=3.15.2 python3.15
 PY = .venv/bin/python
 
 BUILD_EXT = $(PY) setup.py build_ext
+CLANG_FORMAT = .venv/bin/clang-format
+C_FILES = $(shell git ls-files '*.c' '*.h')
 # -rx lists the known bugs
 RUN_TESTS = $(PY) -m pytest -q -rx tests
 
 .venv/.done: Makefile
 	echo "Creating .venv"
 	$(PYTHON) -m venv --clear .venv
-	$(PY) -m pip install -q --disable-pip-version-check setuptools pytest black
+	$(PY) -m pip install -q --disable-pip-version-check setuptools pytest black clang-format==19.1.7
 	touch $@
 
 .PHONY: test
@@ -39,10 +41,12 @@ test-trace: .venv/.done
 
 .PHONY: format
 format: .venv/.done
+	$(CLANG_FORMAT) -i $(C_FILES)
 	$(PY) -m black tests
 
 .PHONY: format-check
 format-check: .venv/.done
+	$(CLANG_FORMAT) --dry-run --Werror $(C_FILES)
 	$(PY) -m black --check --diff tests
 
 .PHONY: clean

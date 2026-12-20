@@ -10,12 +10,12 @@
 
 /* Encode a call to the given Python function, compiling it as needed. */
 Value *psyco_call_pyfunc(CompilerState *state, PyCodeObject *co,
-                                    Value *vglobals, Value *vdefaults,
-                                    Value *arg_tuple, int recursion);
+                         Value *vglobals, Value *vdefaults, Value *arg_tuple,
+                         int recursion);
 
 /* for pycompiler.c */
 Value *psyco_save_inline_state(CompilerState *state);
 CompilerState *psyco_restore_inline_state(CompilerState *state,
-                                              ValueArray **a);
+                                          ValueArray **a);
 
 #endif /* _PSYFUNC_H */

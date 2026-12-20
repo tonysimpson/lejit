@@ -1,16 +1,13 @@
- /***************************************************************/
+/***************************************************************/
 /***          Language-dependent structures                    ***/
- /***************************************************************/
-
+/***************************************************************/
 
 #ifndef _PYCHEADER_H
 #define _PYCHEADER_H
 
-
 #include "../psyco.h"
 #include <compile.h>
 #include <frameobject.h>
-
 
 /* "Frames": the Python compiler may be interrupted between the
    compilation of two opcodes. Any local data it needs that should
@@ -58,24 +55,25 @@
 #define NEXT_INSTR_POP (-INT_MAX - 1)
 
 typedef struct {
-  PyCodeObject* co;     /* code object we are compiling */
-  int next_instr;       /* next instruction to compile, maybe |NEXT_INSTR_POP */
-  short auto_recursion; /* # levels to auto-compile calls to Python functions */
-  char is_inlining;     /* true when compiling a code inlined in a parent */
+    PyCodeObject *co; /* code object we are compiling */
+    int next_instr;   /* next instruction to compile, maybe |NEXT_INSTR_POP */
+    short auto_recursion; /* # levels to auto-compile calls to Python
+                             functions */
+    char is_inlining;     /* true when compiling a code inlined in a parent */
 
-  /* the fields from here on are not saved in a CompilerSnapshot */
-  int stack_base;       /* number of items before the stack in LOCALS_ARRAY */
-  int stack_level;      /* see note below */
-  PyObject* merge_points;   /* see mergepoints.h */
-  Value* exc;         /* current compile-time (pseudo) exception, see below */
-  Value* val;         /* exception value */
-  PyObject* f_builtins;
-  PyObject* changing_globals;  /* dict of names of globals that are detected to
-                                  change */
+    /* the fields from here on are not saved in a CompilerSnapshot */
+    int stack_base;  /* number of items before the stack in LOCALS_ARRAY */
+    int stack_level; /* see note below */
+    PyObject *merge_points; /* see mergepoints.h */
+    Value *exc; /* current compile-time (pseudo) exception, see below */
+    Value *val; /* exception value */
+    PyObject *f_builtins;
+    PyObject *changing_globals; /* dict of names of globals that are detected
+                                   to change */
 } CompilerFrame;
 
 #define AUTO_RECURSION_MAX 200
-#define AUTO_RECURSION(r)  ((r)>AUTO_RECURSION_MAX ? AUTO_RECURSION_MAX : (r))
+#define AUTO_RECURSION(r) ((r) > AUTO_RECURSION_MAX ? AUTO_RECURSION_MAX : (r))
 
 /* Note.
    'stack_level' is stored in 'frame'. To do so we must assume that the level

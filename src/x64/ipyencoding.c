@@ -4,89 +4,105 @@
 
 _Static_assert(_PY_EVAL_EVENTS_MASK == 0xff, "only checks the lowest byte");
 
-Condition eval_breaker_is_set(CompilerState *state) {
-  BEGIN_CODE
-  NEED_CC();
-  MOV_R_O(REG_TRANSIENT_1, REG_X64_RBP, TSTATE_OFFSET);
-  CMP_I8_BO(0, REG_TRANSIENT_1, offsetof(PyThreadState, eval_breaker));
-  END_CODE
-  return CC_NE;
-}
-
-Condition PsycoErr_Occurred(CompilerState *state) {
-  BEGIN_CODE
-  NEED_CC();
-  MOV_R_O(REG_TRANSIENT_1, REG_X64_RBP, TSTATE_OFFSET);
-  CMP_I8_O(0, REG_TRANSIENT_1, offsetof(PyThreadState, current_exception));
-  END_CODE
-  return CC_NE;
-}
-
-void function_return(CompilerState *state, Source retval, long retpos) {
-  int post_return_stack_depth = 0;
-  int pre_return_stack_correction = 0;
-  BEGIN_CODE
-  if (retval != SOURCE_DUMMY)
-    LOAD_REG_FROM(retval, REG_FUNCTIONS_RETURN);
-
-  pre_return_stack_correction = retpos - state->stack_depth;
-  STACK_CORRECTION(pre_return_stack_correction);
-  state->stack_depth += pre_return_stack_correction;
-  post_return_stack_depth = state->stack_depth - sizeof(long);
-  if (post_return_stack_depth >= 0x8000) {
-    POP_R(REG_TRANSIENT_1);
-    STACK_CORRECTION(-post_return_stack_depth);
-    PUSH_R(REG_TRANSIENT_1);
-    state->stack_depth = sizeof(long);
-    RET();
-  } else {
-    RET_N(post_return_stack_depth);
-  }
-  state->stack_depth = 0;
-
-  END_CODE
-}
-
-MachineCode *decref_dealloc_calling(MachineCode *code, CompilerState *state, Register reg) {
-  NEED_CC_REG(reg);
-  CMP_I8_DA(0, reg);
-  BEGIN_SHORT_COND_JUMP(immortal, CC_S); /* as _Py_IsImmortal() */
-  SUB_DA_I8(reg, 1);
-  BEGIN_SHORT_COND_JUMP(still_used, CC_NE); /* NE is the not zero flag */
-  BEGIN_CALL(1);
-  CALL_SET_ARG_FROM_REG(reg, 0);
-  END_CALL_I(_Py_Dealloc);
-  END_SHORT_JUMP(still_used);
-  END_SHORT_JUMP(immortal);
-  return code;
-}
-
-void decref_create_new_ref(CompilerState *state, Value *w) {
-  /* we must Py_INCREF() the object */
-  BEGIN_CODE
-  if (is_compiletime(w->source))
-    INC_KNOWN_OB_REFCNT((PyObject *)CompileTime_Get(w->source)->value);
-  else {
-    /* 'w' is in a register because of write_array_item() */
-    extra_assert(!RUNTIME_REG_IS_NONE(w));
-    INC_OB_REFCNT(RUNTIME_REG(w));
-  }
-  END_CODE
-}
-
-bool decref_create_new_lastref(CompilerState *state, Value *w) {
-  bool could_eat = eat_reference(w);
-  if (!could_eat) {
-    /* in this case we must Py_INCREF() the object */
+Condition
+eval_breaker_is_set(CompilerState *state)
+{
     BEGIN_CODE
-    if (is_compiletime(w->source))
-      INC_KNOWN_OB_REFCNT((PyObject *)CompileTime_Get(w->source)->value);
+    NEED_CC();
+    MOV_R_O(REG_TRANSIENT_1, REG_X64_RBP, TSTATE_OFFSET);
+    CMP_I8_BO(0, REG_TRANSIENT_1, offsetof(PyThreadState, eval_breaker));
+    END_CODE
+    return CC_NE;
+}
+
+Condition
+PsycoErr_Occurred(CompilerState *state)
+{
+    BEGIN_CODE
+    NEED_CC();
+    MOV_R_O(REG_TRANSIENT_1, REG_X64_RBP, TSTATE_OFFSET);
+    CMP_I8_O(0, REG_TRANSIENT_1, offsetof(PyThreadState, current_exception));
+    END_CODE
+    return CC_NE;
+}
+
+void
+function_return(CompilerState *state, Source retval, long retpos)
+{
+    int post_return_stack_depth = 0;
+    int pre_return_stack_correction = 0;
+    BEGIN_CODE
+    if (retval != SOURCE_DUMMY) {
+        LOAD_REG_FROM(retval, REG_FUNCTIONS_RETURN);
+    }
+
+    pre_return_stack_correction = retpos - state->stack_depth;
+    STACK_CORRECTION(pre_return_stack_correction);
+    state->stack_depth += pre_return_stack_correction;
+    post_return_stack_depth = state->stack_depth - sizeof(long);
+    if (post_return_stack_depth >= 0x8000) {
+        POP_R(REG_TRANSIENT_1);
+        STACK_CORRECTION(-post_return_stack_depth);
+        PUSH_R(REG_TRANSIENT_1);
+        state->stack_depth = sizeof(long);
+        RET();
+    }
     else {
-      /* 'w' is in a register because of write_array_item() */
-      extra_assert(!RUNTIME_REG_IS_NONE(w));
-      INC_OB_REFCNT(RUNTIME_REG(w));
+        RET_N(post_return_stack_depth);
+    }
+    state->stack_depth = 0;
+
+    END_CODE
+}
+
+MachineCode *
+decref_dealloc_calling(MachineCode *code, CompilerState *state, Register reg)
+{
+    NEED_CC_REG(reg);
+    CMP_I8_DA(0, reg);
+    BEGIN_SHORT_COND_JUMP(immortal, CC_S); /* as _Py_IsImmortal() */
+    SUB_DA_I8(reg, 1);
+    BEGIN_SHORT_COND_JUMP(still_used, CC_NE); /* NE is the not zero flag */
+    BEGIN_CALL(1);
+    CALL_SET_ARG_FROM_REG(reg, 0);
+    END_CALL_I(_Py_Dealloc);
+    END_SHORT_JUMP(still_used);
+    END_SHORT_JUMP(immortal);
+    return code;
+}
+
+void
+decref_create_new_ref(CompilerState *state, Value *w)
+{
+    /* we must Py_INCREF() the object */
+    BEGIN_CODE
+    if (is_compiletime(w->source)) {
+        INC_KNOWN_OB_REFCNT((PyObject *)CompileTime_Get(w->source)->value);
+    }
+    else {
+        /* 'w' is in a register because of write_array_item() */
+        extra_assert(!RUNTIME_REG_IS_NONE(w));
+        INC_OB_REFCNT(RUNTIME_REG(w));
     }
     END_CODE
-  }
-  return could_eat;
+}
+
+bool
+decref_create_new_lastref(CompilerState *state, Value *w)
+{
+    bool could_eat = eat_reference(w);
+    if (!could_eat) {
+        /* in this case we must Py_INCREF() the object */
+        BEGIN_CODE
+        if (is_compiletime(w->source)) {
+            INC_KNOWN_OB_REFCNT((PyObject *)CompileTime_Get(w->source)->value);
+        }
+        else {
+            /* 'w' is in a register because of write_array_item() */
+            extra_assert(!RUNTIME_REG_IS_NONE(w));
+            INC_OB_REFCNT(RUNTIME_REG(w));
+        }
+        END_CODE
+    }
+    return could_eat;
 }

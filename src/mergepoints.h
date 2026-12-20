@@ -1,10 +1,9 @@
- /***************************************************************/
+/***************************************************************/
 /***                Tables of code merge points                ***/
- /***************************************************************/
+/***************************************************************/
 
 #ifndef _MERGEPOINTS_H
 #define _MERGEPOINTS_H
-
 
 #include "psyco.h"
 #include "dispatcher.h"
@@ -17,8 +16,8 @@
    Such targets are not merge points.
 */
 struct MergePoint_s {
-  int bytecode_position;
-  CompiledVersions versions;
+    int bytecode_position;
+    CompiledVersions versions;
 };
 
 /* 'bytecode_ptr' gives the position of the merge point in the bytecode.
@@ -29,24 +28,23 @@ struct MergePoint_s {
 */
 
 /* Get merge points (cached) */
-PyObject* psyco_get_merge_points(PyCodeObject* co, int module);
+PyObject *psyco_get_merge_points(PyCodeObject *co, int module);
 
 /* Get a pointer to the first MergePoint structure in the array whose
    'bytecode_ptr' is >= position. */
-MergePoint* psyco_next_merge_point(PyObject* mergepoints,
-					      int position);
+MergePoint *psyco_next_merge_point(PyObject *mergepoints, int position);
 
 /* Get a pointer to the very first MergePoint structure in the array */
-MergePoint* psyco_first_merge_point(PyObject* mergepoints);
+MergePoint *psyco_first_merge_point(PyObject *mergepoints);
 
-/* Same as psyco_next_merge_point() but returns NULL if bytecode_ptr!=position */
-MergePoint* psyco_exact_merge_point(PyObject* mergepoints, int position);
+/* Same as psyco_next_merge_point() but returns NULL if
+   bytecode_ptr!=position */
+MergePoint *psyco_exact_merge_point(PyObject *mergepoints, int position);
 
+#define MP_FLAGS_INLINABLE 4    /* function could be inlined             */
+#define MP_FLAGS_MODULE 8       /* can only run as module top-level code */
+#define MP_FLAGS_CONTROLFLOW 16 /* can use early deletion of locals      */
+#define MP_FLAGS_EXTRA (-256)
 
-#define MP_FLAGS_INLINABLE       4   /* function could be inlined             */
-#define MP_FLAGS_MODULE          8   /* can only run as module top-level code */
-#define MP_FLAGS_CONTROLFLOW    16   /* can use early deletion of locals      */
-#define MP_FLAGS_EXTRA       (-256)
-
-int psyco_mp_flags(PyObject* mergepoints);
+int psyco_mp_flags(PyObject *mergepoints);
 #endif /* _MERGEPOINTS_H */

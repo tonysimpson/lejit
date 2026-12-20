@@ -15,15 +15,13 @@
    of values pushed are determined by the saved arguments_count of
    the 'codebuf'.
 */
-PyObject *psyco_processor_run(PyThreadState *tstate,
-                                       CodeBufferObject *codebuf,
-                                       long initial_stack[]);
+PyObject *psyco_processor_run(PyThreadState *tstate, CodeBufferObject *codebuf,
+                              long initial_stack[]);
 
-#define RUN_ARGC(codebuf)                                                      \
-  (\
-   (int)((get_stack_depth(&((CodeBufferObject *)(codebuf))->snapshot) -        \
-          sizeof(long)) /                                                      \
-         sizeof(long)))
+#define RUN_ARGC(codebuf)                                                     \
+    ((int)((get_stack_depth(&((CodeBufferObject *)(codebuf))->snapshot) -     \
+            sizeof(long)) /                                                   \
+           sizeof(long)))
 
 /* check for signed integer multiplication overflow */
 extern char (*psyco_int_mul_ovf)(long a, long b);

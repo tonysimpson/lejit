@@ -2,7 +2,10 @@
 #include "../codegen.h"
 #include "../vcompiler.h"
 
-Value* v_mem_mov(CompilerState *state, Value *v, Value *base, Value *index, long offset, unsigned char scale, bool signed_) {
+Value *
+v_mem_mov(CompilerState *state, Value *v, Value *base, Value *index,
+          long offset, unsigned char scale, bool signed_)
+{
     Register v_reg, base_reg, index_reg;
     Register r;
     long value = 0;
@@ -21,18 +24,22 @@ Value* v_mem_mov(CompilerState *state, Value *v, Value *base, Value *index, long
 
     BEGIN_CODE
     if (v == NULL) {
-        NEED_FREE_REG_COND(v_reg, (v_reg != V_GET_REG(base) && v_reg != V_GET_REG(index)));
+        NEED_FREE_REG_COND(
+            v_reg, (v_reg != V_GET_REG(base) && v_reg != V_GET_REG(index)));
         v = Value_New(RunTime_New(v_reg, false, (signed_) == false));
         REG_NUMBER(state, v_reg) = v;
         read = true;
-    } else {
+    }
+    else {
         if (V_IS_RUNTIME(v)) {
             v_reg = V_GET_REG(v);
             if (v_reg == REG_NONE) {
-                NEED_FREE_REG_COND(v_reg, (v_reg != V_GET_REG(base) && v_reg != V_GET_REG(index)));
+                NEED_FREE_REG_COND(v_reg, (v_reg != V_GET_REG(base) &&
+                                           v_reg != V_GET_REG(index)));
                 RUNTIME_VALUE_FROM_STACK_TO_REG(v, v_reg);
             }
-        } else {
+        }
+        else {
             v_reg = REG_NONE;
             value = V_CT_GET_VALUE(v);
             /*
@@ -40,7 +47,8 @@ Value* v_mem_mov(CompilerState *state, Value *v, Value *base, Value *index, long
              * register first, as x86_64 only allows 32bit signed
              *  extended immediates
              */
-            if(((signed_) && ((value < 0) || (value >= 2147483648))) || (!(signed_) && !FITS_IN_32BITS(value))) {
+            if (((signed_) && ((value < 0) || (value >= 2147483648))) ||
+                (!(signed_) && !FITS_IN_32BITS(value))) {
                 v_reg = REG_TRANSIENT_1;
                 MOV_R_I(v_reg, value);
             }
@@ -49,23 +57,28 @@ Value* v_mem_mov(CompilerState *state, Value *v, Value *base, Value *index, long
     if (V_IS_RUNTIME(base)) {
         base_reg = V_GET_REG(base);
         if (base_reg == REG_NONE) {
-            NEED_FREE_REG_COND(base_reg, (base_reg != V_GET_REG(index) && base_reg != V_GET_REG(v)));
+            NEED_FREE_REG_COND(base_reg, (base_reg != V_GET_REG(index) &&
+                                          base_reg != V_GET_REG(v)));
             RUNTIME_VALUE_FROM_STACK_TO_REG(base, base_reg);
         }
-    } else {
+    }
+    else {
         base_reg = REG_NONE;
         offset_or_address += V_CT_GET_VALUE(base);
     }
     if (index == NULL) {
         index_reg = REG_NONE;
-    } else {
+    }
+    else {
         if (V_IS_RUNTIME(index)) {
             index_reg = V_GET_REG(index);
             if (index_reg == REG_NONE) {
-                NEED_FREE_REG_COND(index_reg, (index_reg != V_GET_REG(base) && index_reg != V_GET_REG(v)));
+                NEED_FREE_REG_COND(index_reg, (index_reg != V_GET_REG(base) &&
+                                               index_reg != V_GET_REG(v)));
                 RUNTIME_VALUE_FROM_STACK_TO_REG(index, index_reg);
             }
-        } else {
+        }
+        else {
             index_reg = REG_NONE;
             offset_or_address += V_CT_GET_VALUE(index) << scale;
         }
@@ -76,26 +89,31 @@ Value* v_mem_mov(CompilerState *state, Value *v, Value *base, Value *index, long
             op_len = 2;
             b1 = 0x0F;
             b2 = (signed_) ? 0xBE : 0xB6;
-        } else if (scale == V_MEM_MOV_SCALE_WORD) {
+        }
+        else if (scale == V_MEM_MOV_SCALE_WORD) {
             rex_w = signed_;
             op_len = 2;
             b1 = 0x0F;
             b2 = (signed_) ? 0xBF : 0xB7;
-        } else if (scale == V_MEM_MOV_SCALE_DWORD) {
-            if(signed_) {
+        }
+        else if (scale == V_MEM_MOV_SCALE_DWORD) {
+            if (signed_) {
                 rex_w = true;
                 op_len = 1;
                 b1 = 0x63;
-            } else {
+            }
+            else {
                 op_len = 1;
                 b1 = 0x8B;
             }
-        } else {
+        }
+        else {
             rex_w = true;
             op_len = 1;
-           b1 = 0x8B;
+            b1 = 0x8B;
         }
-    } else {
+    }
+    else {
         if (v_reg != REG_NONE) {
             /* from register */
             if (scale == V_MEM_MOV_SCALE_BYTE) {
@@ -107,29 +125,36 @@ Value* v_mem_mov(CompilerState *state, Value *v, Value *base, Value *index, long
                 }
                 op_len = 1;
                 b1 = 0x88;
-            } else if (scale == V_MEM_MOV_SCALE_WORD) {
+            }
+            else if (scale == V_MEM_MOV_SCALE_WORD) {
                 op_len = 1;
                 b1 = 0x89;
-            } else if (scale == V_MEM_MOV_SCALE_DWORD) {
+            }
+            else if (scale == V_MEM_MOV_SCALE_DWORD) {
                 op_len = 1;
                 b1 = 0x89;
-            } else {
+            }
+            else {
                 rex_w = true;
                 op_len = 1;
                 b1 = 0x89;
             }
-        } else {
+        }
+        else {
             /* from immediate */
             if (scale == V_MEM_MOV_SCALE_BYTE) {
                 op_len = 1;
                 b1 = 0xC6;
-            } else if (scale == V_MEM_MOV_SCALE_WORD) {
+            }
+            else if (scale == V_MEM_MOV_SCALE_WORD) {
                 op_len = 1;
                 b1 = 0xC7;
-            } else if (scale == V_MEM_MOV_SCALE_DWORD) {
+            }
+            else if (scale == V_MEM_MOV_SCALE_DWORD) {
                 op_len = 1;
                 b1 = 0xC7;
-            } else {
+            }
+            else {
                 rex_w = true;
                 op_len = 1;
                 b1 = 0xC7;
@@ -137,7 +162,8 @@ Value* v_mem_mov(CompilerState *state, Value *v, Value *base, Value *index, long
         }
     }
     store_word = !read && scale == V_MEM_MOV_SCALE_WORD;
-    if (base_reg == REG_NONE && (index_reg != REG_NONE || v_reg == REG_NONE || store_word)) {
+    if (base_reg == REG_NONE &&
+        (index_reg != REG_NONE || v_reg == REG_NONE || store_word)) {
         /* ADDRESS_ENCODING can't do these */
         MOV_R_I(REG_TRANSIENT_2, offset_or_address);
         base_reg = REG_TRANSIENT_2;
@@ -149,22 +175,27 @@ Value* v_mem_mov(CompilerState *state, Value *v, Value *base, Value *index, long
     r = (v_reg != REG_NONE ? v_reg : 0);
     if (base_reg == REG_NONE) {
         ADDRESS_ENCODING(rex_w, op_len, b1, b2, b3, 0, r, offset_or_address);
-    } else if (index_reg == REG_NONE) {
-        OFFSET_ENCODING(false, rex_w, op_len, b1, b2, b3, 0, 0, r, base_reg, offset_or_address);
-    } else {
-        SIB_ENCODING(false, rex_w, op_len, b1, b2, b3, 0, 0, r, base_reg, offset_or_address, index_reg, V_MEM_MOV_SCALE_TO_BYTES(scale));
+    }
+    else if (index_reg == REG_NONE) {
+        OFFSET_ENCODING(false, rex_w, op_len, b1, b2, b3, 0, 0, r, base_reg,
+                        offset_or_address);
+    }
+    else {
+        SIB_ENCODING(false, rex_w, op_len, b1, b2, b3, 0, 0, r, base_reg,
+                     offset_or_address, index_reg,
+                     V_MEM_MOV_SCALE_TO_BYTES(scale));
     }
     if ((!read) && v_reg == REG_NONE) {
         switch (scale) {
-            case V_MEM_MOV_SCALE_BYTE:
-                WRITE_8BIT(value);
-                break;
-            case V_MEM_MOV_SCALE_WORD:
-                WRITE_16BIT(value);
-                break;
-            default: /* both dword and qwords in 32bit range */
-                WRITE_32BIT(value);
-       }
+        case V_MEM_MOV_SCALE_BYTE:
+            WRITE_8BIT(value);
+            break;
+        case V_MEM_MOV_SCALE_WORD:
+            WRITE_16BIT(value);
+            break;
+        default: /* both dword and qwords in 32bit range */
+            WRITE_32BIT(value);
+        }
     }
     END_CODE
     return v;

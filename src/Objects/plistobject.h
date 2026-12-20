@@ -1,43 +1,37 @@
- /***************************************************************/
+/***************************************************************/
 /***            Psyco equivalent of listobject.h               ***/
- /***************************************************************/
+/***************************************************************/
 
 #ifndef _PSY_LISTOBJECT_H
 #define _PSY_LISTOBJECT_H
 
-
 #include "pobject.h"
 #include "pabstract.h"
 
-
-#define LIST_ob_item       FMUT(DEF_FIELD(PyListObject, PyObject**, ob_item, \
-                                          VAR_size))
-#define LIST_TOTAL         FIELDS_TOTAL(LIST_ob_item)
-#define VLIST_ITEMS        LIST_TOTAL
-#define LIST_itemsarray    FMUT(DEF_ARRAY(PyObject*, 0))
-
+#define LIST_ob_item                                                          \
+    FMUT(DEF_FIELD(PyListObject, PyObject **, ob_item, VAR_size))
+#define LIST_TOTAL FIELDS_TOTAL(LIST_ob_item)
+#define VLIST_ITEMS LIST_TOTAL
+#define LIST_itemsarray FMUT(DEF_ARRAY(PyObject *, 0))
 
 /* Warning: only for very short lists! Each new length could
    force a new copy of the whole code to be emitted... */
-#define VLIST_LENGTH_MAX   3
+#define VLIST_LENGTH_MAX 3
 
-
-Value* PsycoList_New(CompilerState* state, int size, Value** source);
-Value* PsycoList_SingletonNew(Value* vitem);
-bool PsycoList_Append(CompilerState* state, Value* v, Value* vitem);
+Value *PsycoList_New(CompilerState *state, int size, Value **source);
+Value *PsycoList_SingletonNew(Value *vitem);
+bool PsycoList_Append(CompilerState *state, Value *v, Value *vitem);
 /*extern Value* psyco_empty_list;*/
 
 /* get the virtual array of items in the list,
    returning the length of the list or -1 if it fails (items not known).
    The items are then found in list->array->items[VLIST+i].
    Never sets a PycException. */
-int PsycoList_Load(Value* list);
+int PsycoList_Load(Value *list);
 
-
-Value* psyco_plist_concat(CompilerState* state, Value* a, Value* b);
+Value *psyco_plist_concat(CompilerState *state, Value *a, Value *b);
 
 /* for piterobject.c */
-Value* plist_item(CompilerState* state, Value* a, Value* i);
-
+Value *plist_item(CompilerState *state, Value *a, Value *i);
 
 #endif /* _PSY_LISTOBJECT_H */

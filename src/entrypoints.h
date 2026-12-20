@@ -13,10 +13,10 @@
    frees the code object, that interpreter's cleanup functions are called
    instead of ours. */
 typedef struct {
-  PyWeakReference weakref;
-  PyObject *merge_points;  /* see mergepoints.h, NULL if not looked for yet */
-  CodeBufferObject *entry; /* the compiled code, NULL if not compiled yet */
-  PyObject *globals;       /* the globals it was compiled for, borrowed */
+    PyWeakReference weakref;
+    PyObject *merge_points; /* see mergepoints.h, NULL if not looked for yet */
+    CodeBufferObject *entry; /* the compiled code, NULL if not compiled yet */
+    PyObject *globals;       /* the globals it was compiled for, borrowed */
 } EntryPoints;
 
 /* Returns NULL if there aren't any */

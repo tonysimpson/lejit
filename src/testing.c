@@ -11,96 +11,111 @@
 
 /* A value, and where the generated code finds it */
 typedef struct {
-  enum { NO_VALUE, KNOWN_WHEN_COMPILING, IN_REGISTER } place;
-  int reg;
-  long value;
+    enum { NO_VALUE, KNOWN_WHEN_COMPILING, IN_REGISTER } place;
+    int reg;
+    long value;
 } TestValue;
 
 typedef struct {
-  CompilerState *state;
-  CodeBufferObject *codebuf;
+    CompilerState *state;
+    CodeBufferObject *codebuf;
 } TestCode;
 
-static TestCode begin_code(void) {
-  TestCode test;
-  MachineCode *limit;
-  test.state = CompilerState_New(0);
-  INIT_PROCESSOR_STATE(test.state);
-  test.state->stack_depth = sizeof(long); /* the return address */
-  test.codebuf = psyco_new_code_buffer(test.state, NULL, &limit);
-  test.state->code = test.codebuf->codestart;
-  test.state->codelimit = limit;
-  return test;
+static TestCode
+begin_code(void)
+{
+    TestCode test;
+    MachineCode *limit;
+    test.state = CompilerState_New(0);
+    INIT_PROCESSOR_STATE(test.state);
+    test.state->stack_depth = sizeof(long); /* the return address */
+    test.codebuf = psyco_new_code_buffer(test.state, NULL, &limit);
+    test.state->code = test.codebuf->codestart;
+    test.state->codelimit = limit;
+    return test;
 }
 
-static Value *new_value(CompilerState *state, TestValue value) {
-  Value *result;
-  if (value.place == NO_VALUE)
-    return NULL;
-  if (value.place == KNOWN_WHEN_COMPILING)
-    return Value_New(CompileTime_New(value.value));
-  BEGIN_CODE
-  LOAD_REG_FROM_IMMED(value.reg, value.value);
-  END_CODE
-  result = Value_New(RunTime_New(value.reg, false, false));
-  REG_NUMBER(state, value.reg) = result;
-  return result;
+static Value *
+new_value(CompilerState *state, TestValue value)
+{
+    Value *result;
+    if (value.place == NO_VALUE) {
+        return NULL;
+    }
+    if (value.place == KNOWN_WHEN_COMPILING) {
+        return Value_New(CompileTime_New(value.value));
+    }
+    BEGIN_CODE
+    LOAD_REG_FROM_IMMED(value.reg, value.value);
+    END_CODE
+    result = Value_New(RunTime_New(value.reg, false, false));
+    REG_NUMBER(state, value.reg) = result;
+    return result;
 }
 
-static long run_code(TestCode test, Value *result) {
-  long returned;
-  function_return(test.state, result ? result->source : SOURCE_DUMMY,
-                  sizeof(long));
-  psyco_shrink_code_buffer(test.codebuf, test.state->code);
-  returned = (long)psyco_processor_run(PyThreadState_Get(),
-                                       test.codebuf, NULL);
-  PyMem_Free(test.state);
-  Py_DECREF(test.codebuf);
-  return returned;
+static long
+run_code(TestCode test, Value *result)
+{
+    long returned;
+    function_return(test.state, result ? result->source : SOURCE_DUMMY,
+                    sizeof(long));
+    psyco_shrink_code_buffer(test.codebuf, test.state->code);
+    returned =
+        (long)psyco_processor_run(PyThreadState_Get(), test.codebuf, NULL);
+    PyMem_Free(test.state);
+    Py_DECREF(test.codebuf);
+    return returned;
 }
 
-Py_EXPORTED_SYMBOL void test_init(void) {
-  codemanager_init();
-  initialize_processor_files();
+Py_EXPORTED_SYMBOL void
+test_init(void)
+{
+    codemanager_init();
+    initialize_processor_files();
 }
 
-Py_EXPORTED_SYMBOL long test_load(TestValue base, TestValue index,
-                                  long offset, int scale, bool is_signed) {
-  TestCode test = begin_code();
-  Value *vbase = new_value(test.state, base);
-  Value *vindex = new_value(test.state, index);
-  return run_code(test, v_mem_mov(test.state, NULL, vbase, vindex, offset, scale,
-                                  is_signed));
+Py_EXPORTED_SYMBOL long
+test_load(TestValue base, TestValue index, long offset, int scale,
+          bool is_signed)
+{
+    TestCode test = begin_code();
+    Value *vbase = new_value(test.state, base);
+    Value *vindex = new_value(test.state, index);
+    return run_code(test, v_mem_mov(test.state, NULL, vbase, vindex, offset,
+                                    scale, is_signed));
 }
 
-Py_EXPORTED_SYMBOL void test_store(TestValue value, TestValue base,
-                                   TestValue index, long offset, int scale,
-                                   bool is_signed) {
-  TestCode test = begin_code();
-  Value *vvalue = new_value(test.state, value);
-  Value *vbase = new_value(test.state, base);
-  Value *vindex = new_value(test.state, index);
-  v_mem_mov(test.state, vvalue, vbase, vindex, offset, scale, is_signed);
-  run_code(test, NULL);
+Py_EXPORTED_SYMBOL void
+test_store(TestValue value, TestValue base, TestValue index, long offset,
+           int scale, bool is_signed)
+{
+    TestCode test = begin_code();
+    Value *vvalue = new_value(test.state, value);
+    Value *vbase = new_value(test.state, base);
+    Value *vindex = new_value(test.state, index);
+    v_mem_mov(test.state, vvalue, vbase, vindex, offset, scale, is_signed);
+    run_code(test, NULL);
 }
 
 /* Returns whether 'value' is zero, by jumping back over 'distance' bytes if it
    is. The jump is written first and made conditional afterwards. */
-Py_EXPORTED_SYMBOL bool test_make_code_conditional(long value, int distance) {
-  TestCode test = begin_code();
-  CompilerState *state = test.state;
-  CompilerState jump = *state;
-  Value *vvalue;
-  MachineCode *is_zero = state->code;
-  Condition condition;
-  function_return(state, CompileTime_New(true), sizeof(long));
+Py_EXPORTED_SYMBOL bool
+test_make_code_conditional(long value, int distance)
+{
+    TestCode test = begin_code();
+    CompilerState *state = test.state;
+    CompilerState jump = *state;
+    Value *vvalue;
+    MachineCode *is_zero = state->code;
+    Condition condition;
+    function_return(state, CompileTime_New(true), sizeof(long));
 
-  test.codebuf->codestart = state->code = is_zero + distance;
-  state->stack_depth = sizeof(long);
-  vvalue = new_value(state, (TestValue){IN_REGISTER, 0, value});
-  condition = integer_cmp_i(state, vvalue, 0, Py_EQ);
-  setup_conditional_code_bounds(state, &jump, condition);
-  conditional_jump_to(&jump, is_zero, CC_ALWAYS_TRUE);
-  make_code_conditional(state, jump.code, condition, NULL);
-  return run_code(test, Value_New(CompileTime_New(false)));
+    test.codebuf->codestart = state->code = is_zero + distance;
+    state->stack_depth = sizeof(long);
+    vvalue = new_value(state, (TestValue){IN_REGISTER, 0, value});
+    condition = integer_cmp_i(state, vvalue, 0, Py_EQ);
+    setup_conditional_code_bounds(state, &jump, condition);
+    conditional_jump_to(&jump, is_zero, CC_ALWAYS_TRUE);
+    make_code_conditional(state, jump.code, condition, NULL);
+    return run_code(test, Value_New(CompileTime_New(false)));
 }

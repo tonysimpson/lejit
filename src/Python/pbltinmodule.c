@@ -8,46 +8,56 @@ static PyCFunction cimpl_len;
 static PyCFunction cimpl_abs;
 static PyCFunction cimpl_divmod;
 
-static Value *pbuiltin_id(CompilerState *state, Value *vself, Value *vobj) {
-  return psyco_generic_call(state, PyLong_FromVoidPtr, CfCommonNewRefPyObject, "v",
-                            vobj);
+static Value *
+pbuiltin_id(CompilerState *state, Value *vself, Value *vobj)
+{
+    return psyco_generic_call(state, PyLong_FromVoidPtr,
+                              CfCommonNewRefPyObject, "v", vobj);
 }
 
-static Value *pbuiltin_len(CompilerState *state, Value *vself, Value *vobj) {
-  Value *result;
-  result = PsycoObject_Size(state, vobj);
-  if (result != NULL)
-    result = PsycoLong_FROM_LONG(state, result);
-  return result;
+static Value *
+pbuiltin_len(CompilerState *state, Value *vself, Value *vobj)
+{
+    Value *result;
+    result = PsycoObject_Size(state, vobj);
+    if (result != NULL) {
+        result = PsycoLong_FROM_LONG(state, result);
+    }
+    return result;
 }
 
-static Value *pbuiltin_abs(CompilerState *state, Value *vself, Value *vobj) {
-  return PsycoNumber_Absolute(state, vobj);
+static Value *
+pbuiltin_abs(CompilerState *state, Value *vself, Value *vobj)
+{
+    return PsycoNumber_Absolute(state, vobj);
 }
 
-static Value *pbuiltin_divmod(CompilerState *state, Value *vself,
-                                Value *vargs) {
-  int tuplesize = PsycoTuple_Load(vargs); /* -1 if unknown */
+static Value *
+pbuiltin_divmod(CompilerState *state, Value *vself, Value *vargs)
+{
+    int tuplesize = PsycoTuple_Load(vargs); /* -1 if unknown */
 
-  if (tuplesize == 2) {
-    return PsycoNumber_Divmod(state, PsycoTuple_GET_ITEM(vargs, 0),
-                              PsycoTuple_GET_ITEM(vargs, 1));
-  }
-  return psyco_generic_call(state, cimpl_divmod, CfCommonNewRefPyObject, "lv",
-                            NULL, vargs);
+    if (tuplesize == 2) {
+        return PsycoNumber_Divmod(state, PsycoTuple_GET_ITEM(vargs, 0),
+                                  PsycoTuple_GET_ITEM(vargs, 1));
+    }
+    return psyco_generic_call(state, cimpl_divmod, CfCommonNewRefPyObject,
+                              "lv", NULL, vargs);
 }
 
 /***************************************************************/
 
-void psyco_bltinmodule_init(void) {
-  PyObject *md = Psyco_DefineMetaModule("__builtin__");
+void
+psyco_bltinmodule_init(void)
+{
+    PyObject *md = Psyco_DefineMetaModule("__builtin__");
 
-#define DEFMETA(name, flags)                                                   \
-  cimpl_##name = Psyco_DefineModuleFn(md, #name, flags, &pbuiltin_##name)
-  DEFMETA(id, METH_O);
-  DEFMETA(len, METH_O);
-  DEFMETA(abs, METH_O);
-  DEFMETA(divmod, METH_VARARGS);
+#define DEFMETA(name, flags)                                                  \
+    cimpl_##name = Psyco_DefineModuleFn(md, #name, flags, &pbuiltin_##name)
+    DEFMETA(id, METH_O);
+    DEFMETA(len, METH_O);
+    DEFMETA(abs, METH_O);
+    DEFMETA(divmod, METH_VARARGS);
 #undef DEFMETA
-  Py_XDECREF(md);
+    Py_XDECREF(md);
 }

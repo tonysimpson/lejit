@@ -76,11 +76,13 @@ Value_FromCondition(CompilerState *state, Condition condition)
             }
         }
         extra_assert(state->ccregs[index] == NULL);
-        result = Value_New(VirtualTime_New(cc_functions_table + (int)condition));
+        result =
+            Value_New(VirtualTime_New(cc_functions_table + (int)condition));
         state->ccregs[index] = result;
     }
-    else
+    else {
         result = Value_New(CompileTime_New(condition == CC_ALWAYS_TRUE));
+    }
     return result;
 }
 
@@ -161,12 +163,11 @@ psyco_vsource_is_promotion(VirtualTimeSource source)
 /***   Calling C functions                                     ***/
 
 /* implemented in iencoding.c */
-Value *
-compile_time_call(CompilerState *state, void *c_function, int flags, int arg_count,
-                  char argtags[], long args[]);
-Value *
-run_time_call(CompilerState *state, void *c_function, int flags, int arg_count,
-              char argtags[], long args[], int total_output_array_size);
+Value *compile_time_call(CompilerState *state, void *c_function, int flags,
+                         int arg_count, char argtags[], long args[]);
+Value *run_time_call(CompilerState *state, void *c_function, int flags,
+                     int arg_count, char argtags[], long args[],
+                     int total_output_array_size);
 
 #define MAX_ARGUMENTS_COUNT 7
 
@@ -195,64 +196,65 @@ psyco_generic_call(CompilerState *state, void *c_function, int flags,
         tag = arguments[count];
 
         switch (tag) {
-            case 'l':
-                break;
-            case 'd':
-                value = (Value *)arg;
-                if (!Value_Compute(value, state))
-                    return NULL;
-                if (!is_compiletime(value->source)) {
-                    flags &= ~CfPure;
-                }
-                else {
-                    /* compile-time: get the value */
-                    arg = CompileTime_Get(value->source)->value;
-                    tag = 'D';
-                }
-                break;
-            case 'v':
-                /* Compute all values first */
-                value = (Value *)arg;
-                if (!Value_Compute(value, state))
-                    return NULL;
-                if (!is_compiletime(value->source)) {
-                    flags &= ~CfPure;
-                }
-                else {
-                    /* compile-time: get the value */
-                    arg = CompileTime_Get(value->source)->value;
-                    tag = 'l';
-                }
-                break;
-            case 'r':
-                /* Push by-reference values in the stack now */
-                value = (Value *)arg;
-                extra_assert(is_runtime(value->source));
-                if (getstack(value->source) == RunTime_StackNone) {
-                    Register reg = getreg(value->source);
-                    if (reg == REG_NONE) {
-                        /* for undefined sources, pushing
-                           just any register will be fine */
-                        reg = REG_TRANSIENT_1;
-                    }
-                    BEGIN_CODE
-                    SAVE_REG_VALUE(value, reg);
-                    END_CODE
-                }
-                arg = RunTime_NewStack(getstack(value->source), false, false);
-                has_refs = true;
+        case 'l':
+            break;
+        case 'd':
+            value = (Value *)arg;
+            if (!Value_Compute(value, state)) {
+                return NULL;
+            }
+            if (!is_compiletime(value->source)) {
                 flags &= ~CfPure;
-                break;
-            case 'a':
-            case 'A':
-                has_refs = true;
-                totalstackspace +=
-                    sizeof(long) * ((ValueArray *)arg)->count;
-                break;
-            default:
-                Py_FatalError(
-                    "unknown character argument in"
-                    " psyco_generic_call()");
+            }
+            else {
+                /* compile-time: get the value */
+                arg = CompileTime_Get(value->source)->value;
+                tag = 'D';
+            }
+            break;
+        case 'v':
+            /* Compute all values first */
+            value = (Value *)arg;
+            if (!Value_Compute(value, state)) {
+                return NULL;
+            }
+            if (!is_compiletime(value->source)) {
+                flags &= ~CfPure;
+            }
+            else {
+                /* compile-time: get the value */
+                arg = CompileTime_Get(value->source)->value;
+                tag = 'l';
+            }
+            break;
+        case 'r':
+            /* Push by-reference values in the stack now */
+            value = (Value *)arg;
+            extra_assert(is_runtime(value->source));
+            if (getstack(value->source) == RunTime_StackNone) {
+                Register reg = getreg(value->source);
+                if (reg == REG_NONE) {
+                    /* for undefined sources, pushing
+                       just any register will be fine */
+                    reg = REG_TRANSIENT_1;
+                }
+                BEGIN_CODE
+                SAVE_REG_VALUE(value, reg);
+                END_CODE
+            }
+            arg = RunTime_NewStack(getstack(value->source), false, false);
+            has_refs = true;
+            flags &= ~CfPure;
+            break;
+        case 'a':
+        case 'A':
+            has_refs = true;
+            totalstackspace += sizeof(long) * ((ValueArray *)arg)->count;
+            break;
+        default:
+            Py_FatalError(
+                "unknown character argument in"
+                " psyco_generic_call()");
         }
         args[count] = arg;
         argtags[count] = tag;
@@ -321,8 +323,8 @@ psyco_generic_call(CompilerState *state, void *c_function, int flags,
 /***   Emit common instructions                                ***/
 
 /* forward */
-static Condition
-int_cmp_i(CompilerState *state, Value *rt1, long immed2, int py_op);
+static Condition int_cmp_i(CompilerState *state, Value *rt1, long immed2,
+                           int py_op);
 
 Condition
 integer_non_null(CompilerState *state, Value *value)
@@ -331,16 +333,20 @@ integer_non_null(CompilerState *state, Value *value)
 
     if (is_virtualtime(value->source)) {
         result = psyco_vsource_cc(value->source);
-        if (result != CC_ALWAYS_FALSE)
+        if (result != CC_ALWAYS_FALSE) {
             return result;
-        if (!Value_Compute(value, state))
+        }
+        if (!Value_Compute(value, state)) {
             return CC_ERROR;
+        }
     }
     if (is_compiletime(value->source)) {
-        if (CompileTime_Get(value->source)->value != 0)
+        if (CompileTime_Get(value->source)->value != 0) {
             return CC_ALWAYS_TRUE;
-        else
+        }
+        else {
             return CC_ALWAYS_FALSE;
+        }
     }
     BEGIN_CODE
     CHECK_NONZERO_FROM_RT(value->source, result);
@@ -353,8 +359,9 @@ integer_NON_NULL(CompilerState *state, Value *value)
 {
     Condition result;
 
-    if (value == NULL)
+    if (value == NULL) {
         return CC_ERROR;
+    }
 
     result = integer_non_null(state, value);
 
@@ -375,20 +382,20 @@ integer_NON_NULL(CompilerState *state, Value *value)
     return result;
 }
 
-#define GENERIC_BINARY_HEADER                             \
-    if (!Value_Compute(v2, state) || !Value_Compute(v1, state)) \
+#define GENERIC_BINARY_HEADER                                                 \
+    if (!Value_Compute(v2, state) || !Value_Compute(v1, state))               \
     return NULL
 
-#define GENERIC_BINARY_HEADER_i \
-    if (!Value_Compute(v1, state)) \
+#define GENERIC_BINARY_HEADER_i                                               \
+    if (!Value_Compute(v1, state))                                            \
     return NULL
 
-#define GENERIC_BINARY_CT_CT(c_code)                                \
-    if (is_compiletime(v1->source) && is_compiletime(v2->source)) { \
-        long a = CompileTime_Get(v1->source)->value;                \
-        long b = CompileTime_Get(v2->source)->value;                \
-        long c = (c_code);                                          \
-        return Value_New(CompileTime_New(c));                       \
+#define GENERIC_BINARY_CT_CT(c_code)                                          \
+    if (is_compiletime(v1->source) && is_compiletime(v2->source)) {           \
+        long a = CompileTime_Get(v1->source)->value;                          \
+        long b = CompileTime_Get(v2->source)->value;                          \
+        long c = (c_code);                                                    \
+        return Value_New(CompileTime_New(c));                                 \
     }
 
 Value *
@@ -405,12 +412,14 @@ integer_add(CompilerState *state, Value *v1, Value *v2, bool ovf)
         if (is_compiletime(v2->source)) {
             long b = CompileTime_Get(v2->source)->value;
             long c = a + b;
-            if (ovf && (c ^ a) < 0 && (c ^ b) < 0)
+            if (ovf && (c ^ a) < 0 && (c ^ b) < 0) {
                 return NULL; /* overflow */
+            }
             return Value_New(CompileTime_New(c));
         }
-        if (!ovf)
+        if (!ovf) {
             return bint_add_i(state, v2, a, false);
+        }
     }
     else if (is_compiletime(v2->source)) {
         long b = CompileTime_Get(v2->source)->value;
@@ -419,8 +428,9 @@ integer_add(CompilerState *state, Value *v1, Value *v2, bool ovf)
             Value_Incref(v1);
             return v1;
         }
-        if (!ovf)
+        if (!ovf) {
             return bint_add_i(state, v1, b, false);
+        }
     }
     return BINARY_INSTR_ADD(
         ovf, ovf && is_nonneg(v1->source) && is_nonneg(v2->source));
@@ -453,8 +463,9 @@ integer_sub(CompilerState *state, Value *v1, Value *v2, bool ovf)
         if (is_compiletime(v2->source)) {
             long b = CompileTime_Get(v2->source)->value;
             long c = a - b;
-            if (ovf && (c ^ a) < 0 && (c ^ ~b) < 0)
+            if (ovf && (c ^ a) < 0 && (c ^ ~b) < 0) {
                 return NULL; /* overflow */
+            }
             return Value_New(CompileTime_New(c));
         }
     }
@@ -465,8 +476,9 @@ integer_sub(CompilerState *state, Value *v1, Value *v2, bool ovf)
             Value_Incref(v1);
             return v1;
         }
-        if (!ovf)
+        if (!ovf) {
             return bint_add_i(state, v1, -b, false);
+        }
     }
     return BINARY_INSTR_SUB(ovf, false);
 }
@@ -502,11 +514,11 @@ static Value *
 int_mul_i(CompilerState *state, Value *v1, long value2, bool ovf)
 {
     switch (value2) {
-        case 0:
-            return Value_New(CompileTime_New(0));
-        case 1:
-            Value_Incref(v1);
-            return v1;
+    case 0:
+        return Value_New(CompileTime_New(0));
+    case 1:
+        Value_Incref(v1);
+        return v1;
     }
     if (((value2 - 1) & value2) == 0 && value2 >= 0 && !ovf) {
         /* value2 is a power of two */
@@ -527,8 +539,9 @@ integer_mul(CompilerState *state, Value *v1, Value *v2, bool ovf)
             long b = CompileTime_Get(v2->source)->value;
             /* unlike Python, we use a function written in assembly
                to perform the product overflow checking */
-            if (ovf && psyco_int_mul_ovf(a, b))
+            if (ovf && psyco_int_mul_ovf(a, b)) {
                 return NULL; /* overflow */
+            }
             return Value_New(CompileTime_New(a * b));
         }
         return int_mul_i(state, v2, a, ovf);
@@ -557,17 +570,20 @@ integer_lshift(CompilerState *state, Value *v1, Value *v2)
 {
     Condition condition;
     GENERIC_BINARY_HEADER;
-    if (is_compiletime(v2->source))
+    if (is_compiletime(v2->source)) {
         return integer_lshift_i(state, v1, CompileTime_Get(v2->source)->value);
+    }
 
     condition = int_cmp_i(state, v2, LONG_BIT, Py_GE | COMPARE_UNSIGNED);
-    if (condition == CC_ERROR)
+    if (condition == CC_ERROR) {
         return NULL;
+    }
 
     if (runtime_condition_f(state, condition)) {
         condition = int_cmp_i(state, v2, 0, Py_LT);
-        if (condition == CC_ERROR)
+        if (condition == CC_ERROR) {
             return NULL;
+        }
         if (runtime_condition_f(state, condition)) {
             PycException_SetString(state, PyExc_ValueError,
                                    "negative shift count");
@@ -587,38 +603,44 @@ integer_lshift_i(CompilerState *state, Value *v1, long counter)
             long c = CompileTime_Get(v1->source)->value << counter;
             return Value_New(CompileTime_New(c));
         }
-        else
+        else {
             return bint_lshift_i(state, v1, counter);
+        }
     }
     else if (counter == 0) {
         Value_Incref(v1);
         return v1;
     }
-    else if (counter >= LONG_BIT)
+    else if (counter >= LONG_BIT) {
         return Value_New(CompileTime_New(0));
+    }
     else {
-        PycException_SetString(state, PyExc_ValueError, "negative shift count");
+        PycException_SetString(state, PyExc_ValueError,
+                               "negative shift count");
         return NULL;
     }
 }
 
 /* signed */
-    Value *
-    integer_rshift(CompilerState *state, Value *v1, Value *v2)
+Value *
+integer_rshift(CompilerState *state, Value *v1, Value *v2)
 {
     Condition condition;
     GENERIC_BINARY_HEADER;
-    if (is_compiletime(v2->source))
+    if (is_compiletime(v2->source)) {
         return integer_rshift_i(state, v1, CompileTime_Get(v2->source)->value);
+    }
 
     condition = int_cmp_i(state, v2, LONG_BIT, Py_GE | COMPARE_UNSIGNED);
-    if (condition == CC_ERROR)
+    if (condition == CC_ERROR) {
         return NULL;
+    }
 
     if (runtime_condition_f(state, condition)) {
         condition = int_cmp_i(state, v2, 0, Py_LT);
-        if (condition == CC_ERROR)
+        if (condition == CC_ERROR) {
             return NULL;
+        }
         if (runtime_condition_f(state, condition)) {
             PycException_SetString(state, PyExc_ValueError,
                                    "negative shift count");
@@ -630,13 +652,14 @@ integer_lshift_i(CompilerState *state, Value *v1, long counter)
 }
 
 /* signed */
-    Value *
-    integer_rshift_i(CompilerState *state, Value *v1, long counter)
+Value *
+integer_rshift_i(CompilerState *state, Value *v1, long counter)
 {
     GENERIC_BINARY_HEADER_i;
     if (counter >= LONG_BIT - 1) {
-        if (is_nonneg(v1->source))
+        if (is_nonneg(v1->source)) {
             return Value_New(CompileTime_New(0));
+        }
         counter = LONG_BIT - 1;
     }
     if (counter > 0) {
@@ -644,15 +667,17 @@ integer_lshift_i(CompilerState *state, Value *v1, long counter)
             long c = ((long)(CompileTime_Get(v1->source)->value)) >> counter;
             return Value_New(CompileTime_New(c));
         }
-        else
+        else {
             return bint_rshift_i(state, v1, counter);
+        }
     }
     else if (counter == 0) {
         Value_Incref(v1);
         return v1;
     }
     else {
-        PycException_SetString(state, PyExc_ValueError, "negative shift count");
+        PycException_SetString(state, PyExc_ValueError,
+                               "negative shift count");
         return NULL;
     }
 }
@@ -667,17 +692,20 @@ integer_urshift_i(CompilerState *state, Value *v1, long counter)
                      counter;
             return Value_New(CompileTime_New(c));
         }
-        else
+        else {
             return bint_urshift_i(state, v1, counter);
+        }
     }
     else if (counter == 0) {
         Value_Incref(v1);
         return v1;
     }
-    else if (counter >= LONG_BIT)
+    else if (counter >= LONG_BIT) {
         return Value_New(CompileTime_New(0));
+    }
     else {
-        PycException_SetString(state, PyExc_ValueError, "negative shift count");
+        PycException_SetString(state, PyExc_ValueError,
+                               "negative shift count");
         return NULL;
     }
 }
@@ -695,17 +723,17 @@ integer_urshift_i(CompilerState *state, Value *v1, long counter)
 /*   XXX implement me */
 /* } */
 
-#define GENERIC_UNARY_HEADER    \
-    if (!Value_Compute(v1, state)) \
+#define GENERIC_UNARY_HEADER                                                  \
+    if (!Value_Compute(v1, state))                                            \
         return NULL;
 
-#define GENERIC_UNARY_CT(c_code, ovf, c_ovf)         \
-    if (is_compiletime(v1->source)) {                \
-        long a = CompileTime_Get(v1->source)->value; \
-        long c = (c_code);                           \
-        if ((ovf) && (c_ovf))                        \
-            return NULL;                             \
-        return Value_New(CompileTime_New(c));        \
+#define GENERIC_UNARY_CT(c_code, ovf, c_ovf)                                  \
+    if (is_compiletime(v1->source)) {                                         \
+        long a = CompileTime_Get(v1->source)->value;                          \
+        long c = (c_code);                                                    \
+        if ((ovf) && (c_ovf))                                                 \
+            return NULL;                                                      \
+        return Value_New(CompileTime_New(c));                                 \
     }
 
 Value *
@@ -741,36 +769,36 @@ static Condition
 immediate_compare(long a, long b, int base_py_op)
 {
     switch (base_py_op) {
-        case Py_LT:
-            return a < b ? CC_ALWAYS_TRUE : CC_ALWAYS_FALSE;
-        case Py_LE:
-            return a <= b ? CC_ALWAYS_TRUE : CC_ALWAYS_FALSE;
-        case Py_EQ | COMPARE_UNSIGNED:
-        case Py_EQ:
-            return a == b ? CC_ALWAYS_TRUE : CC_ALWAYS_FALSE;
-        case Py_NE | COMPARE_UNSIGNED:
-        case Py_NE:
-            return a != b ? CC_ALWAYS_TRUE : CC_ALWAYS_FALSE;
-        case Py_GT:
-            return a > b ? CC_ALWAYS_TRUE : CC_ALWAYS_FALSE;
-        case Py_GE:
-            return a >= b ? CC_ALWAYS_TRUE : CC_ALWAYS_FALSE;
+    case Py_LT:
+        return a < b ? CC_ALWAYS_TRUE : CC_ALWAYS_FALSE;
+    case Py_LE:
+        return a <= b ? CC_ALWAYS_TRUE : CC_ALWAYS_FALSE;
+    case Py_EQ | COMPARE_UNSIGNED:
+    case Py_EQ:
+        return a == b ? CC_ALWAYS_TRUE : CC_ALWAYS_FALSE;
+    case Py_NE | COMPARE_UNSIGNED:
+    case Py_NE:
+        return a != b ? CC_ALWAYS_TRUE : CC_ALWAYS_FALSE;
+    case Py_GT:
+        return a > b ? CC_ALWAYS_TRUE : CC_ALWAYS_FALSE;
+    case Py_GE:
+        return a >= b ? CC_ALWAYS_TRUE : CC_ALWAYS_FALSE;
 
-        case Py_LT | COMPARE_UNSIGNED:
-            return ((unsigned long)a) < ((unsigned long)b) ? CC_ALWAYS_TRUE
-                                                           : CC_ALWAYS_FALSE;
-        case Py_LE | COMPARE_UNSIGNED:
-            return ((unsigned long)a) <= ((unsigned long)b) ? CC_ALWAYS_TRUE
-                                                            : CC_ALWAYS_FALSE;
-        case Py_GT | COMPARE_UNSIGNED:
-            return ((unsigned long)a) > ((unsigned long)b) ? CC_ALWAYS_TRUE
-                                                           : CC_ALWAYS_FALSE;
-        case Py_GE | COMPARE_UNSIGNED:
-            return ((unsigned long)a) >= ((unsigned long)b) ? CC_ALWAYS_TRUE
-                                                            : CC_ALWAYS_FALSE;
-        default:
-            Py_FatalError("immediate_compare(): bad py_op");
-            return CC_ERROR;
+    case Py_LT | COMPARE_UNSIGNED:
+        return ((unsigned long)a) < ((unsigned long)b) ? CC_ALWAYS_TRUE
+                                                       : CC_ALWAYS_FALSE;
+    case Py_LE | COMPARE_UNSIGNED:
+        return ((unsigned long)a) <= ((unsigned long)b) ? CC_ALWAYS_TRUE
+                                                        : CC_ALWAYS_FALSE;
+    case Py_GT | COMPARE_UNSIGNED:
+        return ((unsigned long)a) > ((unsigned long)b) ? CC_ALWAYS_TRUE
+                                                       : CC_ALWAYS_FALSE;
+    case Py_GE | COMPARE_UNSIGNED:
+        return ((unsigned long)a) >= ((unsigned long)b) ? CC_ALWAYS_TRUE
+                                                        : CC_ALWAYS_FALSE;
+    default:
+        Py_FatalError("immediate_compare(): bad py_op");
+        return CC_ERROR;
     }
 }
 
@@ -781,58 +809,61 @@ int_cmp_i(CompilerState *state, Value *rt1, long immed2, int py_op)
     extra_assert(is_runtime(rt1->source));
     /* detect easy cases */
     if (immed2 == 0) {
-        if (is_rtnonneg(rt1->source)) /* if we know that rt1>=0 */
+        if (is_rtnonneg(rt1->source)) { /* if we know that rt1>=0 */
             switch (base_py_op) {
-                case Py_LT: /* rt1 < 0 */
-                    return CC_ALWAYS_FALSE;
-                case Py_GE: /* rt1 >= 0 */
-                    return CC_ALWAYS_TRUE;
-                default:; /* pass */
-            }
-        switch (base_py_op) {
-            case Py_LT | COMPARE_UNSIGNED: /* (unsigned) rt1 < 0 */
+            case Py_LT: /* rt1 < 0 */
                 return CC_ALWAYS_FALSE;
-            case Py_GE | COMPARE_UNSIGNED: /* (unsigned) rt1 >= 0 */
+            case Py_GE: /* rt1 >= 0 */
                 return CC_ALWAYS_TRUE;
             default:; /* pass */
+            }
+        }
+        switch (base_py_op) {
+        case Py_LT | COMPARE_UNSIGNED: /* (unsigned) rt1 < 0 */
+            return CC_ALWAYS_FALSE;
+        case Py_GE | COMPARE_UNSIGNED: /* (unsigned) rt1 >= 0 */
+            return CC_ALWAYS_TRUE;
+        default:; /* pass */
         }
     }
     else if (immed2 < 0) {
         if (is_rtnonneg(rt1->source)) /* rt1>=0 && immed2<0 */
         {
             switch (base_py_op) {
-                case Py_EQ:                    /* rt1 == immed2 */
-                case Py_LT:                    /* rt1 <  immed2 */
-                case Py_LE:                    /* rt1 <= immed2 */
-                case Py_GT | COMPARE_UNSIGNED: /* (unsigned) rt1 >  immed2 */
-                case Py_GE | COMPARE_UNSIGNED: /* (unsigned) rt1 >= immed2 */
-                    return CC_ALWAYS_FALSE;
-                case Py_NE:                    /* rt1 != immed2 */
-                case Py_GE:                    /* rt1 >= immed2 */
-                case Py_GT:                    /* rt1 >  immed2 */
-                case Py_LE | COMPARE_UNSIGNED: /* (unsigned) rt1 <= immed2 */
-                case Py_LT | COMPARE_UNSIGNED: /* (unsigned) rt1 <  immed2 */
-                    return CC_ALWAYS_TRUE;
-                default:; /* pass */
+            case Py_EQ:                    /* rt1 == immed2 */
+            case Py_LT:                    /* rt1 <  immed2 */
+            case Py_LE:                    /* rt1 <= immed2 */
+            case Py_GT | COMPARE_UNSIGNED: /* (unsigned) rt1 >  immed2 */
+            case Py_GE | COMPARE_UNSIGNED: /* (unsigned) rt1 >= immed2 */
+                return CC_ALWAYS_FALSE;
+            case Py_NE:                    /* rt1 != immed2 */
+            case Py_GE:                    /* rt1 >= immed2 */
+            case Py_GT:                    /* rt1 >  immed2 */
+            case Py_LE | COMPARE_UNSIGNED: /* (unsigned) rt1 <= immed2 */
+            case Py_LT | COMPARE_UNSIGNED: /* (unsigned) rt1 <  immed2 */
+                return CC_ALWAYS_TRUE;
+            default:; /* pass */
             }
         }
         if (immed2 == LONG_MIN) {
             switch (base_py_op) {
-                case Py_LT: /* rt1 <  LONG_MIN */
+            case Py_LT: /* rt1 <  LONG_MIN */
+                return CC_ALWAYS_FALSE;
+            case Py_GE: /* rt1 >= LONG_MIN */
+                return CC_ALWAYS_TRUE;
+            case Py_EQ: /* rt1 == LONG_MIN */
+            case Py_LE: /* rt1 <= LONG_MIN */
+                if (py_op & CHEAT_MAXINT) {
                     return CC_ALWAYS_FALSE;
-                case Py_GE: /* rt1 >= LONG_MIN */
+                }
+                break;
+            case Py_NE: /* rt1 != LONG_MIN */
+            case Py_GT: /* rt1 >  LONG_MIN */
+                if (py_op & CHEAT_MAXINT) {
                     return CC_ALWAYS_TRUE;
-                case Py_EQ: /* rt1 == LONG_MIN */
-                case Py_LE: /* rt1 <= LONG_MIN */
-                    if (py_op & CHEAT_MAXINT)
-                        return CC_ALWAYS_FALSE;
-                    break;
-                case Py_NE: /* rt1 != LONG_MIN */
-                case Py_GT: /* rt1 >  LONG_MIN */
-                    if (py_op & CHEAT_MAXINT)
-                        return CC_ALWAYS_TRUE;
-                    break;
-                default:; /* pass */
+                }
+                break;
+            default:; /* pass */
             }
         }
     }
@@ -840,37 +871,41 @@ int_cmp_i(CompilerState *state, Value *rt1, long immed2, int py_op)
         if (is_rtnonneg(rt1->source)) /* if we know that rt1>=0 */
         {
             switch (base_py_op) {
-                case Py_GT | COMPARE_UNSIGNED: /* (unsigned) rt1 >  LONG_MAX */
+            case Py_GT | COMPARE_UNSIGNED: /* (unsigned) rt1 >  LONG_MAX */
+                return CC_ALWAYS_FALSE;
+            case Py_LE | COMPARE_UNSIGNED: /* (unsigned) rt1 <= LONG_MAX */
+                return CC_ALWAYS_TRUE;
+            case Py_GE | COMPARE_UNSIGNED: /* (unsigned) rt1 >= LONG_MAX */
+                if (py_op & CHEAT_MAXINT) {
                     return CC_ALWAYS_FALSE;
-                case Py_LE | COMPARE_UNSIGNED: /* (unsigned) rt1 <= LONG_MAX */
+                }
+                break;
+            case Py_LT | COMPARE_UNSIGNED: /* (unsigned) rt1 <  LONG_MAX */
+                if (py_op & CHEAT_MAXINT) {
                     return CC_ALWAYS_TRUE;
-                case Py_GE | COMPARE_UNSIGNED: /* (unsigned) rt1 >= LONG_MAX */
-                    if (py_op & CHEAT_MAXINT)
-                        return CC_ALWAYS_FALSE;
-                    break;
-                case Py_LT | COMPARE_UNSIGNED: /* (unsigned) rt1 <  LONG_MAX */
-                    if (py_op & CHEAT_MAXINT)
-                        return CC_ALWAYS_TRUE;
-                    break;
-                default:; /* pass */
+                }
+                break;
+            default:; /* pass */
             }
         }
         switch (base_py_op) {
-            case Py_LE: /* rt1 <= LONG_MAX */
-                return CC_ALWAYS_TRUE;
-            case Py_GT: /* rt1 >  LONG_MAX */
+        case Py_LE: /* rt1 <= LONG_MAX */
+            return CC_ALWAYS_TRUE;
+        case Py_GT: /* rt1 >  LONG_MAX */
+            return CC_ALWAYS_FALSE;
+        case Py_EQ: /* rt1 == LONG_MAX */
+        case Py_GE: /* rt1 >= LONG_MAX */
+            if (py_op & CHEAT_MAXINT) {
                 return CC_ALWAYS_FALSE;
-            case Py_EQ: /* rt1 == LONG_MAX */
-            case Py_GE: /* rt1 >= LONG_MAX */
-                if (py_op & CHEAT_MAXINT)
-                    return CC_ALWAYS_FALSE;
-                break;
-            case Py_NE: /* rt1 != LONG_MAX */
-            case Py_LT: /* rt1 <  LONG_MAX */
-                if (py_op & CHEAT_MAXINT)
-                    return CC_ALWAYS_TRUE;
-                break;
-            default:; /* pass */
+            }
+            break;
+        case Py_NE: /* rt1 != LONG_MAX */
+        case Py_LT: /* rt1 <  LONG_MAX */
+            if (py_op & CHEAT_MAXINT) {
+                return CC_ALWAYS_TRUE;
+            }
+            break;
+        default:; /* pass */
         }
     }
     /* end of easy cases */
@@ -892,25 +927,27 @@ integer_cmp(CompilerState *state, Value *v1, Value *v2, int py_op)
 {
     int base_py_op = py_op & COMPARE_OP_MASK;
 
-    if (Value_KnownEqual(v1, v2))
+    if (Value_KnownEqual(v1, v2)) {
         goto same_source;
+    }
 
-    if (!Value_Compute(v1, state) || !Value_Compute(v2, state))
+    if (!Value_Compute(v1, state) || !Value_Compute(v2, state)) {
         return CC_ERROR;
+    }
 
     if (Value_KnownEqual(v1, v2)) {
     same_source:
         /* comparing equal sources */
         switch (base_py_op) {
-            case Py_LE:
-            case Py_EQ:
-            case Py_GE:
-                return CC_ALWAYS_TRUE;
-            default:
-                return CC_ALWAYS_FALSE;
+        case Py_LE:
+        case Py_EQ:
+        case Py_GE:
+            return CC_ALWAYS_TRUE;
+        default:
+            return CC_ALWAYS_FALSE;
         }
     }
-    if (is_compiletime(v1->source))
+    if (is_compiletime(v1->source)) {
         if (is_compiletime(v2->source)) {
             long a = CompileTime_Get(v1->source)->value;
             long b = CompileTime_Get(v2->source)->value;
@@ -924,6 +961,7 @@ integer_cmp(CompilerState *state, Value *v1, Value *v2, int py_op)
             return int_cmp_i(state, v2, CompileTime_Get(v1->source)->value,
                              py_op);
         }
+    }
     else if (is_compiletime(v2->source)) {
         return int_cmp_i(state, v1, CompileTime_Get(v2->source)->value, py_op);
     }
@@ -935,15 +973,17 @@ integer_cmp(CompilerState *state, Value *v1, Value *v2, int py_op)
 Condition
 integer_cmp_i(CompilerState *state, Value *v1, long value2, int py_op)
 {
-    if (!Value_Compute(v1, state))
+    if (!Value_Compute(v1, state)) {
         return CC_ERROR;
+    }
 
     if (is_compiletime(v1->source)) {
         long a = CompileTime_Get(v1->source)->value;
         return immediate_compare(a, value2, py_op);
     }
-    else
+    else {
         return int_cmp_i(state, v1, value2, py_op);
+    }
 }
 
 Value *
@@ -951,14 +991,14 @@ integer_conditional(CompilerState *state, Condition condition, long immed_true,
                     long immed_false)
 {
     switch ((int)condition) {
-        case (int)CC_ALWAYS_FALSE:
-            return Value_New(CompileTime_New(immed_false));
+    case (int)CC_ALWAYS_FALSE:
+        return Value_New(CompileTime_New(immed_false));
 
-        case (int)CC_ALWAYS_TRUE:
-            return Value_New(CompileTime_New(immed_true));
+    case (int)CC_ALWAYS_TRUE:
+        return Value_New(CompileTime_New(immed_true));
 
-        default:
-            return BINARY_INSTR_COND(condition, immed_true, immed_false);
+    default:
+        return BINARY_INSTR_COND(condition, immed_true, immed_false);
     }
 }
 

@@ -48,27 +48,29 @@ int le_eval_hook_init(void);       /* eval_hook.c */
 void codemanager_init();           /* codemanager.c */
 void entrypoints_init(void);       /* entrypoints.c */
 
-static inline void initialize_all_files(void) {
-  initialize_processor_files();
-  psyco_compiler_init();    /* vcompiler.c */
-  psyco_codegen_init();     /* codegen.c */
-  psyco_pycompiler_init();  /* Python/pycompiler.c */
-  psyco_bltinmodule_init(); /* Python/pbltinmodule.c */
-  psy_object_init();        /* Objects/pobject.c */
-  psy_classobject_init();   /* Objects/pclassobject.c */
-  psy_descrobject_init();   /* Objects/pdescrobject.c */
-  psy_dictobject_init();    /* Objects/pdictobject.c */
-  psy_floatobject_init();   /* Objects/pfloatobject.c */
-  psy_funcobject_init();    /* Objects/pfuncobject.c */
-  psy_iterobject_init();    /* Objects/piterobject.c */
-  psy_listobject_init();    /* Objects/plistobject.c */
-  psy_longobject_init();    /* Objects/plongobject.c */
-  psy_methodobject_init();  /* Objects/pmethodobject.c */
-  psy_tupleobject_init();   /* Objects/ptupleobject.c */
-  psyco_initmath();         /* Modules/pmath.c */
-  codemanager_init();       /* codemanager.c */
-  entrypoints_init();       /* entrypoints.c */
-  le_eval_hook_init();      /* eval_hook.c */
+static inline void
+initialize_all_files(void)
+{
+    initialize_processor_files();
+    psyco_compiler_init();    /* vcompiler.c */
+    psyco_codegen_init();     /* codegen.c */
+    psyco_pycompiler_init();  /* Python/pycompiler.c */
+    psyco_bltinmodule_init(); /* Python/pbltinmodule.c */
+    psy_object_init();        /* Objects/pobject.c */
+    psy_classobject_init();   /* Objects/pclassobject.c */
+    psy_descrobject_init();   /* Objects/pdescrobject.c */
+    psy_dictobject_init();    /* Objects/pdictobject.c */
+    psy_floatobject_init();   /* Objects/pfloatobject.c */
+    psy_funcobject_init();    /* Objects/pfuncobject.c */
+    psy_iterobject_init();    /* Objects/piterobject.c */
+    psy_listobject_init();    /* Objects/plistobject.c */
+    psy_longobject_init();    /* Objects/plongobject.c */
+    psy_methodobject_init();  /* Objects/pmethodobject.c */
+    psy_tupleobject_init();   /* Objects/ptupleobject.c */
+    psyco_initmath();         /* Modules/pmath.c */
+    codemanager_init();       /* codemanager.c */
+    entrypoints_init();       /* entrypoints.c */
+    le_eval_hook_init();      /* eval_hook.c */
 }
 
 #endif /* PSYCO_INITIALIZATION */

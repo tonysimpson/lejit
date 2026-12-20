@@ -15,8 +15,8 @@
 /* The code unit size in bytes. All positions are in bytes too. */
 #define CODE_UNIT 2
 
-/* COMPARE_OP's oparg has the comparison (Py_LT and so on) in its high bits, and
-   a flag that asks for the result as a bool */
+/* COMPARE_OP's oparg has the comparison (Py_LT and so on) in its high bits,
+   and a flag that asks for the result as a bool */
 #define COMPARE_OP_SHIFT 5
 #define COMPARE_OP_TO_BOOL 16
 
@@ -27,13 +27,15 @@ typedef struct {
 } Instruction;
 
 /* The bytecode as it was compiled, not as the interpreter has specialised it.
-   PyCode_GetCode() keeps it in the code object, so we don't need a reference */
+   PyCode_GetCode() keeps it in the code object, so we don't need a
+   reference */
 static inline const unsigned char *
 get_bytecode(PyCodeObject *co)
 {
     PyObject *bytecode = PyCode_GetCode(co);
-    if (bytecode == NULL)
+    if (bytecode == NULL) {
         OUT_OF_MEMORY();
+    }
     Py_DECREF(bytecode);
     return (const unsigned char *)PyBytes_AS_STRING(bytecode);
 }
@@ -66,8 +68,9 @@ static inline int
 jump_target(Instruction instr)
 {
     int distance = instr.oparg * CODE_UNIT;
-    if (instr.opcode == JUMP_BACKWARD)
+    if (instr.opcode == JUMP_BACKWARD) {
         return instr.next - distance;
+    }
     return instr.next + distance;
 }
 

@@ -1,20 +1,29 @@
 # Copyright 2019 Paul Ganssle. This software is licensed under the
 # MIT License.
-# A clang-format style that approximates Python's PEP 7
-# Useful for IDE integration
+# Python's C style, PEP 7
 BasedOnStyle: Google
-AlwaysBreakAfterReturnType: All
-AllowShortIfStatementsOnASingleLine: false
-AlignAfterOpenBracket: Align
-BreakBeforeBraces: Stroustrup
-ColumnLimit: 79
-DerivePointerAlignment: false
-IndentWidth: 4
 Language: Cpp
-PointerAlignment: Right
-ReflowComments: true
-SpaceBeforeParens: ControlStatements
-SpacesInParentheses: false
+ColumnLimit: 79
+IndentWidth: 4
 TabWidth: 4
 UseTab: Never
-
+PointerAlignment: Right
+DerivePointerAlignment: false
+IndentCaseLabels: false
+# the function's name and its braces start the line
+AlwaysBreakAfterReturnType: AllDefinitions
+BreakBeforeBraces: Stroustrup
+AllowShortFunctionsOnASingleLine: None
+# every body goes on its own line, in braces
+InsertBraces: true
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AlignEscapedNewlines: Right
+# Python.h has to come first
+SortIncludes: Never
+# tests/test_encoding.py reads these, so each stays on one line
+CommentPragmas: '@asm'
+# without these it takes "Value *v" in a macro for a multiplication
+TypeNames: [CompilerState, Value]
+# the comma is inside this macro
+Macros: ['PyVarObject_HEAD_INIT(type, size)={type, size},']
