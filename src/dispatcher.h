@@ -37,22 +37,22 @@ struct CompilerSnapshot_s {
 
 
 /* construction */
-PSY_INLINE void CompilerSnapshot_MarkNew(CompilerSnapshot* snapshot) {
+static inline void CompilerSnapshot_MarkNew(CompilerSnapshot* snapshot) {
 	snapshot->respawned_cnt = 0;
 	snapshot->respawned_from = NULL;
 }
-PSY_INLINE void CompilerSnapshot_MarkUnused(CompilerSnapshot* snapshot) {
+static inline void CompilerSnapshot_MarkUnused(CompilerSnapshot* snapshot) {
 	snapshot->values = NULL;
 	snapshot->frame = NULL;
 }
-EXTERNFN void CompilerSnapshot_Build(CompilerSnapshot* snapshot, CompilerState* state);
-EXTERNFN void CompilerSnapshot_Release(CompilerSnapshot* snapshot);
+void CompilerSnapshot_Build(CompilerSnapshot* snapshot, CompilerState* state);
+void CompilerSnapshot_Release(CompilerSnapshot* snapshot);
 
 /* build a 'live' CompilerState from frozen snapshot */
-EXTERNFN CompilerState* CompilerSnapshot_Unfreeze(CompilerSnapshot* snapshot);
+CompilerState* CompilerSnapshot_Unfreeze(CompilerSnapshot* snapshot);
 
 /* inspection */
-PSY_INLINE int get_stack_depth(CompilerSnapshot* snapshot) {
+static inline int get_stack_depth(CompilerSnapshot* snapshot) {
 	return snapshot->stack_depth;
 }
 
@@ -71,10 +71,10 @@ typedef struct {
   CodeBufferObject* matching;   /* best match */
   ValueArray* diff;          /* array of differences */
 } Match;
-EXTERNFN Match* psyco_compatible(CompilerState* state,
+Match* psyco_compatible(CompilerState* state,
                                          CompiledVersions* pattern);
 
-EXTERNFN void psyco_stabilize(Match* lastmatch);
+void psyco_stabilize(Match* lastmatch);
 
 
 /*****************************************************************/
@@ -104,7 +104,7 @@ struct CompiledVersions_s {
 };
 
 /* initialize a CompiledVersions structure */
-PSY_INLINE void CompiledVersions_Init(CompiledVersions* versions) {
+static inline void CompiledVersions_Init(CompiledVersions* versions) {
 	versions->fatlist = PyList_New(0);
 	if (versions->fatlist == NULL)
 		OUT_OF_MEMORY();
@@ -112,19 +112,19 @@ PSY_INLINE void CompiledVersions_Init(CompiledVersions* versions) {
 
 /* register the code buffer; it will be found by future calls to
    psyco_compatible(). */
-PSY_INLINE int CompiledVersions_Add(CompiledVersions* versions, CodeBufferObject* codebuf) {
+static inline int CompiledVersions_Add(CompiledVersions* versions, CodeBufferObject* codebuf) {
 	return PyList_Append(versions->fatlist, (PyObject*) codebuf);
 }
 
 /* for mergepoints.c */
-PSY_INLINE void CompiledVersions_AddUnusedVar(CompiledVersions* versions, int num)
+static inline void CompiledVersions_AddUnusedVar(CompiledVersions* versions, int num)
 {
 	PyObject* o = PyLong_FromLong(num);
 	if (o == NULL || PyList_Append(versions->fatlist, o))
 		OUT_OF_MEMORY();
 }
 
-EXTERNFN void psyco_delete_unused_vars(CompilerState* state, CompiledVersions* versions);
+void psyco_delete_unused_vars(CompilerState* state, CompiledVersions* versions);
 
 
 /*****************************************************************/
@@ -140,7 +140,7 @@ EXTERNFN void psyco_delete_unused_vars(CompilerState* state, CompiledVersions* v
    undefined (but not NULL).
    'state' and 'lastmatch' are released.
 */
-EXTERNFN MachineCode* psyco_unify(CompilerState* state, Match* lastmatch,
+MachineCode* psyco_unify(CompilerState* state, Match* lastmatch,
                              CodeBufferObject** target);
 
 /* Simplified interface to psyco_unify() without using a previously
@@ -149,7 +149,7 @@ EXTERNFN MachineCode* psyco_unify(CompilerState* state, Match* lastmatch,
    'lastmatch'. If no code is needed, just return a new reference to
    'lastmatch->matching'.
 */
-EXTERNFN CodeBufferObject* psyco_unify_code(CompilerState* state,
+CodeBufferObject* psyco_unify_code(CompilerState* state,
                                             Match* lastmatch);
 
 /* To "simplify" recursively a ValueArray. The simplification done
@@ -158,12 +158,12 @@ EXTERNFN CodeBufferObject* psyco_unify_code(CompilerState* state,
    We assume that these can still be reloaded later if necessary.
    Returns the number of run-time values left.
    This assumes that all 'tmp' marks are cleared in 'array'. */
-EXTERNFN int psyco_simplify_array(ValueArray* array,
+int psyco_simplify_array(ValueArray* array,
                                   CompilerState* state);  /* 'state' may be NULL */
 
 /* Emit the code to prepare for Psyco code calling Psyco code in
    a compiled function call */
-PSY_INLINE bool psyco_forking(CompilerState* state, ValueArray* array) {
+static inline bool psyco_forking(CompilerState* state, ValueArray* array) {
 	/* Some virtual-time objects cannot remain virtualized across calls,
 	   because if the called function pulls them out of virtual-time,
 	   the caller will not know it.  This is unacceptable for
@@ -183,7 +183,7 @@ PSY_INLINE bool psyco_forking(CompilerState* state, ValueArray* array) {
    given entry point.
    Note: Releases 'state'.
 */
-EXTERNFN MachineCode* psyco_finish_promotion(CompilerState* state, Value* fix,
+MachineCode* psyco_finish_promotion(CompilerState* state, Value* fix,
                                         int pflags);
 
 
@@ -191,23 +191,23 @@ EXTERNFN MachineCode* psyco_finish_promotion(CompilerState* state, Value* fix,
    Note: this does not release 'state'. Un-promoting is easy and
    don't require encoding calls to the dispatcher.
 */
-EXTERNFN void psyco_unfix(CompilerState* state, Value* value);
+void psyco_unfix(CompilerState* state, Value* value);
 
 
 /*****************************************************************/
  /***   Respawning                                              ***/
 
 /* internal use */
-EXTERNFN void* psyco_prepare_respawn_ex(CompilerState* state,
+void* psyco_prepare_respawn_ex(CompilerState* state,
                                         Condition jmpcondition,
                                         void* fn, size_t extrasize);
-EXTERNFN bool psyco_prepare_respawn(CompilerState* state,
+bool psyco_prepare_respawn(CompilerState* state,
                                     Condition jmpcondition);
-EXTERNFN MachineCode* psyco_do_respawn(void* arg, int extrasize);
-EXTERNFN MachineCode* psyco_dont_respawn(void* arg, int extrasize);
-EXTERNFN void psyco_respawn_detected(CompilerState* state);
+MachineCode* psyco_do_respawn(void* arg, int extrasize);
+MachineCode* psyco_dont_respawn(void* arg, int extrasize);
+void psyco_respawn_detected(CompilerState* state);
 #define detect_respawn_ex(state)  (!++(state)->respawn_cnt)
-PSY_INLINE bool detect_respawn(CompilerState* state) {
+static inline bool detect_respawn(CompilerState* state) {
 	if (detect_respawn_ex(state)) {
 		psyco_respawn_detected(state);
 		return true;
@@ -215,7 +215,7 @@ PSY_INLINE bool detect_respawn(CompilerState* state) {
 	else
 		return false;
 }
-PSY_INLINE bool is_respawning(CompilerState* state) { return state->respawn_cnt < 0; }
+static inline bool is_respawning(CompilerState* state) { return state->respawn_cnt < 0; }
 
 /* the following powerful function stands for 'if the processor flag (cond) is
    set at run-time, then...'. Of course we do not know yet if this will be
@@ -223,13 +223,13 @@ PSY_INLINE bool is_respawning(CompilerState* state) { return state->respawn_cnt 
    respawns if needed. 'cond' may be CC_ALWAYS_xxx or a real processor flag.
    runtime_condition_f() assumes the outcome is generally false,
    runtime_condition_t() assumes the outcome is generally true. */
-PSY_INLINE bool runtime_condition_f(CompilerState* state, Condition cond) {
+static inline bool runtime_condition_f(CompilerState* state, Condition cond) {
 	extra_assert(cond != CC_ERROR);
 	if (cond == CC_ALWAYS_FALSE) return false;
 	if (cond == CC_ALWAYS_TRUE) return true;
         return psyco_prepare_respawn(state, cond);
 }
-PSY_INLINE bool runtime_condition_t(CompilerState* state, Condition cond) {
+static inline bool runtime_condition_t(CompilerState* state, Condition cond) {
 	extra_assert(cond != CC_ERROR);
 	if (cond == CC_ALWAYS_TRUE) return true;
 	if (cond == CC_ALWAYS_FALSE) return false;
@@ -247,12 +247,12 @@ PSY_INLINE bool runtime_condition_t(CompilerState* state, Condition cond) {
    Uses integer_NON_NULL() and so accepts 'value==NULL' and !!consumes a ref!!
    *Do not use* for values that might hold a reference to a PyObject;
    use object_non_null() in this case. */
-EXTERNFN int runtime_NON_NULL_f(CompilerState* state, Value* value);
-EXTERNFN int runtime_NON_NULL_t(CompilerState* state, Value* value);
+int runtime_NON_NULL_f(CompilerState* state, Value* value);
+int runtime_NON_NULL_t(CompilerState* state, Value* value);
 
 /* check if an integer is between the given *inclusive* bounds.
    Same return values as above.  Does not consume a ref. */
-EXTERNFN int runtime_in_bounds(CompilerState* state, Value* value,
+int runtime_in_bounds(CompilerState* state, Value* value,
                                long lowbound, long highbound);
 
 

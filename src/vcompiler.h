@@ -29,10 +29,10 @@ typedef long VirtualTimeSource;
 #define VirtualTime 2
 #define TimeMask (CompileTime | VirtualTime)
 
-PSY_INLINE bool is_runtime(Source s) { return (s & TimeMask) == RunTime; }
-PSY_INLINE bool is_compiletime(Source s) { return (s & CompileTime) != 0; }
-PSY_INLINE bool is_virtualtime(Source s) { return (s & VirtualTime) != 0; }
-PSY_INLINE long gettime(Source s) { return s & TimeMask; }
+static inline bool is_runtime(Source s) { return (s & TimeMask) == RunTime; }
+static inline bool is_compiletime(Source s) { return (s & CompileTime) != 0; }
+static inline bool is_virtualtime(Source s) { return (s & VirtualTime) != 0; }
+static inline long gettime(Source s) { return s & TimeMask; }
 #define CHKTIME(src, time) extra_assert(gettime(src) == (time))
 
 /************************ Run-time sources *******************************
@@ -58,7 +58,7 @@ PSY_INLINE long gettime(Source s) { return s & TimeMask; }
 #define RunTime_FlagsMask RunTime_NoRef
 
 /* construction */
-PSY_INLINE RunTimeSource RunTime_New1(int stack_position,
+static inline RunTimeSource RunTime_New1(int stack_position,
 #if REG_TOTAL > 0
                                       Register reg,
 #endif
@@ -83,60 +83,60 @@ PSY_INLINE RunTimeSource RunTime_New1(int stack_position,
 #endif
 
 /* field inspection */
-PSY_INLINE bool has_rtref(Source s) {
+static inline bool has_rtref(Source s) {
   return (s & (TimeMask | RunTime_NoRef)) == RunTime;
 }
 #if REG_TOTAL > 0
-PSY_INLINE Register getreg(RunTimeSource s) {
+static inline Register getreg(RunTimeSource s) {
   CHKTIME(s, RunTime);
   return (Register)(s >> 28);
 }
 #endif
-PSY_INLINE bool is_reg_none(RunTimeSource s) {
+static inline bool is_reg_none(RunTimeSource s) {
   CHKTIME(s, RunTime);
   return s < 0;
 }
-PSY_INLINE long getstack(RunTimeSource s) {
+static inline long getstack(RunTimeSource s) {
   CHKTIME(s, RunTime);
   return s & RunTime_StackMask;
 }
-PSY_INLINE bool is_runtime_with_reg(Source s) {
+static inline bool is_runtime_with_reg(Source s) {
   return (s & (TimeMask | (1 << 31))) == 0;
 }
-PSY_INLINE bool is_rtnonneg(RunTimeSource s) {
+static inline bool is_rtnonneg(RunTimeSource s) {
   CHKTIME(s, RunTime);
   return s & RunTime_NonNeg;
 }
 
 /* mutation */
-PSY_INLINE RunTimeSource remove_rtref(RunTimeSource s) {
+static inline RunTimeSource remove_rtref(RunTimeSource s) {
   CHKTIME(s, RunTime);
   return s | RunTime_NoRef;
 }
-PSY_INLINE RunTimeSource add_rtref(RunTimeSource s) {
+static inline RunTimeSource add_rtref(RunTimeSource s) {
   CHKTIME(s, RunTime);
   return s & ~RunTime_NoRef;
 }
 #if REG_TOTAL > 0
-PSY_INLINE RunTimeSource set_rtreg_to(RunTimeSource s, Register newreg) {
+static inline RunTimeSource set_rtreg_to(RunTimeSource s, Register newreg) {
   CHKTIME(s, RunTime);
   return (s & ~RunTime_RegMask) | ((long)newreg << 28);
 }
-PSY_INLINE RunTimeSource set_rtreg_to_none(RunTimeSource s) {
+static inline RunTimeSource set_rtreg_to_none(RunTimeSource s) {
   CHKTIME(s, RunTime);
   return s | ((long)REG_NONE << 28);
 }
 #endif
-PSY_INLINE RunTimeSource set_rtstack_to(RunTimeSource s, int stack) {
+static inline RunTimeSource set_rtstack_to(RunTimeSource s, int stack) {
   CHKTIME(s, RunTime);
   extra_assert(getstack(s) == RunTime_StackNone);
   return s | stack;
 }
-PSY_INLINE RunTimeSource set_rtstack_to_none(RunTimeSource s) {
+static inline RunTimeSource set_rtstack_to_none(RunTimeSource s) {
   CHKTIME(s, RunTime);
   return s & ~RunTime_StackMask;
 }
-PSY_INLINE RunTimeSource set_rtnonneg(RunTimeSource s) {
+static inline RunTimeSource set_rtnonneg(RunTimeSource s) {
   CHKTIME(s, RunTime);
   return s | RunTime_NonNeg;
 }
@@ -166,11 +166,11 @@ typedef struct {
 #define SkFlagMask (SkFlagEnd - 1)
 
 /* refcounting */
-EXTERNFN void sk_release(KnownSource *sk);
-PSY_INLINE void sk_incref(KnownSource *sk) {
+void sk_release(KnownSource *sk);
+static inline void sk_incref(KnownSource *sk) {
   sk->refcount1_flags += SkFlagEnd;
 }
-PSY_INLINE void sk_decref(KnownSource *sk) {
+static inline void sk_decref(KnownSource *sk) {
   if ((sk->refcount1_flags -= SkFlagEnd) < 0)
     sk_release(sk);
 }
@@ -178,30 +178,30 @@ PSY_INLINE void sk_decref(KnownSource *sk) {
 /* construction */
 BLOCKALLOC_INTERFACE(sk, KnownSource)
 
-PSY_INLINE KnownSource *sk_new(long v, long flags) {
+static inline KnownSource *sk_new(long v, long flags) {
   KnownSource *sk = psyco_llalloc_sk();
   sk->refcount1_flags = flags;
   sk->value = v;
   return sk;
 }
-PSY_INLINE void sk_delete(KnownSource *sk) { psyco_llfree_sk(sk); }
+static inline void sk_delete(KnownSource *sk) { psyco_llfree_sk(sk); }
 
 /* Compile-time sources */
 /* construction */
-PSY_INLINE CompileTimeSource CompileTime_NewSk(KnownSource *newsource) {
+static inline CompileTimeSource CompileTime_NewSk(KnownSource *newsource) {
   extra_assert((((long)newsource) & TimeMask) == 0);
   return (CompileTimeSource)(((char *)newsource) + CompileTime);
 }
-PSY_INLINE CompileTimeSource CompileTime_New(long value) {
+static inline CompileTimeSource CompileTime_New(long value) {
   return CompileTime_NewSk(sk_new(value, 0));
 }
 
 /* inspection */
-PSY_INLINE KnownSource *CompileTime_Get(CompileTimeSource s) {
+static inline KnownSource *CompileTime_Get(CompileTimeSource s) {
   CHKTIME(s, CompileTime);
   return (KnownSource *)(((char *)s) - CompileTime);
 }
-PSY_INLINE CompileTimeSource set_ct_value(CompileTimeSource s, long v) {
+static inline CompileTimeSource set_ct_value(CompileTimeSource s, long v) {
   KnownSource *sk = CompileTime_Get(s);
   extra_assert((sk->refcount1_flags & SkFlagPyObj) == 0);
   if (sk->refcount1_flags < SkFlagEnd) {
@@ -270,18 +270,18 @@ PSY_INLINE CompileTimeSource set_ct_value(CompileTimeSource s, long v) {
 #define NW_FORCE NESTED_WEIGHT_END /* always force */
 
 /* construction */
-PSY_INLINE VirtualTimeSource VirtualTime_New(VirtualSource *sv) {
+static inline VirtualTimeSource VirtualTime_New(VirtualSource *sv) {
   extra_assert((((long)sv) & TimeMask) == 0);
   return (VirtualTimeSource)(((char *)sv) + VirtualTime);
 }
 
 /* inspection */
-PSY_INLINE VirtualSource *VirtualTime_Get(VirtualTimeSource s) {
+static inline VirtualSource *VirtualTime_Get(VirtualTimeSource s) {
   CHKTIME(s, VirtualTime);
   return (VirtualSource *)(((char *)s) - VirtualTime);
 }
 
-EXTERNVAR VirtualSource psyco_vsource_not_important;
+extern VirtualSource psyco_vsource_not_important;
 
 #define SOURCE_NOT_IMPORTANT VirtualTime_New(&psyco_vsource_not_important)
 #define SOURCE_DUMMY RunTime_NewStack(RunTime_StackNone, false, false)
@@ -298,7 +298,7 @@ EXTERNVAR VirtualSource psyco_vsource_not_important;
  * Invariant: the array is dynamically allocated if and only if 'array->count'
  * is greater than 0.
  */
-EXTERNVAR const long psyco_zero;
+extern const long psyco_zero;
 #define NullArrayAt(zero_variable) ((ValueArray *)(&(zero_variable)))
 #define NullArray NullArrayAt(psyco_zero)
 
@@ -308,12 +308,12 @@ struct ValueArray_s {
 };
 
 /* construction */
-EXTERNFN ValueArray *ValueArray_Grow(ValueArray *array, int ncount);
-PSY_INLINE void ValueArray_Release(ValueArray *array) {
+ValueArray *ValueArray_Grow(ValueArray *array, int ncount);
+static inline void ValueArray_Release(ValueArray *array) {
   if (array->count > 0)
     PyMem_FREE(array);
 }
-PSY_INLINE ValueArray *ValueArray_New(int ncount) {
+static inline ValueArray *ValueArray_New(int ncount) {
   if (ncount > 0)
     return ValueArray_Grow(NullArray, ncount);
   else
@@ -335,40 +335,40 @@ struct Value_s {
 /* construction */
 BLOCKALLOC_INTERFACE(value, Value)
 
-PSY_INLINE Value *Value_New(Source src) {
+static inline Value *Value_New(Source src) {
   Value *value = psyco_llalloc_value();
   value->refcount = 1;
   value->source = src;
   value->array = NullArray;
   return value;
 }
-PSY_INLINE Value *Value_NewSkRef(Source src) {
+static inline Value *Value_NewSkRef(Source src) {
   if (is_compiletime(src))
     sk_incref(CompileTime_Get(src));
   return Value_New(src);
 }
 
 /* copy constructor */
-EXTERNFN Value *Value_Copy(Value *value);
+Value *Value_Copy(Value *value);
 
 /* refcounting */
 #define VALUE_CHECKREF                                                         \
   extra_assert(value->refcount >= 1);                                             \
   extra_assert(value->refcount < 0x1000000 /* arbitrary */);
-EXTERNFN void Value_Release(Value *value, CompilerState *state);
-PSY_INLINE void Value_Incref(Value *value) { VALUE_CHECKREF++ value->refcount; }
-PSY_INLINE void Value_Decref(Value *value, CompilerState *state) {
+void Value_Release(Value *value, CompilerState *state);
+static inline void Value_Incref(Value *value) { VALUE_CHECKREF++ value->refcount; }
+static inline void Value_Decref(Value *value, CompilerState *state) {
   VALUE_CHECKREF
   if (!--value->refcount)
     Value_Release(value, state);
 }
-PSY_INLINE void Value_XDecref(Value *value, CompilerState *state) {
+static inline void Value_XDecref(Value *value, CompilerState *state) {
   if (value != NULL)
     Value_Decref(value, state);
 }
 
 /* promoting out of virtual-time */
-PSY_INLINE bool Value_Compute(Value *value, CompilerState *state) {
+static inline bool Value_Compute(Value *value, CompilerState *state) {
   if (is_virtualtime(value->source)) {
     if (!VirtualTime_Get(value->source)->compute_fn(state, value))
       return false;
@@ -376,17 +376,17 @@ PSY_INLINE bool Value_Compute(Value *value, CompilerState *state) {
   }
   return true;
 }
-EXTERNFN bool psyco_limit_nested_weight(CompilerState *state, ValueArray *array,
+bool psyco_limit_nested_weight(CompilerState *state, ValueArray *array,
                                         int nw_index, signed char nw_end);
-EXTERNFN long direct_read_value(Value *value, char *data);
-EXTERNFN PyObject *direct_xobj_value(Value *value, char *data);
+long direct_read_value(Value *value, char *data);
+PyObject *direct_xobj_value(Value *value, char *data);
 
-PSY_INLINE bool Value_KnownEqual(Value *v, Value *w) {
+static inline bool Value_KnownEqual(Value *v, Value *w) {
   return (v->source == w->source && (v == w || !is_virtualtime(v->source)));
 }
 
 /* misc */
-PSY_INLINE bool is_nonneg(Source s) {
+static inline bool is_nonneg(Source s) {
   switch (gettime(s)) {
   case RunTime:
     return is_rtnonneg(s);
@@ -396,7 +396,7 @@ PSY_INLINE bool is_nonneg(Source s) {
     return false;
   }
 }
-PSY_INLINE void assert_nonneg(Value *v) {
+static inline void assert_nonneg(Value *v) {
   if (is_runtime(v->source))
     v->source = set_rtnonneg(v->source);
   else
@@ -404,22 +404,22 @@ PSY_INLINE void assert_nonneg(Value *v) {
 }
 
 /* sub-array (see also psyco_get_field()&co.) */
-PSY_INLINE void Value_GrowArray(Value *value, int ncount) {
+static inline void Value_GrowArray(Value *value, int ncount) {
   if (ncount > value->array->count)
     value->array = ValueArray_Grow(value->array, ncount);
 }
-EXTERNFN void Value_ShrinkArray(CompilerState *state, Value *value, int ncount);
-PSY_INLINE Value *Value_GetItem(Value *value, int index) {
+void Value_ShrinkArray(CompilerState *state, Value *value, int ncount);
+static inline Value *Value_GetItem(Value *value, int index) {
   if (((unsigned int)index) < ((unsigned int)value->array->count))
     return value->array->items[index];
   else
     return NULL;
 }
-PSY_INLINE Value *Value_NeedItem(Value *value, int index) {
+static inline Value *Value_NeedItem(Value *value, int index) {
   Value_GrowArray(value, index + 1);
   return value->array->items[index];
 }
-PSY_INLINE void Value_SetItem(CompilerState *state, Value *value, int index,
+static inline void Value_SetItem(CompilerState *state, Value *value, int index,
                               Value *newitem) {
   /* consumes a reference to 'newitem' */
   if (newitem != NULL) {
@@ -430,24 +430,24 @@ PSY_INLINE void Value_SetItem(CompilerState *state, Value *value, int index,
   Value_XDecref(value->array->items[index], state);
   value->array->items[index] = newitem;
 }
-EXTERNFN bool Value_WouldBeRecursive(Value *value, Value *newitem);
+bool Value_WouldBeRecursive(Value *value, Value *newitem);
 
 /* array management */
-EXTERNFN void clear_tmp_marks(ValueArray *array);
+void clear_tmp_marks(ValueArray *array);
 #if ALL_CHECKS
-EXTERNFN void assert_cleared_tmp_marks(ValueArray *array);
-EXTERNFN void assert_array_contains_nonct(ValueArray *array, Value *value);
+void assert_cleared_tmp_marks(ValueArray *array);
+void assert_array_contains_nonct(ValueArray *array, Value *value);
 #else
-PSY_INLINE void assert_cleared_tmp_marks(ValueArray *array) {} /* nothing */
-PSY_INLINE void assert_array_contains_nonct(ValueArray *a, Value *v) {}
+static inline void assert_cleared_tmp_marks(ValueArray *array) {} /* nothing */
+static inline void assert_array_contains_nonct(ValueArray *a, Value *v) {}
 #endif
-EXTERNFN void ValueArray_Duplicate(ValueArray *target, ValueArray *source);
-PSY_INLINE void ValueArray_Deallocate(ValueArray *array, CompilerState *state) {
+void ValueArray_Duplicate(ValueArray *target, ValueArray *source);
+static inline void ValueArray_Deallocate(ValueArray *array, CompilerState *state) {
   int i = array->count;
   while (i--)
     Value_XDecref(array->items[i], state);
 }
-PSY_INLINE void ValueArray_Delete(ValueArray *array, CompilerState *state) {
+static inline void ValueArray_Delete(ValueArray *array, CompilerState *state) {
   ValueArray_Deallocate(array, state);
   ValueArray_Release(array);
 }
@@ -461,9 +461,9 @@ PSY_INLINE void ValueArray_Delete(ValueArray *array, CompilerState *state) {
 /* type is defined by its size (given as the nth power of two)
    and a handful of flags */
 typedef long Field;
-EXTERNFN Value *psyco_internal_getfld(CompilerState *state, int findex,
+Value *psyco_internal_getfld(CompilerState *state, int findex,
                                         Field field, Value *object, long offset);
-EXTERNFN bool psyco_internal_putfld(CompilerState *state, int findex, Field field,
+bool psyco_internal_putfld(CompilerState *state, int findex, Field field,
                                     Value *object, long offset, Value *value);
 #define FIELD_INDEX_MASK 0x00FF
 #define FIELD_MUTABLE 0x0100
@@ -560,36 +560,36 @@ EXTERNFN bool psyco_internal_putfld(CompilerState *state, int findex, Field fiel
 
 /* functions to read or write a field from or to the structure
    pointed to by 'object': */
-PSY_INLINE Value *psyco_get_field(CompilerState *state, Value *object,
+static inline Value *psyco_get_field(CompilerState *state, Value *object,
                                     Field field) {
   return psyco_internal_getfld(state, FIELD_INDEX(field), field, object, FIELD_C_OFFSET(field));
 }
-PSY_INLINE Value *psyco_get_nth_field(CompilerState *state, Value *object,
+static inline Value *psyco_get_nth_field(CompilerState *state, Value *object,
                                         Field field, int index) {
   long ofs = index << FIELD_SIZE2(field);
   return psyco_internal_getfld(state, FIELD_INDEX(field) + index, field, object,
                                FIELD_C_OFFSET(field) + ofs);
 }
-PSY_INLINE Value *psyco_get_field_offset(CompilerState *state, Value *object,
+static inline Value *psyco_get_field_offset(CompilerState *state, Value *object,
                                            Field field, long offset) {
   extra_assert((long)field & FIELD_MUTABLE);
   return psyco_internal_getfld(state, FIELD_RESERVED_INDEX, field, object,
                                FIELD_C_OFFSET(field) + offset);
 }
-EXTERNFN Value *psyco_get_field_array(CompilerState *state, Value *object,
+Value *psyco_get_field_array(CompilerState *state, Value *object,
                                         Field field, Value *vindex);
-PSY_INLINE bool psyco_put_field(CompilerState *state, Value *object, Field field,
+static inline bool psyco_put_field(CompilerState *state, Value *object, Field field,
                                 Value *value) {
   return psyco_internal_putfld(state, FIELD_INDEX(field), field, object, FIELD_C_OFFSET(field),
                                value);
 }
-PSY_INLINE bool psyco_put_nth_field(CompilerState *state, Value *object, Field field,
+static inline bool psyco_put_nth_field(CompilerState *state, Value *object, Field field,
                                     int index, Value *value) {
   long ofs = index << FIELD_SIZE2(field);
   return psyco_internal_putfld(state, FIELD_INDEX(field) + index, field, object,
                                FIELD_C_OFFSET(field) + ofs, value);
 }
-EXTERNFN bool psyco_put_field_array(CompilerState *state, Value *object, Field field,
+bool psyco_put_field_array(CompilerState *state, Value *object, Field field,
                                     Value *vindex, Value *value);
 
 /* fields of size 8 (like those of type 'double') are accessed as two
@@ -601,13 +601,13 @@ EXTERNFN bool psyco_put_field_array(CompilerState *state, Value *object, Field f
 /* these special-case convenient functions do not return a new
    Value* reference that you have to worry about and eventually release;
    but they only work for immutable fields. */
-PSY_INLINE Value *psyco_get_const(CompilerState *state, Value *object,
+static inline Value *psyco_get_const(CompilerState *state, Value *object,
                                     Field field) {
   return psyco_internal_getfld(state, FIELD_INDEX(field),
                                (Field)((long)field | FIELD_INTL_NOREF), object,
                                FIELD_C_OFFSET(field));
 }
-PSY_INLINE Value *psyco_get_nth_const(CompilerState *state, Value *object,
+static inline Value *psyco_get_nth_const(CompilerState *state, Value *object,
                                         Field field, int index) {
   long ofs = index << FIELD_SIZE2(field);
   return psyco_internal_getfld(state, FIELD_INDEX(field) + index,
@@ -619,21 +619,21 @@ PSY_INLINE Value *psyco_get_nth_const(CompilerState *state, Value *object,
    immutable field changes after all, or when a virtual-time structure that
    stores mutable fields is computed (because the mutable fields can actually
    be mutated by anyone after the structure is computed). */
-PSY_INLINE void psyco_forget_field(CompilerState *state, Value *object, Field field) {
+static inline void psyco_forget_field(CompilerState *state, Value *object, Field field) {
   CHECK_FIELD_INDEX(field);
   Value_SetItem(state, object, FIELD_INDEX(field), NULL);
 }
-PSY_INLINE void psyco_forget_nth_field(CompilerState *state, Value *object,
+static inline void psyco_forget_nth_field(CompilerState *state, Value *object,
                                        Field field, int index) {
   CHECK_FIELD_INDEX(field);
   Value_SetItem(state, object, FIELD_INDEX(field) + index, NULL);
 }
 
 /* to tell Psyco you are sure you know the value of a given field */
-EXTERNFN void psyco_assert_field(CompilerState *state, Value *object, Field field,
+void psyco_assert_field(CompilerState *state, Value *object, Field field,
                                  long value);
 
-PSY_INLINE int field_next_index(Field field, bool ovf) {
+static inline int field_next_index(Field field, bool ovf) {
   if (field == NO_PREV_FIELD)
     return 0;
   else {
@@ -678,7 +678,7 @@ struct CompilerState_s {
    to 'vsource', which is freed. 'vsource' must have no array, and
    'vtarget->source' must hold no reference to anything. In short, this
    function must not be used except by virtual-time computers. */
-EXTERNFN void Value_Move(CompilerState *state, Value *vtarget, Value *vsource);
+void Value_Move(CompilerState *state, Value *vtarget, Value *vsource);
 
 /*****************************************************************/
 /***   Compiler language-independent functions                 ***/
@@ -698,7 +698,7 @@ EXTERNFN void Value_Move(CompilerState *state, Value *vtarget, Value *vsource);
    compilation of 'state' itself. The sole purpose of this is to reduce the
    depth of recursion of the C stack.
 */
-EXTERNFN MachineCode *psyco_compile(CompilerState *state, MergePoint *mp,
+MachineCode *psyco_compile(CompilerState *state, MergePoint *mp,
                                bool continue_compilation);
 
 /* Conditional compilation: 'state' is compiled to be executed only if
@@ -708,12 +708,12 @@ EXTERNFN MachineCode *psyco_compile(CompilerState *state, MergePoint *mp,
    CC_ALWAYS_xxx here. 'mp' is the current mergepoint position or NULL if there
    is no mergepoint here.
 */
-EXTERNFN void psyco_compile_cond(CompilerState *state, MergePoint *mp,
+void psyco_compile_cond(CompilerState *state, MergePoint *mp,
                                  Condition condition);
 
 /* Simplified interface to compile() without using a previously
    existing code buffer. Return a new code buffer. */
-EXTERNFN CodeBufferObject *psyco_compile_code(CompilerState *state,
+CodeBufferObject *psyco_compile_code(CompilerState *state,
                                               MergePoint *mp);
 
 /* Prepare a 'coding pause', i.e. a short amount of code (proxy) that will be
@@ -725,13 +725,13 @@ EXTERNFN CodeBufferObject *psyco_compile_code(CompilerState *state,
    destroys itself and replaces the original jump to it by a jump to the newly
    compiled code. */
 typedef MachineCode *(*resume_func)(CompilerState *state, void *extra);
-EXTERNFN void psyco_coding_pause(CompilerState *state, Condition jmpcondition,
+void psyco_coding_pause(CompilerState *state, Condition jmpcondition,
                                  resume_func resume_fn, void *extra,
                                  size_t extrasize);
 
 /* management functions; see comments in compiler.c */
 #if ALL_CHECKS
-EXTERNFN void psyco_assert_coherent1(CompilerState *state, bool full);
+void psyco_assert_coherent1(CompilerState *state, bool full);
 #else
 #define psyco_assert_coherent1(state, full)                                       \
   do {                                                                         \
@@ -740,7 +740,7 @@ EXTERNFN void psyco_assert_coherent1(CompilerState *state, bool full);
 #define psyco_assert_coherent(state) psyco_assert_coherent1(state, true)
 
 /* construction */
-PSY_INLINE CompilerState *CompilerState_New(int value_count) {
+static inline CompilerState *CompilerState_New(int value_count) {
   int psize = COMPILER_STATE_SIZE(value_count);
   CompilerState *state = (CompilerState *)PyMem_MALLOC(psize);
   if (state == NULL)
@@ -748,20 +748,20 @@ PSY_INLINE CompilerState *CompilerState_New(int value_count) {
   memset(state, 0, psize);
   return state;
 }
-EXTERNFN CompilerState *psyco_duplicate(CompilerState *state); /* internal */
-PSY_INLINE CompilerState *CompilerState_Duplicate(CompilerState *state) {
+CompilerState *psyco_duplicate(CompilerState *state); /* internal */
+static inline CompilerState *CompilerState_Duplicate(CompilerState *state) {
   clear_tmp_marks(&state->values);
   return psyco_duplicate(state);
 }
-EXTERNFN void CompilerState_Delete(CompilerState *state);
-PSY_INLINE CompilerState *CompilerState_Resize(CompilerState *state, int value_count) {
+void CompilerState_Delete(CompilerState *state);
+static inline CompilerState *CompilerState_Resize(CompilerState *state, int value_count) {
   int psize = COMPILER_STATE_SIZE(value_count);
   return (CompilerState *)PyMem_REALLOC(state, psize);
 }
 /* end of CompilerState construction */
 
-EXTERNFN MergePoint *CompilerState_Ready(CompilerState *state);
-EXTERNFN CompilerState *CompilerState_FromCode(PyCodeObject *co, PyObject *globals,
+MergePoint *CompilerState_Ready(CompilerState *state);
+CompilerState *CompilerState_FromCode(PyCodeObject *co, PyObject *globals,
                                            PyObject *mergepoints,
                                            int recursion);
 #endif /* _VCOMPILER_H */

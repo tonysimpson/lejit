@@ -3,7 +3,6 @@
 #include "pfloatobject.h"
 #include "plongobject.h"
 
-DEFINEFN
 Value *PsycoMember_GetOne(CompilerState *state, Value *addr, PyMemberDef *l) {
   Condition condition;
   Value *v;

@@ -3,7 +3,7 @@
 /* for plist_getitem */
 
 
-DEFINEFN Value* PsycoSeqIter_NEW(CompilerState* state, Value* seq)
+Value* PsycoSeqIter_NEW(CompilerState* state, Value* seq)
 {
 	Value* zero;
 	Value* result = Value_New(VirtualTime_New(&psyco_computed_seqiter));
@@ -119,10 +119,9 @@ static bool compute_seqiter(CompilerState* state, Value* v)
 	return true;
 }
 
-DEFINEVAR VirtualSource psyco_computed_seqiter;
+VirtualSource psyco_computed_seqiter;
 
 
-INITIALIZATIONFN
 void psy_iterobject_init(void)
 {
         Psyco_DefineMeta(PySeqIter_Type.tp_iter, &piter_getiter);

@@ -1,7 +1,6 @@
 #include "pclassobject.h"
 #include "ptupleobject.h"
 
-DEFINEFN
 Value *PsycoMethod_New(PyObject *func, Value *self) {
   Value *result = Value_New(VirtualTime_New(&psyco_computed_method));
 
@@ -59,12 +58,11 @@ static PyObject *direct_compute_method(Value *methobj, char *data) {
   return result;
 }
 
-DEFINEVAR VirtualSource psyco_computed_method;
+VirtualSource psyco_computed_method;
 
 /***************************************************************/
 /*** instance method objects meta-implementation             ***/
 
-DEFINEFN
 Value *pinstancemethod_call(CompilerState *state, Value *methobj, Value *arg,
                               Value *kw) {
   Value *im_func;
@@ -118,7 +116,6 @@ fallback:
                             "vvv", methobj, arg, kw);
 }
 
-INITIALIZATIONFN
 void psy_classobject_init(void) {
   Psyco_DefineMeta(PyMethod_Type.tp_call, pinstancemethod_call);
 

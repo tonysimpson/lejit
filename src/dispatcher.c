@@ -76,13 +76,13 @@ static void expand_buffer(void) {
 /* Note: the pseudo-code is built in left-to-right array order,
    but it is intended to be read backwards, thus uncompression creates
    the arrays right-to-left. */
-PSY_INLINE void put_arg(Source arg) {
+static inline void put_arg(Source arg) {
   if (cmpinternal.buf_opc < (signed char *)(cmpinternal.buf_args + 1))
     expand_buffer();
   *cmpinternal.buf_args++ = arg;
 }
 
-PSY_INLINE void put_opc(int opc) {
+static inline void put_opc(int opc) {
   if (!(-128 <= opc && opc < 128)) {
     put_arg((Source)opc);
     opc = OPC_EXT;
@@ -127,9 +127,9 @@ static void compress_array(ValueArray *aa) {
    the 'source' field *before* its sub-array. This will complicate
    compatible_array() a bit. */
 
-PSY_INLINE Source get_arg(void) { return *--cmpinternal.buf_args; }
+static inline Source get_arg(void) { return *--cmpinternal.buf_args; }
 
-PSY_INLINE int get_opc(void) {
+static inline int get_opc(void) {
   int result = *cmpinternal.buf_opc++;
   if (result == OPC_EXT)
     result = (int)get_arg();
@@ -227,12 +227,12 @@ static void find_runtimes_in_array(ValueArray *aa, int length, find_runtime_func
   }
 }
 
-PSY_INLINE void load_snapshot(CompilerSnapshot *snapshot) {
+static inline void load_snapshot(CompilerSnapshot *snapshot) {
   cmpinternal.buf_opc = (signed char *)snapshot->values;
   cmpinternal.buf_args = snapshot->values;
 }
 
-DEFINEFN void CompilerSnapshot_FindRuntimes(CompilerSnapshot *snapshot,
+void CompilerSnapshot_FindRuntimes(CompilerSnapshot *snapshot,
                                             ValueArray *aa,
                                             find_runtime_func callback,
                                             void *extra) {
@@ -240,7 +240,7 @@ DEFINEFN void CompilerSnapshot_FindRuntimes(CompilerSnapshot *snapshot,
   find_runtimes_in_array(aa, get_opc(), callback, extra);
 }
 
-PSY_INLINE void compress_values(CompilerSnapshot *snapshot, ValueArray *aa) {
+static inline void compress_values(CompilerSnapshot *snapshot, ValueArray *aa) {
   int opc_size, arg_size;
   signed char *nbuf;
   cmpinternal.buf_opc = cmpinternal.buf_end;
@@ -255,14 +255,14 @@ PSY_INLINE void compress_values(CompilerSnapshot *snapshot, ValueArray *aa) {
   snapshot->values = (Source *)(nbuf + arg_size);
 }
 
-PSY_INLINE void load_snapshot_and_links(CompilerSnapshot *snapshot) {
+static inline void load_snapshot_and_links(CompilerSnapshot *snapshot) {
   load_snapshot(snapshot);
   cmpinternal.tmp_counter = 0;
   cmpinternal.vcilink = &cmpinternal.sentinel;
   cmpinternal.sentinel.time = INT_MAX; /* sentinel */
 }
 
-PSY_INLINE int values_count(CompilerSnapshot *snapshot) {
+static inline int values_count(CompilerSnapshot *snapshot) {
   int result;
   if (snapshot->values == NULL)
     return 0;
@@ -272,7 +272,7 @@ PSY_INLINE int values_count(CompilerSnapshot *snapshot) {
   return result;
 }
 
-PSY_INLINE void uncompress_values(ValueArray *aa, CompilerSnapshot *snapshot) {
+static inline void uncompress_values(ValueArray *aa, CompilerSnapshot *snapshot) {
   load_snapshot_and_links(snapshot);
   aa->count = get_opc();
   uncompress_array(aa);
@@ -280,7 +280,7 @@ PSY_INLINE void uncompress_values(ValueArray *aa, CompilerSnapshot *snapshot) {
   extra_assert(cmpinternal.vcilink == &cmpinternal.sentinel);
 }
 
-PSY_INLINE void release_values(CompilerSnapshot *snapshot) {
+static inline void release_values(CompilerSnapshot *snapshot) {
   if (snapshot->values != NULL) {
     load_snapshot(snapshot);
     parse_array(get_opc(), true); /* find the beginning of the pseudo-code */
@@ -291,7 +291,6 @@ PSY_INLINE void release_values(CompilerSnapshot *snapshot) {
 
 /***************************************************************/
 
-DEFINEFN
 void CompilerSnapshot_Build(CompilerSnapshot *snapshot, CompilerState *state) {
   psyco_assert_coherent1(state, false);
   clear_tmp_marks(&state->values);
@@ -301,7 +300,6 @@ void CompilerSnapshot_Build(CompilerSnapshot *snapshot, CompilerState *state) {
   snapshot->frame = CompilerFrame_NewSnapshot(&state->frame);
 }
 
-DEFINEFN
 void CompilerSnapshot_Release(CompilerSnapshot *snapshot) {
   if (snapshot->frame != NULL)
     CompilerFrame_DeleteSnapshot(snapshot->frame);
@@ -334,7 +332,6 @@ static void find_regs_array(ValueArray *source, CompilerState *state) {
   }
 }
 
-DEFINEFN
 CompilerState *CompilerSnapshot_Unfreeze(CompilerSnapshot *snapshot) {
   /* rebuild a CompilerState from 'this' */
   CompilerState *state = CompilerState_New(values_count(snapshot));
@@ -436,7 +433,6 @@ static MachineCode *do_respawn(Respawn *rs) {
   return codebuf->codestart;
 }
 
-DEFINEFN
 void psyco_respawn_detected(CompilerState *state) {
   /* this is called when detect_respawn() succeeds. We can now proceed
      to the next code block in the picture above. When we reach the
@@ -475,7 +471,6 @@ void psyco_respawn_detected(CompilerState *state) {
   INIT_CODE_EMISSION(state->code);
 }
 
-DEFINEFN
 void *psyco_prepare_respawn_ex(CompilerState *state, Condition jmpcondition,
                                void *fn, size_t extrasize) {
   /* ignore calls to psyco_prepare_respawn() while currently respawning */
@@ -522,7 +517,6 @@ void *psyco_prepare_respawn_ex(CompilerState *state, Condition jmpcondition,
   }
 }
 
-DEFINEFN
 bool psyco_prepare_respawn(CompilerState *state, Condition jmpcondition) {
   if (detect_respawn(state))
     return true;
@@ -530,31 +524,26 @@ bool psyco_prepare_respawn(CompilerState *state, Condition jmpcondition) {
   return false;
 }
 
-DEFINEFN
 MachineCode *psyco_do_respawn(void *arg, int extrasize) {
   Respawn *rs = (Respawn *)(((char *)arg) + extrasize);
   return do_respawn(rs);
 }
 
-DEFINEFN
 MachineCode *psyco_dont_respawn(void *arg, int extrasize) {
   Respawn *rs = (Respawn *)(((char *)arg) + extrasize);
   return resume_after_cond_jump(rs->write_jmp);
 }
 
-DEFINEFN
 int runtime_NON_NULL_f(CompilerState *state, Value *value) {
   Condition condition = integer_NON_NULL(state, value);
   return condition == CC_ERROR ? -1 : runtime_condition_f(state, condition);
 }
 
-DEFINEFN
 int runtime_NON_NULL_t(CompilerState *state, Value *value) {
   Condition condition = integer_NON_NULL(state, value);
   return condition == CC_ERROR ? -1 : runtime_condition_t(state, condition);
 }
 
-DEFINEFN
 int runtime_in_bounds(CompilerState *state, Value *value, long lowbound,
                       long highbound) {
   Condition condition;
@@ -577,7 +566,6 @@ int runtime_in_bounds(CompilerState *state, Value *value, long lowbound,
   return condition == CC_ERROR ? -1 : runtime_condition_t(state, condition);
 }
 
-DEFINEFN
 void CompilerState_EmergencyCodeRoom(CompilerState *state) {
   if (!is_respawning(state)) {
     /* non-respawning case: start a new buffer, and code a JMP at
@@ -892,7 +880,7 @@ static bool compatible_array(ValueArray *aa, int count,
 }
 
 
-PSY_INLINE bool compatible_snapshot(ValueArray *aa, CompilerSnapshot *snapshot,
+static inline bool compatible_snapshot(ValueArray *aa, CompilerSnapshot *snapshot,
                                     Match *result) {
   bool ok;
   load_snapshot_and_links(snapshot);
@@ -909,7 +897,6 @@ PSY_INLINE bool compatible_snapshot(ValueArray *aa, CompilerSnapshot *snapshot,
 }
 
 
-DEFINEFN
 void psyco_delete_unused_vars(CompilerState *state, CompiledVersions *versions) {
   int i, limit;
   PyObject *plist = versions->fatlist;
@@ -951,7 +938,6 @@ static void compare_return_address_in_a_stupid_way(Value *a,
   *alignment_match = (getstack(a->source) % 16) == (getstack(bsource) % 16);
 }
 
-DEFINEFN
 Match *psyco_compatible(CompilerState *state, CompiledVersions *patterns) {
   static Match result; /* argh, a global variable -- well, the rest of
                                   the implementation is not re-entrant anyway */
@@ -1005,7 +991,6 @@ Match *psyco_compatible(CompilerState *state, CompiledVersions *patterns) {
   }
 }
 
-DEFINEFN
 void psyco_stabilize(Match *lastmatch) {
   ValueArray_Release(lastmatch->diff);
 }
@@ -1016,7 +1001,6 @@ void psyco_stabilize(Match *lastmatch) {
 
 /* psyco_unify() is implemented in idispatcher.c */
 
-DEFINEFN
 CodeBufferObject *psyco_unify_code(CompilerState *state, Match *lastmatch) {
   /* simplified interface to psyco_unify() without using a previously
      existing code buffer. */
@@ -1084,7 +1068,6 @@ static void remove_non_marked(ValueArray *array, CompilerState *state) {
   }
 }
 
-DEFINEFN
 int psyco_simplify_array(ValueArray *array, CompilerState *state) {
   /* We remove a run-time Value if it is not directly in 'array' and
      if it is not in the sub-ValueArray of any virtual-time source. */
@@ -1164,7 +1147,7 @@ typedef struct { /* produced at compile time and read by the dispatcher */
 #if PROMOTION_FAST_COMMON_CASE
 static
 #else
-PSY_INLINE
+static inline
 #endif
     MachineCode *
     lookup_old_promotion_values(RuntimePromotion *fs, long value) {
@@ -1238,7 +1221,7 @@ static int quick_lookup_counter = 0;
   } while (0)
 #endif
 
-PSY_INLINE int lookup_count_previous_values(RuntimePromotion *fs,
+static inline int lookup_count_previous_values(RuntimePromotion *fs,
                                             PromotedValue **megabuf) {
   int result = 0;
   PromotedValue *buf = fs->local_chained_list;
@@ -1413,7 +1396,6 @@ static MachineCode *do_promotion_pyobj_mega(RuntimePromotion *fs, PyObject *key)
   return fix_fast_common_case(fs, (long)key, result);
 }
 
-DEFINEFN
 MachineCode *psyco_finish_promotion(CompilerState *state, Value *fix, int pflags) {
   RuntimePromotion *fs;
   void *do_promotion;
@@ -1480,7 +1462,6 @@ static void array_remove_inside_ct(ValueArray *array, Value *value) {
   }
 }
 
-DEFINEFN
 void psyco_unfix(CompilerState *state, Value *value) {
   /* Convert 'value' from compile-time to run-time variable. */
   Value *new_value;

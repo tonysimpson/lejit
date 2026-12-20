@@ -20,9 +20,9 @@ typedef struct {
 } EntryPoints;
 
 /* Returns NULL if there aren't any */
-EXTERNFN EntryPoints *find_entry_points(PyCodeObject *co);
+EntryPoints *find_entry_points(PyCodeObject *co);
 
 /* Makes them if there aren't any */
-EXTERNFN EntryPoints *get_entry_points(PyCodeObject *co);
+EntryPoints *get_entry_points(PyCodeObject *co);
 
 #endif /* _ENTRYPOINTS_H */

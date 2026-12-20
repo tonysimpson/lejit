@@ -96,7 +96,6 @@ static PyObject* direct_compute_tuple(Value* v, char* data)
 	return result;
 }
 
-DEFINEFN
 Value* PsycoTuple_New(int count, Value** source)
 {
 	int i;
@@ -117,7 +116,6 @@ Value* PsycoTuple_New(int count, Value** source)
 /* do not load a constant tuple into a ValueArray if longer than: */
 #define CT_TUPLE_LOAD_SIZE_LIMIT    15
 
-DEFINEFN
 int PsycoTuple_Load(Value* tuple)
 {
 	int size;
@@ -153,7 +151,6 @@ int PsycoTuple_Load(Value* tuple)
 	return size;
 }
 
-DEFINEFN
 Value* PsycoTuple_Concat(CompilerState* state, Value* v1, Value* v2)
 {
 	Value* result;
@@ -241,7 +238,6 @@ static Value* ptuple_item(CompilerState* state, Value* a, Value* i)
 }
 
 
-INITIALIZATIONFN
 void psy_tupleobject_init(void)
 {
 	PyMappingMethods *mm;

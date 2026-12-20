@@ -25,7 +25,6 @@ static Value* pmethod_get(CompilerState* state, PyMethodDescrObject* descr,
 }
 
 
-INITIALIZATIONFN
 void psy_descrobject_init(void)
 {
 	/* Member descriptors */

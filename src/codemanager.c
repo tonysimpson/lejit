@@ -16,7 +16,7 @@ typedef struct BigBuffer_s {
 static BigBuffer *big_buffers = NULL;
 static BigBuffer *completed_big_buffers = NULL;
 
-PSY_INLINE void check_signature(BigBuffer *b) {
+static inline void check_signature(BigBuffer *b) {
   if (b->signature != BUFFER_SIGNATURE)
     Py_FatalError("psyco: code buffer overwrite detected");
 }
@@ -83,7 +83,7 @@ static MachineCode *get_next_buffer(MachineCode **limit) {
   return (MachineCode *)b->position;
 }
 
-DEFINEFN int psyco_locked_buffers(void) {
+int psyco_locked_buffers(void) {
   BigBuffer *b;
   int count = 0;
   for (b = big_buffers; b != NULL; b = b->next)
@@ -155,25 +155,21 @@ static CodeBufferObject *new_code_buffer(CompilerState *state, CompiledVersions 
   return b;
 }
 
-DEFINEFN
 CodeBufferObject *psyco_new_code_buffer(CompilerState *state, CompiledVersions *versions,
                                         MachineCode **plimit) {
   return new_code_buffer(state, versions, NULL, plimit);
 }
 
-DEFINEFN
 CodeBufferObject *psyco_proxy_code_buffer(CompilerState *state,
                                           CompiledVersions *versions) {
   return new_code_buffer(state, versions, state->code, NULL);
 }
 
-DEFINEFN
 void psyco_shrink_code_buffer(CodeBufferObject *obj, MachineCode *codeend) {
   close_buffer_use(codeend);
   SET_CODEMODE(obj, "normal");
 }
 
-DEFINEFN
 void psyco_emergency_enlarge_buffer(MachineCode **pcode, MachineCode **pcodelimit) {
   MachineCode *code = *pcode;
   MachineCode *nextcode;
@@ -194,7 +190,6 @@ void psyco_emergency_enlarge_buffer(MachineCode **pcode, MachineCode **pcodelimi
 
 static PyObject *trashed = NULL;
 
-DEFINEFN
 void psyco_trash_object(PyObject *obj) {
   Py_XDECREF(trashed);
   trashed = obj;
@@ -212,7 +207,6 @@ static void codebuf_dealloc(CodeBufferObject *self) {
   PyObject_Del(self);
 }
 
-DEFINEVAR
 PyTypeObject CodeBuffer_Type = {
     PyVarObject_HEAD_INIT(NULL, 0) "CodeBuffer", /*tp_name*/
     sizeof(CodeBufferObject),                    /*tp_basicsize*/
@@ -231,5 +225,4 @@ PyTypeObject CodeBuffer_Type = {
     0,                           /*tp_call*/
 };
 
-DEFINEFN
 void codemanager_init() { PyType_Ready(&CodeBuffer_Type); }

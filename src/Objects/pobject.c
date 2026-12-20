@@ -2,7 +2,6 @@
 #include "../pycodegen.h"
 #include "pboolobject.h"
 
-DEFINEFN
 PyTypeObject *Psyco_NeedType(CompilerState *state, Value *value) {
   if (is_compiletime(value->source)) {
     /* optimization for the type of a known object */
@@ -16,7 +15,6 @@ PyTypeObject *Psyco_NeedType(CompilerState *state, Value *value) {
   }
 }
 
-DEFINEFN
 PyTypeObject *Psyco_KnownType(Value *value) {
   if (is_compiletime(value->source)) {
     PyObject *o = (PyObject *)CompileTime_Get(value->source)->value;
@@ -30,7 +28,6 @@ PyTypeObject *Psyco_KnownType(Value *value) {
   }
 }
 
-DEFINEFN
 Value *PsycoObject_IsTrue(CompilerState *state, Value *v) {
   PyTypeObject *tp;
   tp = (PyTypeObject *)Psyco_NeedType(state, v);
@@ -53,7 +50,6 @@ Value *PsycoObject_IsTrue(CompilerState *state, Value *v) {
     return Value_One();
 }
 
-DEFINEFN
 Value *PsycoObject_Repr(CompilerState *state, Value *v) {
   /* XXX implement me */
   Value *vstr =
@@ -66,14 +62,12 @@ Value *PsycoObject_Repr(CompilerState *state, Value *v) {
   return vstr;
 }
 
-DEFINEFN
 Value *PsycoObject_GetAttr(CompilerState *state, Value *o, Value *attr_name) {
   /* XXX tony: Add unicode optimization */
   return psyco_generic_call(state, PyObject_GetAttr, CfCommonNewRefPyObject, "vv",
                             o, attr_name);
 }
 
-DEFINEFN
 bool PsycoObject_SetAttr(CompilerState *state, Value *o, Value *vattrname,
                          Value *v) {
   PyObject *name;
@@ -119,7 +113,6 @@ generic:
                             v ? "vvv" : "vvl", o, vattrname, v) != NULL;
 }
 
-DEFINEFN
 Value *PsycoObject_GenericGetAttr(CompilerState *state, Value *obj,
                                     Value *vname) {
   /* XXX tony: Optimize this but allow changes to type dict */
@@ -172,7 +165,7 @@ static Value* try_rich_compare(CompilerState* state, Value* v, Value* w, int op)
   return Value_NotImplemented();
 }
 
-DEFINEFN Value *PsycoObject_RichCompare(CompilerState *state, Value *v,
+Value *PsycoObject_RichCompare(CompilerState *state, Value *v,
                                           Value *w, int op) {
   Value *res = try_rich_compare(state, v, w, op);
   if (IS_IMPLEMENTED(res)) return res;
@@ -181,7 +174,6 @@ DEFINEFN Value *PsycoObject_RichCompare(CompilerState *state, Value *v,
                             "vvl", v, w, (long)op);
 }
 
-DEFINEFN
 Value *PsycoObject_RichCompareBool(CompilerState *state, Value *v, Value *w,
                                      int op) {
   Value *diff;
@@ -223,7 +215,6 @@ static Value *collect_undeletable_vars(Value *value, Value *link) {
   return link;
 }
 
-DEFINEFN
 Value *Psyco_SafelyDeleteVar(CompilerState *state, Value *value) {
   Value *result;
   Value *head;
@@ -258,7 +249,6 @@ Value *Psyco_SafelyDeleteVar(CompilerState *state, Value *value) {
   return result;
 }
 
-INITIALIZATIONFN
 void psy_object_init(void) {
   /* associate the Python implementation of some functions with
      the one from Psyco */

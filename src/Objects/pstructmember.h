@@ -9,7 +9,6 @@
 #include "pobject.h"
 
 
-EXTERNFN
 Value* PsycoMember_GetOne(CompilerState* state, Value* addr, PyMemberDef* l);
 
 

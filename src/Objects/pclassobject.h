@@ -16,7 +16,7 @@
 #define iMETHOD_IM_SELF FIELD_INDEX(METHOD_im_self)
 #define METHOD_TOTAL FIELDS_TOTAL(METHOD_im_self)
 
-EXTERNFN Value *pinstancemethod_call(CompilerState *state, Value *methobj,
+Value *pinstancemethod_call(CompilerState *state, Value *methobj,
                                        Value *arg, Value *kw);
 
 /***************************************************************/
@@ -24,9 +24,8 @@ EXTERNFN Value *pinstancemethod_call(CompilerState *state, Value *methobj,
 
 /* not-yet-computed instance method objects. Usually not computed at all,
    but if it needs be, will call PyMethod_New(). */
-EXTERNVAR VirtualSource psyco_computed_method;
+extern VirtualSource psyco_computed_method;
 
-EXTERNFN
 Value *PsycoMethod_New(PyObject *func, Value *self);
 
 #endif /* _PSY_CLASSOBJECT_H */

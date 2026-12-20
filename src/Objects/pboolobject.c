@@ -1,6 +1,5 @@
 #include "pboolobject.h"
 
-DEFINEFN
 Value *PsycoBool_FromCondition(CompilerState *state, Condition condition) {
   Value *result =
       integer_conditional(state, condition, (long)Py_True, (long)Py_False);
@@ -8,7 +7,6 @@ Value *PsycoBool_FromCondition(CompilerState *state, Condition condition) {
   return result;
 }
 
-DEFINEFN
 Value *PsycoBool_FromObject(CompilerState *state, Value *object) {
   PyTypeObject *type = Psyco_KnownType(object);
   Value *is_true;
@@ -28,5 +26,4 @@ Value *PsycoBool_FromObject(CompilerState *state, Value *object) {
   return PsycoBool_FromCondition(state, condition);
 }
 
-INITIALIZATIONFN
 void psy_boolobject_init(void) { }

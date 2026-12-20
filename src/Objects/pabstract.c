@@ -19,7 +19,6 @@ static Value *type_error(CompilerState *state, const char *msg) {
   return NULL;
 }
 
-DEFINEFN
 Value *PsycoObject_Call(CompilerState *state, Value *callable_object,
                           Value *args,
                           Value *kw) { /* 'kw' may not be NULL */
@@ -38,7 +37,6 @@ Value *PsycoObject_Call(CompilerState *state, Value *callable_object,
   return NULL;
 }
 
-DEFINEFN
 Value *PsycoObject_GetItem(CompilerState *state, Value *o, Value *key) {
   PyMappingMethods *m;
   PyTypeObject *tp = Psyco_NeedType(state, o);
@@ -74,7 +72,6 @@ Value *PsycoObject_GetItem(CompilerState *state, Value *o, Value *key) {
                             o, key);
 }
 
-DEFINEFN
 bool PsycoObject_SetItem(CompilerState *state, Value *o, Value *key,
                          Value *value) {
   PyMappingMethods *m;
@@ -116,7 +113,6 @@ generic:
                             key, value) != NULL;
 }
 
-DEFINEFN
 Value *PsycoObject_Size(CompilerState *state, Value *o) {
   PySequenceMethods *m;
   void *f;
@@ -138,17 +134,14 @@ Value *PsycoObject_Size(CompilerState *state, Value *o) {
   return Psyco_META1(state, f, CfCommonPySSizeTResult, "v", o);
 }
 
-DEFINEFN
 Value *psyco_generic_immut_ob_size(CompilerState *state, Value *o) {
   return psyco_get_field(state, o, FIX_size);
 }
 
-DEFINEFN
 Value *psyco_generic_mut_ob_size(CompilerState *state, Value *o) {
   return psyco_get_field(state, o, VAR_size);
 }
 
-DEFINEFN
 Value *PsycoSequence_GetItem(CompilerState *state, Value *o, Value *i) {
   PySequenceMethods *m;
   PyTypeObject *tp = Psyco_NeedType(state, o);
@@ -183,7 +176,6 @@ Value *PsycoSequence_GetItem(CompilerState *state, Value *o, Value *i) {
   return type_error(state, "unindexable object");
 }
 
-DEFINEFN
 bool PsycoSequence_SetItem(CompilerState *state, Value *o, Value *i,
                            Value *value) {
   PySequenceMethods *m;
@@ -224,7 +216,6 @@ bool PsycoSequence_SetItem(CompilerState *state, Value *o, Value *i,
   return false;
 }
 
-DEFINEFN
 Value *PsycoSequence_Contains(CompilerState *state, Value *seq, Value *ob) {
   PySequenceMethods *sqm;
   PyTypeObject *tp = Psyco_NeedType(state, seq);
@@ -241,7 +232,6 @@ Value *PsycoSequence_Contains(CompilerState *state, Value *seq, Value *ob) {
                             "vv", seq, ob);
 }
 
-DEFINEFN
 Value *PsycoSequence_Tuple(CompilerState *state, Value *seq) {
   /* XXX implement me */
   Value *v = psyco_generic_call(state, PySequence_Tuple, CfCommonNewRefPyObject,
@@ -278,7 +268,7 @@ static Value *unary_op(CompilerState *state, Value *o, const int op_slot,
 }
 
 #define UNARY_FUNC(name, op)                                                   \
-  DEFINEFN Value *PsycoNumber_##name(CompilerState *state, Value *o) {         \
+  Value *PsycoNumber_##name(CompilerState *state, Value *o) {         \
     return unary_op(state, o, NB_SLOT(op), PyNumber_##name);                     \
   }
 
@@ -354,7 +344,7 @@ static Value *binary_op(CompilerState *state, Value *v, Value *w,
 }
 
 #define BINARY_FUNC(name, op, op_name)                                         \
-  DEFINEFN Value *PsycoNumber_##name(CompilerState *state, Value *v,            \
+  Value *PsycoNumber_##name(CompilerState *state, Value *v,            \
                                        Value *w) {                           \
     return binary_op(state, v, w, NB_SLOT(op), PyNumber_##name, op_name);         \
   }
@@ -372,7 +362,6 @@ BINARY_FUNC(FloorDivide, nb_floor_divide, "//")
 BINARY_FUNC(TrueDivide, nb_true_divide, "/")
 BINARY_FUNC(Remainder, nb_remainder, "%")
 
-DEFINEFN
 Value *PsycoNumber_Add(CompilerState *state, Value *v, Value *w) {
   Value *result = binary_op1(state, v, w, NB_SLOT(nb_add), PyNumber_Add);
   if (!IS_IMPLEMENTED(result)) {
@@ -412,7 +401,6 @@ static Value *psequence_repeat(CompilerState *state, void *repeatfunc,
   return result;
 }
 
-DEFINEFN
 Value *PsycoNumber_Multiply(CompilerState *state, Value *v, Value *w) {
   Value *result =
       binary_op1(state, v, w, NB_SLOT(nb_multiply), PyNumber_Multiply);
@@ -430,7 +418,6 @@ Value *PsycoNumber_Multiply(CompilerState *state, Value *v, Value *w) {
   return result;
 }
 
-DEFINEFN
 Value *PsycoNumber_Power(CompilerState *state, Value *v1, Value *v2,
                            Value *v3) {
   /* limited support -- the goal is only to support
@@ -466,7 +453,6 @@ fallback:
                             v1, v2, v3);
 }
 
-DEFINEFN
 Value *PsycoNumber_PowerNoMod(CompilerState *state, Value *v, Value *w) {
   Value *none = Value_None();
   Value *result = PsycoNumber_Power(state, v, w, none);
@@ -511,7 +497,7 @@ static Value *binary_iop(CompilerState *state, Value *v, Value *w,
 }
 
 #define INPLACE_BINOP(name, iop, op, op_name)                                  \
-  DEFINEFN Value *PsycoNumber_##name(CompilerState *state, Value *v,            \
+  Value *PsycoNumber_##name(CompilerState *state, Value *v,            \
                                        Value *w) {                           \
     return binary_iop(state, v, w, NB_SLOT(iop), NB_SLOT(op), PyNumber_##name,    \
                       op_name);                                                \
@@ -528,7 +514,6 @@ INPLACE_BINOP(InPlaceFloorDivide, nb_inplace_floor_divide, nb_floor_divide,
 INPLACE_BINOP(InPlaceTrueDivide, nb_inplace_true_divide, nb_true_divide, "/=")
 INPLACE_BINOP(InPlaceRemainder, nb_inplace_remainder, nb_remainder, "%=")
 
-DEFINEFN
 Value *PsycoNumber_InPlaceAdd(CompilerState *state, Value *v, Value *w) {
   Value *result =
       binary_iop1(state, v, w, NB_SLOT(nb_inplace_add), NB_SLOT(nb_add),
@@ -549,7 +534,6 @@ Value *PsycoNumber_InPlaceAdd(CompilerState *state, Value *v, Value *w) {
   return result;
 }
 
-DEFINEFN
 Value *PsycoNumber_InPlaceMultiply(CompilerState *state, Value *v, Value *w) {
   Value *result =
       binary_iop1(state, v, w, NB_SLOT(nb_inplace_multiply), NB_SLOT(nb_multiply),
@@ -579,7 +563,6 @@ Value *PsycoNumber_InPlaceMultiply(CompilerState *state, Value *v, Value *w) {
   return result;
 }
 
-DEFINEFN
 Value *PsycoNumber_InPlacePower(CompilerState *state, Value *v1, Value *v2,
                                   Value *v3) {
   /* XXX implement the ternary operators */
@@ -587,7 +570,6 @@ Value *PsycoNumber_InPlacePower(CompilerState *state, Value *v1, Value *v2,
                             "vvv", v1, v2, v3);
 }
 
-DEFINEFN
 Value *PsycoNumber_InPlacePowerNoMod(CompilerState *state, Value *v,
                                        Value *w) {
   Value *none = Value_None();
@@ -596,20 +578,17 @@ Value *PsycoNumber_InPlacePowerNoMod(CompilerState *state, Value *v,
   return result;
 }
 
-DEFINEFN
 Value *PsycoNumber_MatrixMultiply(CompilerState *state, Value *v, Value *w) {
   return psyco_generic_call(state, PyNumber_MatrixMultiply, CfCommonNewRefPyObject,
                             "vv", v, w);
 }
 
-DEFINEFN
 Value *PsycoNumber_InPlaceMatrixMultiply(CompilerState *state, Value *v,
                                            Value *w) {
   return psyco_generic_call(state, PyNumber_InPlaceMatrixMultiply,
                             CfCommonNewRefPyObject, "vv", v, w);
 }
 
-DEFINEFN
 Value *PsycoObject_GetIter(CompilerState *state, Value *o) {
   getiterfunc f;
   PyTypeObject *t = Psyco_NeedType(state, o);
@@ -626,7 +605,6 @@ Value *PsycoObject_GetIter(CompilerState *state, Value *o) {
   }
 }
 
-DEFINEFN
 Value *PsycoIter_Next(CompilerState *state, Value *iter) {
   PyTypeObject *tp = Psyco_NeedType(state, iter);
   if (tp == NULL)
@@ -639,7 +617,6 @@ Value *PsycoIter_Next(CompilerState *state, Value *iter) {
   return Psyco_META1(state, tp->tp_iternext, CfCommonIterNext, "v", iter);
 }
 
-DEFINEFN
 Value *psyco_generic_subscript(CompilerState *state, Value *o, Value *key) {
   /* This is the meta-implementation of the mapping item assignment
      for sequences, which is called for any expression of the
@@ -669,7 +646,6 @@ Value *psyco_generic_subscript(CompilerState *state, Value *o, Value *key) {
   }
 }
 
-DEFINEFN
 Value *psyco_generic_ass_subscript(CompilerState *state, Value *o, Value *key,
                                      Value *value) {
   /* see psyco_generic_subscript() for comments */

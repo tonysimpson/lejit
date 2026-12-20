@@ -46,7 +46,6 @@ static void write_glue_run_code_fn(CompilerState *state, bool aligned) {
   END_CODE
 }
 
-DEFINEFN
 PyObject *psyco_processor_run(PyThreadState *tstate, CodeBufferObject *codebuf,
                               long initial_stack[]) {
   int argc = RUN_ARGC(codebuf);
@@ -80,7 +79,6 @@ void write_psyco_int_mul_ovf(CompilerState *state) {
   END_CODE
 }
 
-INITIALIZATIONFN
 void psyco_processor_init(void) {
   MachineCode *limit;
   CodeBufferObject *codebuf = psyco_new_code_buffer(NULL, NULL, &limit);

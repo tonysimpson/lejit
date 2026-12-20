@@ -28,27 +28,27 @@
 #include <iinitialize.h> /* processor-specific initialization */
 
 /* internal part for psyco.c */
-EXTERNFN void psyco_compiler_init(void);    /* vcompiler.c */
-EXTERNFN void psyco_codegen_init(void);     /* codegen.c */
-EXTERNFN void psyco_pycompiler_init(void);  /* Python/pycompiler.c */
-EXTERNFN void psyco_bltinmodule_init(void); /* Python/pbltinmodule.c */
-EXTERNFN void psy_object_init(void);        /* Objects/pobject.c */
-EXTERNFN void psy_classobject_init(void);   /* Objects/pclassobject.c */
-EXTERNFN void psy_descrobject_init(void);   /* Objects/pdescrobject.c */
-EXTERNFN void psy_dictobject_init(void);    /* Objects/pdictobject.c */
-EXTERNFN void psy_floatobject_init(void);   /* Objects/pfloatobject.c */
-EXTERNFN void psy_funcobject_init(void);    /* Objects/pfuncobject.c */
-EXTERNFN void psy_iterobject_init(void);    /* Objects/piterobject.c */
-EXTERNFN void psy_listobject_init(void);    /* Objects/plistobject.c */
-EXTERNFN void psy_longobject_init(void);    /* Objects/plongobject.c */
-EXTERNFN void psy_methodobject_init(void);  /* Objects/pmethodobject.c */
-EXTERNFN void psy_tupleobject_init(void);   /* Objects/ptupleobject.c */
-EXTERNFN void psyco_initmath(void);         /* Modules/pmath.c */
-EXTERNFN int le_eval_hook_init(void);       /* eval_hook.c */
-EXTERNFN void codemanager_init();           /* codemanager.c */
-EXTERNFN void entrypoints_init(void);       /* entrypoints.c */
+void psyco_compiler_init(void);    /* vcompiler.c */
+void psyco_codegen_init(void);     /* codegen.c */
+void psyco_pycompiler_init(void);  /* Python/pycompiler.c */
+void psyco_bltinmodule_init(void); /* Python/pbltinmodule.c */
+void psy_object_init(void);        /* Objects/pobject.c */
+void psy_classobject_init(void);   /* Objects/pclassobject.c */
+void psy_descrobject_init(void);   /* Objects/pdescrobject.c */
+void psy_dictobject_init(void);    /* Objects/pdictobject.c */
+void psy_floatobject_init(void);   /* Objects/pfloatobject.c */
+void psy_funcobject_init(void);    /* Objects/pfuncobject.c */
+void psy_iterobject_init(void);    /* Objects/piterobject.c */
+void psy_listobject_init(void);    /* Objects/plistobject.c */
+void psy_longobject_init(void);    /* Objects/plongobject.c */
+void psy_methodobject_init(void);  /* Objects/pmethodobject.c */
+void psy_tupleobject_init(void);   /* Objects/ptupleobject.c */
+void psyco_initmath(void);         /* Modules/pmath.c */
+int le_eval_hook_init(void);       /* eval_hook.c */
+void codemanager_init();           /* codemanager.c */
+void entrypoints_init(void);       /* entrypoints.c */
 
-PSY_INLINE void initialize_all_files(void) {
+static inline void initialize_all_files(void) {
   initialize_processor_files();
   psyco_compiler_init();    /* vcompiler.c */
   psyco_codegen_init();     /* codegen.c */

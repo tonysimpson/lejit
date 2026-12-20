@@ -9,14 +9,14 @@
 #include "pobject.h"
 #include "pabstract.h"
 
-EXTERNFN Value* PsycoDict_New(CompilerState* state);
-EXTERNFN Value* PsycoDict_Copy(CompilerState* state, Value* orig);
-EXTERNFN bool PsycoDict_SetItem(CompilerState* state, Value* vdict,
+Value* PsycoDict_New(CompilerState* state);
+Value* PsycoDict_Copy(CompilerState* state, Value* orig);
+bool PsycoDict_SetItem(CompilerState* state, Value* vdict,
 				Value* key, Value* vvalue);
-EXTERNFN bool PsycoDict_SetItemC(CompilerState* state, Value* vdict,
+bool PsycoDict_SetItemC(CompilerState* state, Value* vdict,
                                  PyObject* key, Value* vvalue);
-EXTERNFN Value* PsycoDict_NewPresized(CompilerState* state, long minused);
-EXTERNFN Value* PsycoDict_FromPairs(CompilerState* state, int count,
+Value* PsycoDict_NewPresized(CompilerState* state, long minused);
+Value* PsycoDict_FromPairs(CompilerState* state, int count,
                                       Value** pairs);
 
 

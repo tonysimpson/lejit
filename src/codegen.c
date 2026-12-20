@@ -6,7 +6,6 @@
 
 /*** The processor-independent part of the code generator. ***/
 
-DEFINEFN
 MachineCode *
 psyco_finish_return(CompilerState *state, Source retval)
 {
@@ -25,7 +24,6 @@ psyco_finish_return(CompilerState *state, Source retval)
 #if HAVE_CCREG
 static VirtualSource cc_functions_table[CC_TOTAL];
 
-DEFINEFN
 Condition
 cc_from_vsource(Source source)
 {
@@ -51,7 +49,6 @@ generic_computed_cc(CompilerState *state, Value *v)
     return true;
 }
 
-DEFINEFN
 Value *
 Value_FromCondition(CompilerState *state, Condition condition)
 {
@@ -87,14 +84,12 @@ Value_FromCondition(CompilerState *state, Condition condition)
     return result;
 }
 
-DEFINEFN
 VirtualTimeSource
 psyco_source_condition(Condition condition)
 {
     return VirtualTime_New(cc_functions_table + (int)condition);
 }
 
-DEFINEFN
 Condition
 psyco_vsource_cc(Source source)
 {
@@ -108,7 +103,6 @@ psyco_vsource_cc(Source source)
     return CC_ALWAYS_FALSE;
 }
 
-DEFINEFN
 void
 psyco_resolved_cc(CompilerState *state, Condition known_true)
 {
@@ -152,12 +146,11 @@ computed_promotion(CompilerState *state, Value *v)
     return psyco_vsource_not_important.compute_fn(state, v);
 }
 
-DEFINEVAR Promotion psyco_nonfixed_promotion;
-DEFINEVAR Promotion psyco_nonfixed_pyobj_promotion;
-/*DEFINEVAR Promotion psyco_nonfixed_promotion_mega;*/
-DEFINEVAR Promotion psyco_nonfixed_pyobj_promotion_mega;
+Promotion psyco_nonfixed_promotion;
+Promotion psyco_nonfixed_pyobj_promotion;
+/*Promotion psyco_nonfixed_promotion_mega;*/
+Promotion psyco_nonfixed_pyobj_promotion_mega;
 
-DEFINEFN
 bool
 psyco_vsource_is_promotion(VirtualTimeSource source)
 {
@@ -168,16 +161,15 @@ psyco_vsource_is_promotion(VirtualTimeSource source)
 /***   Calling C functions                                     ***/
 
 /* implemented in iencoding.c */
-EXTERNFN Value *
+Value *
 compile_time_call(CompilerState *state, void *c_function, int flags, int arg_count,
                   char argtags[], long args[]);
-EXTERNFN Value *
+Value *
 run_time_call(CompilerState *state, void *c_function, int flags, int arg_count,
               char argtags[], long args[], int total_output_array_size);
 
 #define MAX_ARGUMENTS_COUNT 7
 
-DEFINEFN
 Value *
 psyco_generic_call(CompilerState *state, void *c_function, int flags,
                    const char *arguments, ...)
@@ -332,7 +324,6 @@ psyco_generic_call(CompilerState *state, void *c_function, int flags,
 static Condition
 int_cmp_i(CompilerState *state, Value *rt1, long immed2, int py_op);
 
-DEFINEFN
 Condition
 integer_non_null(CompilerState *state, Value *value)
 {
@@ -357,7 +348,6 @@ integer_non_null(CompilerState *state, Value *value)
     return result;
 }
 
-DEFINEFN
 Condition
 integer_NON_NULL(CompilerState *state, Value *value)
 {
@@ -401,7 +391,6 @@ integer_NON_NULL(CompilerState *state, Value *value)
         return Value_New(CompileTime_New(c));                       \
     }
 
-DEFINEFN
 Value *
 integer_add(CompilerState *state, Value *v1, Value *v2, bool ovf)
 {
@@ -437,7 +426,6 @@ integer_add(CompilerState *state, Value *v1, Value *v2, bool ovf)
         ovf, ovf && is_nonneg(v1->source) && is_nonneg(v2->source));
 }
 
-DEFINEFN
 Value *
 integer_add_i(CompilerState *state, Value *v1, long value2, bool unsafe)
 {
@@ -456,7 +444,6 @@ integer_add_i(CompilerState *state, Value *v1, long value2, bool unsafe)
     }
 }
 
-DEFINEFN
 Value *
 integer_sub(CompilerState *state, Value *v1, Value *v2, bool ovf)
 {
@@ -484,7 +471,6 @@ integer_sub(CompilerState *state, Value *v1, Value *v2, bool ovf)
     return BINARY_INSTR_SUB(ovf, false);
 }
 
-DEFINEFN
 Value *
 integer_or(CompilerState *state, Value *v1, Value *v2)
 {
@@ -494,7 +480,6 @@ integer_or(CompilerState *state, Value *v1, Value *v2)
                            is_nonneg(v1->source) && is_nonneg(v2->source));
 }
 
-DEFINEFN
 Value *
 integer_xor(CompilerState *state, Value *v1, Value *v2)
 {
@@ -504,7 +489,6 @@ integer_xor(CompilerState *state, Value *v1, Value *v2)
                             is_nonneg(v1->source) && is_nonneg(v2->source));
 }
 
-DEFINEFN
 Value *
 integer_and(CompilerState *state, Value *v1, Value *v2)
 {
@@ -533,7 +517,6 @@ int_mul_i(CompilerState *state, Value *v1, long value2, bool ovf)
     }
 }
 
-DEFINEFN
 Value *
 integer_mul(CompilerState *state, Value *v1, Value *v2, bool ovf)
 {
@@ -558,7 +541,6 @@ integer_mul(CompilerState *state, Value *v1, Value *v2, bool ovf)
         ovf, ovf && is_rtnonneg(v1->source) && is_rtnonneg(v2->source));
 }
 
-DEFINEFN
 Value *
 integer_mul_i(CompilerState *state, Value *v1, long value2)
 {
@@ -570,7 +552,6 @@ integer_mul_i(CompilerState *state, Value *v1, long value2)
     return int_mul_i(state, v1, value2, false);
 }
 
-DEFINEFN
 Value *
 integer_lshift(CompilerState *state, Value *v1, Value *v2)
 {
@@ -597,7 +578,6 @@ integer_lshift(CompilerState *state, Value *v1, Value *v2)
     return BINARY_INSTR_LSHIFT(false);
 }
 
-DEFINEFN
 Value *
 integer_lshift_i(CompilerState *state, Value *v1, long counter)
 {
@@ -622,7 +602,7 @@ integer_lshift_i(CompilerState *state, Value *v1, long counter)
     }
 }
 
-DEFINEFN /* signed */
+/* signed */
     Value *
     integer_rshift(CompilerState *state, Value *v1, Value *v2)
 {
@@ -649,7 +629,7 @@ DEFINEFN /* signed */
     return BINARY_INSTR_RSHIFT(is_nonneg(v1->source));
 }
 
-DEFINEFN /* signed */
+/* signed */
     Value *
     integer_rshift_i(CompilerState *state, Value *v1, long counter)
 {
@@ -677,7 +657,6 @@ DEFINEFN /* signed */
     }
 }
 
-DEFINEFN
 Value *
 integer_urshift_i(CompilerState *state, Value *v1, long counter)
 {
@@ -703,7 +682,6 @@ integer_urshift_i(CompilerState *state, Value *v1, long counter)
     }
 }
 
-/* DEFINEFN */
 /* Value* integer_lshift(CompilerState* state, Value* v1, Value* v2) */
 /* { */
 /*   NonVirtualSource v1s, v2s; */
@@ -730,7 +708,6 @@ integer_urshift_i(CompilerState *state, Value *v1, long counter)
         return Value_New(CompileTime_New(c));        \
     }
 
-DEFINEFN
 Value *
 integer_inv(CompilerState *state, Value *v1)
 {
@@ -739,7 +716,6 @@ integer_inv(CompilerState *state, Value *v1)
     return UNARY_INSTR_INV(false, false);
 }
 
-DEFINEFN
 Value *
 integer_neg(CompilerState *state, Value *v1, bool ovf)
 {
@@ -748,7 +724,6 @@ integer_neg(CompilerState *state, Value *v1, bool ovf)
     return UNARY_INSTR_NEG(ovf, false);
 }
 
-DEFINEFN
 Value *
 integer_abs(CompilerState *state, Value *v1, bool ovf)
 {
@@ -912,7 +887,6 @@ static const int inverted_py_op[8] = {
     /* (6)    */ -1,
     /* (7)    */ -1};
 
-DEFINEFN
 Condition
 integer_cmp(CompilerState *state, Value *v1, Value *v2, int py_op)
 {
@@ -958,7 +932,6 @@ integer_cmp(CompilerState *state, Value *v1, Value *v2, int py_op)
     }
 }
 
-DEFINEFN
 Condition
 integer_cmp_i(CompilerState *state, Value *v1, long value2, int py_op)
 {
@@ -973,7 +946,6 @@ integer_cmp_i(CompilerState *state, Value *v1, long value2, int py_op)
         return int_cmp_i(state, v1, value2, py_op);
 }
 
-DEFINEFN
 Value *
 integer_conditional(CompilerState *state, Condition condition, long immed_true,
                     long immed_false)
@@ -990,7 +962,6 @@ integer_conditional(CompilerState *state, Condition condition, long immed_true,
     }
 }
 
-INITIALIZATIONFN
 void
 psyco_codegen_init(void)
 {

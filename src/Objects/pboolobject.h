@@ -6,9 +6,9 @@
 
 /* Py_True if the condition holds, or Py_False. They are immortal, so there is
    no reference to count. */
-EXTERNFN Value *PsycoBool_FromCondition(CompilerState *state, Condition condition);
+Value *PsycoBool_FromCondition(CompilerState *state, Condition condition);
 
 /* bool(object). It calls Python if the type of the object isn't known. */
-EXTERNFN Value *PsycoBool_FromObject(CompilerState *state, Value *object);
+Value *PsycoBool_FromObject(CompilerState *state, Value *object);
 
 #endif /* _PSY_BOOLOBJECT_H */

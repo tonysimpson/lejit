@@ -36,9 +36,9 @@
 
 /* Return the type of an object, or NULL in case of exception (typically
    a promotion exception). */
-EXTERNFN PyTypeObject* Psyco_NeedType(CompilerState* state, Value* value);
+PyTypeObject* Psyco_NeedType(CompilerState* state, Value* value);
 
-PSY_INLINE PyTypeObject* Psyco_FastType(Value* value) {
+static inline PyTypeObject* Psyco_FastType(Value* value) {
 	/* fast version.  Only call this when you know the type has
 	   already been loaded by a previous Psyco_NeedType() */
 	Value* vtp = Value_GetItem(value, iOB_TYPE);
@@ -53,7 +53,7 @@ PSY_INLINE PyTypeObject* Psyco_FastType(Value* value) {
 
 /* Is the given object is of the given type (or a subtype of it) ?
    Returns -1 in case of error or if promotion is requested. */
-PSY_INLINE int Psyco_VerifyType(CompilerState* state, Value* value, PyTypeObject* tp) {
+static inline int Psyco_VerifyType(CompilerState* state, Value* value, PyTypeObject* tp) {
 	PyTypeObject* vtp = Psyco_NeedType(state, value);
 	if (vtp == NULL)
 		return -1;
@@ -61,18 +61,18 @@ PSY_INLINE int Psyco_VerifyType(CompilerState* state, Value* value, PyTypeObject
 }
 /* Return the type that the object is known to be of, or NULL if unknown.
    Never fails. */
-EXTERNFN PyTypeObject* Psyco_KnownType(Value* value);
+PyTypeObject* Psyco_KnownType(Value* value);
 
 /* A class written in Python can be given new methods after we have compiled
    code that uses it, so compiled code can't rely on the ones it has now */
-PSY_INLINE bool Psyco_TypeCanChange(PyTypeObject* tp) {
+static inline bool Psyco_TypeCanChange(PyTypeObject* tp) {
 	return !PyType_HasFeature(tp, Py_TPFLAGS_IMMUTABLETYPE);
 }
 
 /* Use this to assert the type of an object. Do not use unless you are
    sure about it! (e.g. don't use this for integer-computing functions
    if they might return a long in case of overflow) */
-PSY_INLINE void Psyco_AssertType(CompilerState* state, Value* value, PyTypeObject* tp) {
+static inline void Psyco_AssertType(CompilerState* state, Value* value, PyTypeObject* tp) {
 	psyco_assert_field(state, value, OB_type, (long) tp);
 }
 
@@ -80,7 +80,7 @@ PSY_INLINE void Psyco_AssertType(CompilerState* state, Value* value, PyTypeObjec
    so that only compile-time NULLs or run-time pointers from which we have
    not read anything yet can be NULL. Virtual-time pointers are assumed never
    to be NULL. */
-PSY_INLINE Condition object_non_null(CompilerState* state, Value* v) {
+static inline Condition object_non_null(CompilerState* state, Value* v) {
 	if (is_virtualtime(v->source) || v->array != NullArray)
 		return CC_ALWAYS_TRUE;
 	else
@@ -90,21 +90,21 @@ PSY_INLINE Condition object_non_null(CompilerState* state, Value* v) {
 
 /* The following functions are Psyco implementations of common functions
    of the standard interpreter. */
-EXTERNFN Value* PsycoObject_IsTrue(CompilerState* state, Value* v);
-EXTERNFN Value* PsycoObject_Repr(CompilerState* state, Value* v);
+Value* PsycoObject_IsTrue(CompilerState* state, Value* v);
+Value* PsycoObject_Repr(CompilerState* state, Value* v);
 
 /* Note: DelAttr() is SetAttr() with 'v' set to NULL (and not some Value
    that would happend to contain zero). */
-EXTERNFN Value* PsycoObject_GetAttr(CompilerState* state, Value* o,
+Value* PsycoObject_GetAttr(CompilerState* state, Value* o,
                                       Value* attr_name);
-EXTERNFN bool PsycoObject_SetAttr(CompilerState* state, Value* o,
+bool PsycoObject_SetAttr(CompilerState* state, Value* o,
                                   Value* attr_name, Value* v);
-EXTERNFN Value* PsycoObject_GenericGetAttr(CompilerState* state, Value* obj,
+Value* PsycoObject_GenericGetAttr(CompilerState* state, Value* obj,
                                              Value* vname);
 
-EXTERNFN Value* PsycoObject_RichCompare(CompilerState* state, Value* v,
+Value* PsycoObject_RichCompare(CompilerState* state, Value* v,
 					  Value* w, int op);
-EXTERNFN Value* PsycoObject_RichCompareBool(CompilerState* state,
+Value* PsycoObject_RichCompareBool(CompilerState* state,
                                               Value* v,
                                               Value* w, int op);
 
@@ -151,7 +151,7 @@ static Value* cname  fargs  {						\
 
 
 /* for dispatcher.c */
-EXTERNFN Value* Psyco_SafelyDeleteVar(CompilerState* state, Value* value);
+Value* Psyco_SafelyDeleteVar(CompilerState* state, Value* value);
 
 
 #endif /* _PSY_OBJECT_H */

@@ -187,7 +187,7 @@ not_ok:
     Py_RETURN_NONE;
 }
 
-DEFINEFN PyObject *
+PyObject *
 psyco_get_merge_points(PyCodeObject *co, int module)
 {
     EntryPoints *entry_points = get_entry_points(co);
@@ -196,7 +196,7 @@ psyco_get_merge_points(PyCodeObject *co, int module)
     return entry_points->merge_points;
 }
 
-DEFINEFN MergePoint *
+MergePoint *
 psyco_next_merge_point(PyObject *mergepoints, int position)
 {
     MergePoint *mp = psyco_first_merge_point(mergepoints);
@@ -206,14 +206,14 @@ psyco_next_merge_point(PyObject *mergepoints, int position)
     return mp;
 }
 
-DEFINEFN MergePoint *
+MergePoint *
 psyco_first_merge_point(PyObject *mergepoints)
 {
     return &(((MergePointReport *)PyCapsule_GetPointer(mergepoints, NULL))
                  ->mergepoints[0]);
 }
 
-DEFINEFN MergePoint *
+MergePoint *
 psyco_exact_merge_point(PyObject *mergepoints, int position)
 {
     MergePoint *mp = psyco_next_merge_point(mergepoints, position);
@@ -223,7 +223,7 @@ psyco_exact_merge_point(PyObject *mergepoints, int position)
     return NULL;
 }
 
-DEFINEFN int
+int
 psyco_mp_flags(PyObject *mergepoints)
 {
     MergePointReport *report = PyCapsule_GetPointer(mergepoints, NULL);

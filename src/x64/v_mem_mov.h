@@ -15,7 +15,7 @@
 
 /* Loads a value from base + (index << scale) + offset and returns it, or
    stores 'v' there if it isn't NULL. 'index' can be NULL. */
-EXTERNFN Value* v_mem_mov(CompilerState *state, Value *v, Value *base,
+Value* v_mem_mov(CompilerState *state, Value *v, Value *base,
                             Value *index, long offset, unsigned char scale,
                             bool signed_);
 

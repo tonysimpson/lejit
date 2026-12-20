@@ -1,13 +1,11 @@
 #include "plongobject.h"
 
-DEFINEFN
 Value *PsycoLong_AsLong(CompilerState *state, Value *v) {
   /* XXX implement me */
   return psyco_generic_call(state, PyLong_AsLong,
                             CfReturnTypeLong | CfPyErrCheckMinus1, "v", v);
 }
 
-DEFINEFN
 bool PsycoLong_AsDouble(CompilerState *state, Value *v, Value **vd) {
   /* XXX implement me */
   if ((*vd = psyco_generic_call(state, PyLong_AsDouble,
@@ -18,7 +16,6 @@ bool PsycoLong_AsDouble(CompilerState *state, Value *v, Value **vd) {
   return true;
 }
 
-DEFINEFN
 Value *PsycoLong_FromUnsignedLong(CompilerState *state, Value *v) {
   Value *result = psyco_generic_call(state, PyLong_FromUnsignedLong,
                                        CfCommonNewRefPyObject, "v", v);
@@ -27,7 +24,6 @@ Value *PsycoLong_FromUnsignedLong(CompilerState *state, Value *v) {
   return result;
 }
 
-DEFINEFN
 Value *PsycoLong_FromLong(CompilerState *state, Value *v) {
   Value *result = psyco_generic_call(state, PyLong_FromLong,
                                        CfCommonNewRefPyObject, "v", v);
@@ -36,7 +32,6 @@ Value *PsycoLong_FromLong(CompilerState *state, Value *v) {
   return result;
 }
 
-DEFINEFN
 Value *PsycoLong_FROM_LONG(CompilerState *state, Value *v) {
   Value *result = PsycoLong_FromLong(state, v);
   if(result != NULL) {
@@ -85,7 +80,6 @@ static Value *plong_pow(CompilerState *state, Value *v1, Value *v2,
                             CfCommonCheckNotImplemented, "vvv", v1, v2, v3);
 }
 
-INITIALIZATIONFN
 void psy_longobject_init(void) {
   PyNumberMethods *m = PyLong_Type.tp_as_number;
 

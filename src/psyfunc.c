@@ -100,7 +100,7 @@ static bool fncall_collect_arguments(struct fncall_arg_s *fncall,
   return true;
 }
 
-PSY_INLINE void fncall_finish_store(struct fncall_arg_s *fncall,
+static inline void fncall_finish_store(struct fncall_arg_s *fncall,
                                     CompilerState *state) {
   ValueArray_Release(fncall->input_values);
 
@@ -223,7 +223,6 @@ static Value *call_with_inline_frame(CompilerState *state,
   return vresult;
 }
 
-DEFINEFN
 Value *psyco_save_inline_state(CompilerState *state) {
   int i = state->values.count;
   Value **pp = state->values.items;
@@ -239,7 +238,6 @@ Value *psyco_save_inline_state(CompilerState *state) {
   return v;
 }
 
-DEFINEFN
 CompilerState *psyco_restore_inline_state(CompilerState *state, ValueArray **a) {
   int i;
   Value *v;
@@ -291,7 +289,6 @@ static PyObject *cimpl_call_pyfunc(PyCodeObject *co, PyObject *globals,
       defcount = 0; /* vdefaults==NULL at run-time */                          \
   } while (0)
 
-DEFINEFN
 Value *psyco_call_pyfunc(CompilerState *state, PyCodeObject *co, Value *vglobals,
                            Value *vdefaults, Value *arg_tuple,
                            int recursion) {

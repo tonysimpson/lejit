@@ -60,7 +60,6 @@ static PyObject *LeEval_EvalFrame(PyThreadState *tstate,
   return original_eval_frame(tstate, frame, throwflag);
 }
 
-INITIALIZATIONFN
 int le_eval_hook_init(void) {
   PyInterpreterState *interp = PyInterpreterState_Get();
   if (original_eval_frame == NULL) {

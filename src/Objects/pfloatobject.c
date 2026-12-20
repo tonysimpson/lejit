@@ -36,11 +36,10 @@ static double cimpl_fp_neg(double a) { return -a; }
 
 static double cimpl_fp_abs(double a) { return fabs(a); }
 
-DEFINEFN double cimpl_fp_from_long(long value) { return (double)value; }
+double cimpl_fp_from_long(long value) { return (double)value; }
 
-DEFINEFN double cimpl_fp_from_float(float value) { return (double)value; }
+double cimpl_fp_from_float(float value) { return (double)value; }
 
-DEFINEFN
 Value *PsycoFloat_FromFloat(CompilerState *state, Value *vfloat) {
   Value *x;
   x = psyco_generic_call(state, cimpl_fp_from_float, CfReturnTypeDouble | CfPure,
@@ -51,7 +50,6 @@ Value *PsycoFloat_FromFloat(CompilerState *state, Value *vfloat) {
   return x;
 }
 
-DEFINEFN
 bool PsycoFloat_AsDouble(CompilerState *state, Value *v, Value **result) {
   PyNumberMethods *nb;
   PyTypeObject *tp;
@@ -117,7 +115,7 @@ static PyObject *direct_compute_float(Value *floatobj, char *data) {
   return PyFloat_FromDouble(value);
 }
 
-DEFINEVAR VirtualSource psyco_computed_float;
+VirtualSource psyco_computed_float;
 
 /***************************************************************/
 /*** float objects meta-implementation                       ***/
@@ -153,7 +151,6 @@ static Value *release_double(CompilerState *state, Value *u) {
 
 static Value *return_null(void) { return NULL; }
 
-DEFINEFN
 int psyco_convert_to_double(CompilerState *state, Value *vobj, Value **pv) {
   /* TypeSwitch */
   PyTypeObject *vtp = Psyco_NeedType(state, vobj);
@@ -303,7 +300,6 @@ static Value *pfloat_div(CompilerState *state, Value *v, Value *w) {
   return x != NULL ? PsycoFloat_FROM_DOUBLE(x) : NULL;
 }
 
-INITIALIZATIONFN
 void psy_floatobject_init(void) {
   PyNumberMethods *m = PyFloat_Type.tp_as_number;
 
@@ -323,6 +319,5 @@ void psy_floatobject_init(void) {
 }
 
 #else  /* !HAVE_FP_FN_CALLS */
-INITIALIZATIONFN
 void psy_floatobject_init(void) {}
 #endif /* !HAVE_FP_FN_CALLS */

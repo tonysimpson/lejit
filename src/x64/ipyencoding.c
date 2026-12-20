@@ -4,7 +4,7 @@
 
 _Static_assert(_PY_EVAL_EVENTS_MASK == 0xff, "only checks the lowest byte");
 
-DEFINEFN Condition eval_breaker_is_set(CompilerState *state) {
+Condition eval_breaker_is_set(CompilerState *state) {
   BEGIN_CODE
   NEED_CC();
   MOV_R_O(REG_TRANSIENT_1, REG_X64_RBP, TSTATE_OFFSET);
@@ -13,7 +13,7 @@ DEFINEFN Condition eval_breaker_is_set(CompilerState *state) {
   return CC_NE;
 }
 
-DEFINEFN Condition PsycoErr_Occurred(CompilerState *state) {
+Condition PsycoErr_Occurred(CompilerState *state) {
   BEGIN_CODE
   NEED_CC();
   MOV_R_O(REG_TRANSIENT_1, REG_X64_RBP, TSTATE_OFFSET);
@@ -22,7 +22,7 @@ DEFINEFN Condition PsycoErr_Occurred(CompilerState *state) {
   return CC_NE;
 }
 
-DEFINEFN void function_return(CompilerState *state, Source retval, long retpos) {
+void function_return(CompilerState *state, Source retval, long retpos) {
   int post_return_stack_depth = 0;
   int pre_return_stack_correction = 0;
   BEGIN_CODE
@@ -47,7 +47,6 @@ DEFINEFN void function_return(CompilerState *state, Source retval, long retpos) 
   END_CODE
 }
 
-DEFINEFN
 MachineCode *decref_dealloc_calling(MachineCode *code, CompilerState *state, Register reg) {
   NEED_CC_REG(reg);
   CMP_I8_DA(0, reg);
@@ -62,7 +61,6 @@ MachineCode *decref_dealloc_calling(MachineCode *code, CompilerState *state, Reg
   return code;
 }
 
-DEFINEFN
 void decref_create_new_ref(CompilerState *state, Value *w) {
   /* we must Py_INCREF() the object */
   BEGIN_CODE
@@ -76,7 +74,6 @@ void decref_create_new_ref(CompilerState *state, Value *w) {
   END_CODE
 }
 
-DEFINEFN
 bool decref_create_new_lastref(CompilerState *state, Value *w) {
   bool could_eat = eat_reference(w);
   if (!could_eat) {

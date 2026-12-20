@@ -2,7 +2,7 @@
 #include "../codegen.h"
 #include "../vcompiler.h"
 
-DEFINEFN Value* v_mem_mov(CompilerState *state, Value *v, Value *base, Value *index, long offset, unsigned char scale, bool signed_) {
+Value* v_mem_mov(CompilerState *state, Value *v, Value *base, Value *index, long offset, unsigned char scale, bool signed_) {
     Register v_reg, base_reg, index_reg;
     Register r;
     long value = 0;

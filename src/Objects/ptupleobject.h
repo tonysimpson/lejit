@@ -29,15 +29,15 @@
 /* virtual tuples.
    If 'source' is not NULL it gives the content of the tuple.
    If 'source' is NULL you have to initialize it yourself. */
-EXTERNFN Value* PsycoTuple_New(int count, Value** source);
+Value* PsycoTuple_New(int count, Value** source);
 
 /* get the (possibly virtual) array of items in the tuple,
    returning the length of the tuple or -1 if it fails (items not known).
    The items are then found in PsycoTuple_GET_ITEM(tuple, i).
    Never sets a PycException. */
-EXTERNFN int PsycoTuple_Load(Value* tuple);
+int PsycoTuple_Load(Value* tuple);
 
-EXTERNFN Value* PsycoTuple_Concat(CompilerState* state, Value* v1, Value* v2);
+Value* PsycoTuple_Concat(CompilerState* state, Value* v1, Value* v2);
 
 
 #endif /* _PSY_TUPLEOBJECT_H */

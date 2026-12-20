@@ -40,12 +40,11 @@ static PyObject *direct_compute_cfunction(Value *methobj, char *data) {
   return result;
 }
 
-DEFINEVAR VirtualSource psyco_computed_cfunction;
+VirtualSource psyco_computed_cfunction;
 
 /***************************************************************/
 /*** C method objects meta-implementation                    ***/
 
-DEFINEFN
 Value *PsycoCFunction_Call(CompilerState *state, Value *func, Value *args,
                              Value *kwargs) {
   long mllong;
@@ -100,7 +99,6 @@ use_proxy:
                             func, args, kwargs);
 }
 
-INITIALIZATIONFN
 void psy_methodobject_init(void) {
   Psyco_DefineMeta(PyCFunction_Type.tp_call, PsycoCFunction_Call);
   INIT_SVIRTUAL(psyco_computed_cfunction, compute_cfunction,

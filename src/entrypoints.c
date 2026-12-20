@@ -20,7 +20,6 @@ static PyObject *code_freed(PyObject *self, PyObject *weakref) {
 static PyMethodDef code_freed_method = {"code_freed", code_freed, METH_O};
 static PyObject *code_freed_callback;
 
-INITIALIZATIONFN
 void entrypoints_init(void) {
   PyType_Ready(&EntryPoints_Type);
   code_freed_callback = PyCFunction_New(&code_freed_method, NULL);
@@ -36,7 +35,6 @@ static EntryPoints *new_entry_points(PyCodeObject *co) {
   return (EntryPoints *)entry_points;
 }
 
-DEFINEFN
 EntryPoints *find_entry_points(PyCodeObject *co) {
   PyWeakReference *weakref = (PyWeakReference *)co->co_weakreflist;
   while (weakref != NULL && !Py_IS_TYPE(weakref, &EntryPoints_Type))
@@ -44,7 +42,6 @@ EntryPoints *find_entry_points(PyCodeObject *co) {
   return (EntryPoints *)weakref;
 }
 
-DEFINEFN
 EntryPoints *get_entry_points(PyCodeObject *co) {
   EntryPoints *entry_points = find_entry_points(co);
   if (entry_points == NULL)

@@ -54,7 +54,6 @@ compute_function(CompilerState *state, Value *v)
     return true;
 }
 
-DEFINEFN
 Value *
 PsycoFunction_NewWithQualName(CompilerState *state, Value *codeobj,
                               Value *globals, Value *qualname)
@@ -83,7 +82,6 @@ PsycoFunction_NewWithQualName(CompilerState *state, Value *codeobj,
 /***************************************************************/
 /*** function objects meta-implementation                    ***/
 
-DEFINEFN
 Value *
 pfunction_simple_call(CompilerState *state, PyObject *f, Value *arg,
                       bool allow_inline)
@@ -129,7 +127,6 @@ fallback:
                               CfCommonNewRefPyObject, "lvl", (long)f, arg, 0);
 }
 
-DEFINEFN
 Value *
 pfunction_call(CompilerState *state, Value *func, Value *arg, Value *kw)
 {
@@ -194,7 +191,6 @@ pfunc_descr_get(CompilerState *state, PyObject *func, Value *obj, PyObject *type
     return PsycoMethod_New(func, obj);
 }
 
-INITIALIZATIONFN
 void
 psy_funcobject_init(void)
 {

@@ -21,14 +21,14 @@
 /* return a new Value* meaning `in the processor flags, true if <condition>',
    as an integer 0 or 1.  The source of the Value* is compile-time
    if condition is CC_ALWAYS_TRUE/FALSE, and virtual-time otherwise. */
-EXTERNFN Value* Value_FromCondition(CompilerState* state, Condition condition);
-EXTERNFN VirtualTimeSource psyco_source_condition(Condition condition);
+Value* Value_FromCondition(CompilerState* state, Condition condition);
+VirtualTimeSource psyco_source_condition(Condition condition);
 
 /* if 'source' comes from Value_FromCondition(), return its <condition>;
    otherwise return CC_ALWAYS_FALSE. */
 #if HAVE_CCREG
-EXTERNFN Condition psyco_vsource_cc(Source source);
-EXTERNFN void psyco_resolved_cc(CompilerState* state, Condition known_true);
+Condition psyco_vsource_cc(Source source);
+void psyco_resolved_cc(CompilerState* state, Condition known_true);
 #else
 # define psyco_vsource_cc(src)  CC_ALWAYS_FALSE
 #endif
@@ -38,7 +38,7 @@ EXTERNFN void psyco_resolved_cc(CompilerState* state, Condition known_true);
 /* XXX to do: references from the code buffers. This is tricky because
    we can have quite indirect references, or references to a subobject of
    a Python object, or to a field only of a Python object, etc... */
-PSY_INLINE long reference_from_code(CompilerState* state, CompileTimeSource source)
+static inline long reference_from_code(CompilerState* state, CompileTimeSource source)
 {
 	--- DISABLED ---
 	KnownSource* sk = CompileTime_Get(source);
@@ -82,7 +82,7 @@ PSY_INLINE long reference_from_code(CompilerState* state, CompileTimeSource sour
    psyco_generic_call() fills the array with run-time Values
    representing the output values.
 */
-EXTERNFN Value* psyco_generic_call(CompilerState* state, void* c_function,
+Value* psyco_generic_call(CompilerState* state, void* c_function,
                                      int flags, const char* arguments, ...);
 
 #include "cf_flags.h"
@@ -90,10 +90,10 @@ EXTERNFN Value* psyco_generic_call(CompilerState* state, void* c_function,
 /* To emit the call to other code blocks emitted by Psyco. 'argsources' gives
    the run-time sources for the arguments, as specified by
    psyco_build_frame(). */
-EXTERNFN Value* psyco_call_psyco(CompilerState* state, CodeBufferObject* codebuf,
+Value* psyco_call_psyco(CompilerState* state, CodeBufferObject* codebuf,
 				   Source argsources[], int argcount);
 
-PSY_INLINE int get_arguments_count(ValueArray* values) {
+static inline int get_arguments_count(ValueArray* values) {
 	int retpos = getstack(values->items[RETURN_ADDRESS_INDEX]->source);
 	extra_assert(retpos != RunTime_StackNone);
 	return (retpos-sizeof(long)) / sizeof(long);
@@ -107,58 +107,46 @@ PSY_INLINE int get_arguments_count(ValueArray* values) {
    function returns a condition code it must be used immediately, before
    there is any chance for new code to be emitted. If you are unsure, use
    Value_FromCondition() to turn the condition code into a 0 or 1 integer. */
-EXTERNFN Condition integer_non_null(CompilerState* state, Value* value);
+Condition integer_non_null(CompilerState* state, Value* value);
 
 /* Same as above, but consumes the reference on 'value'. Also checks if
    'value==NULL' and returns CC_ERROR in this case. */
-EXTERNFN Condition integer_NON_NULL(CompilerState* state, Value* value);
+Condition integer_NON_NULL(CompilerState* state, Value* value);
 
 /* Instructions with an 'ovf' parameter will check for overflow
    if 'ovf' is true. They return NULL if an overflow is detected. */
-EXTERNFN
 Value* integer_add  (CompilerState* state, Value* v1, Value* v2, bool ovf);
-EXTERNFN   /* 'unsafe': optimize by silently assuming no overflow is possible */
+/* 'unsafe': optimize by silently assuming no overflow is possible */
 Value* integer_add_i(CompilerState* state, Value* v1, long value2, bool unsafe);
-EXTERNFN
 Value* integer_sub  (CompilerState* state, Value* v1, Value* v2, bool ovf);
-/*EXTERNFN XXX implement me
+/*XXX implement me
   Value* integer_sub_i(CompilerState* state, Value* v1, long value2);*/
-EXTERNFN
 Value* integer_mul  (CompilerState* state, Value* v1, Value* v2, bool ovf);
-EXTERNFN
 Value* integer_mul_i(CompilerState* state, Value* v1, long value2);
-EXTERNFN
 Value* integer_or   (CompilerState* state, Value* v1, Value* v2);
-EXTERNFN
 Value* integer_xor  (CompilerState* state, Value* v1, Value* v2);
-EXTERNFN
 Value* integer_and  (CompilerState* state, Value* v1, Value* v2);
-/*EXTERNFN
+/*
   Value* integer_and_i(CompilerState* state, Value* v1, long value2);*/
-EXTERNFN
 Value* integer_lshift  (CompilerState* state, Value* v1, Value* v2);
-EXTERNFN              /* signed */
+/* signed */
 Value* integer_rshift  (CompilerState* state, Value* v1, Value* v2);
-/*EXTERNFN              unsigned
+/*unsigned
   Value* integer_urshift  (CompilerState* state, Value* v1, Value* v2);*/
-EXTERNFN
 Value* integer_lshift_i(CompilerState* state, Value* v1, long counter);
-EXTERNFN              /* signed */
+/* signed */
 Value* integer_rshift_i(CompilerState* state, Value* v1, long counter);
-EXTERNFN              /* unsigned */
+/* unsigned */
 Value* integer_urshift_i(CompilerState* state, Value* v1, long counter);
-EXTERNFN
 Value* integer_inv  (CompilerState* state, Value* v1);
-EXTERNFN
 Value* integer_neg  (CompilerState* state, Value* v1, bool ovf);
-EXTERNFN
 Value* integer_abs  (CompilerState* state, Value* v1, bool ovf);
 /* Comparison: 'py_op' is one of Python's rich comparison numbers
    Py_LT, Py_LE, Py_EQ, Py_NE, Py_GT, Py_GE
    optionally together with COMPARE_UNSIGNED, CHEAT_MAXINT. */
-EXTERNFN Condition integer_cmp  (CompilerState* state, Value* v1,
+Condition integer_cmp  (CompilerState* state, Value* v1,
 					Value* v2, int py_op);
-EXTERNFN Condition integer_cmp_i(CompilerState* state, Value* v1,
+Condition integer_cmp_i(CompilerState* state, Value* v1,
 					long value2, int py_op);
 #define COMPARE_UNSIGNED  8
 #define CHEAT_MAXINT     16  /* assume only a constant can be exactly
@@ -167,13 +155,13 @@ EXTERNFN Condition integer_cmp_i(CompilerState* state, Value* v1,
 #define COMPARE_OP_MASK  15
 
 /* Return one of two constants, depending on the condition code */
-EXTERNFN Value* integer_conditional(CompilerState* state, Condition condition,
+Value* integer_conditional(CompilerState* state, Condition condition,
                                       long immed_true, long immed_false);
 
 /* make a run-time copy of a Value */
-EXTERNFN Value* make_runtime_copy(CompilerState* state, Value* v);
+Value* make_runtime_copy(CompilerState* state, Value* v);
 
-PSY_INLINE int intlog2(long value) {
+static inline int intlog2(long value) {
   int counter = 0;
   while ((1<<counter) < value)
     counter++;
@@ -186,7 +174,7 @@ PSY_INLINE int intlog2(long value) {
 
 /* write a return, clearing the stack as necessary, and releases 'state'.
    'retval' may not be virtual-time in the current implementation. */
-EXTERNFN MachineCode* psyco_finish_return(CompilerState* state, Source retval);
+MachineCode* psyco_finish_return(CompilerState* state, Source retval);
 
 /* write codes that calls the C function 'fn' and jumps to its
    return value.
@@ -197,7 +185,6 @@ EXTERNFN MachineCode* psyco_finish_return(CompilerState* state, Source retval);
    The arguments that will be passed to 'fn' are:
    1) the same pointer to the closure data
    2) the run-time value described by 'extraarg' if != SOURCE_DUMMY. */
-EXTERNFN
 void* psyco_call_code_builder(CompilerState* state, void* fn, int restore,
                               RunTimeSource extraarg, size_t block_size);
 
@@ -225,19 +212,19 @@ typedef struct Promotion_s {
 
 /* The pseudo-exceptions meaning 'promote me'. The second one has the
    SkFlagPyObj flag. */
-EXTERNVAR Promotion psyco_nonfixed_promotion;
-EXTERNVAR Promotion psyco_nonfixed_pyobj_promotion;
+extern Promotion psyco_nonfixed_promotion;
+extern Promotion psyco_nonfixed_pyobj_promotion;
 
 /* The same, but detecting megamorphic sites, where many different run-time
    values keep showing up.  Promotion stop after MEGAMORPHIC_MAX different
    values. */
-/*EXTERNVAR Promotion psyco_nonfixed_promotion_mega;*/
-EXTERNVAR Promotion psyco_nonfixed_pyobj_promotion_mega;
+/*extern Promotion psyco_nonfixed_promotion_mega;*/
+extern Promotion psyco_nonfixed_pyobj_promotion_mega;
 
 #define MEGAMORPHIC_MAX    5
 
 /* Check if the given virtual source is a promotion exception */
-EXTERNFN bool psyco_vsource_is_promotion(VirtualTimeSource source);
+bool psyco_vsource_is_promotion(VirtualTimeSource source);
 
 
 #endif /* _CODEGEN_H */

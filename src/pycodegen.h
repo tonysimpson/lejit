@@ -10,7 +10,7 @@
 
 
 /* emit Py_INCREF(v) */
-PSY_INLINE bool psyco_incref_v(CompilerState* state, Value* v)
+static inline bool psyco_incref_v(CompilerState* state, Value* v)
 {
   if (!Value_Compute(v, state)) return false;
   psyco_incref_nv(state, v);
@@ -18,7 +18,7 @@ PSY_INLINE bool psyco_incref_v(CompilerState* state, Value* v)
 }
 
 /* emit Py_DECREF(v) */
-PSY_INLINE void psyco_decref_v(CompilerState* state, Value* v)
+static inline void psyco_decref_v(CompilerState* state, Value* v)
 {
   switch (gettime(v->source)) {
 
@@ -36,7 +36,7 @@ PSY_INLINE void psyco_decref_v(CompilerState* state, Value* v)
 /* can eat a reference if we had one in the first place, and
    if no one else will require it (i.e. there is only one reference
    left to 'value') */
-PSY_INLINE bool eat_reference(Value* value)
+static inline bool eat_reference(Value* value)
 {
   if (has_rtref(value->source) && value->refcount == 1)
     {
@@ -48,14 +48,14 @@ PSY_INLINE bool eat_reference(Value* value)
 }
 
 /* force a reference to be consumed */
-PSY_INLINE void consume_reference(CompilerState* state, Value* value)
+static inline void consume_reference(CompilerState* state, Value* value)
 {
 	if (!eat_reference(value))
 		psyco_incref_v(state, value);
 }
 
 /* make sure we have a reference on 'value' */
-PSY_INLINE void need_reference(CompilerState* state, Value* value)
+static inline void need_reference(CompilerState* state, Value* value)
 {
   if ((value->source & (TimeMask | RunTime_NoRef)) == (RunTime | RunTime_NoRef))
     {

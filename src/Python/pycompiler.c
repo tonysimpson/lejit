@@ -24,9 +24,8 @@
 /*****************************************************************/
 /***   Meta functions                                          ***/
 
-DEFINEVAR PyObject *Psyco_Meta_Dict = NULL;
+PyObject *Psyco_Meta_Dict = NULL;
 
-DEFINEFN
 void Psyco_DefineMeta(void *c_function, void *psyco_function) {
   PyObject *key;
   PyObject *value;
@@ -50,7 +49,6 @@ void Psyco_DefineMeta(void *c_function, void *psyco_function) {
   }
 }
 
-DEFINEFN
 PyObject *Psyco_DefineMetaModule(char *modulename) {
   PyObject *module = PyImport_ImportModule(modulename);
   if (module == NULL) {
@@ -59,7 +57,6 @@ PyObject *Psyco_DefineMetaModule(char *modulename) {
   return module;
 }
 
-DEFINEFN
 PyObject *Psyco_GetModuleObject(PyObject *module, char *name,
                                 PyTypeObject *expected_type) {
   PyObject *fobj;
@@ -78,7 +75,6 @@ PyObject *Psyco_GetModuleObject(PyObject *module, char *name,
   return fobj;
 }
 
-DEFINEFN
 PyCFunction Psyco_DefineModuleFn(PyObject *module, char *meth_name,
                                  int meth_flags, void *meta_fn) {
   PyCFunction f;
@@ -96,7 +92,6 @@ PyCFunction Psyco_DefineModuleFn(PyObject *module, char *meth_name,
   return f;
 }
 
-DEFINEFN
 PyCFunction Psyco_DefineModuleC(PyObject *module, char *meth_name,
                                 int meth_flags, void *meta_fn,
                                 void *meta_type_new) {
@@ -111,7 +106,6 @@ PyCFunction Psyco_DefineModuleC(PyObject *module, char *meth_name,
     return Psyco_DefineModuleFn(module, meth_name, meth_flags, meta_fn);
 }
 
-DEFINEFN
 Value *Psyco_Meta1x(CompilerState *state, void *c_function, int flags,
                       const char *arguments, long a1) {
   void *psyco_fn = Psyco_Lookup(c_function);
@@ -121,7 +115,6 @@ Value *Psyco_Meta1x(CompilerState *state, void *c_function, int flags,
     return ((Value * (*)(CompilerState *, long))(psyco_fn))(state, a1);
 }
 
-DEFINEFN
 Value *Psyco_Meta2x(CompilerState *state, void *c_function, int flags,
                       const char *arguments, long a1, long a2) {
   void *psyco_fn = Psyco_Lookup(c_function);
@@ -131,7 +124,6 @@ Value *Psyco_Meta2x(CompilerState *state, void *c_function, int flags,
     return ((Value * (*)(CompilerState *, long, long))(psyco_fn))(state, a1, a2);
 }
 
-DEFINEFN
 Value *Psyco_Meta3x(CompilerState *state, void *c_function, int flags,
                       const char *arguments, long a1, long a2, long a3) {
   void *psyco_fn = Psyco_Lookup(c_function);
@@ -142,7 +134,6 @@ Value *Psyco_Meta3x(CompilerState *state, void *c_function, int flags,
                                                                         a2, a3);
 }
 
-DEFINEFN
 int psyco_pyobj_atcompiletime_mega(CompilerState *state, Value *value,
                                    PyObject **out) {
   if (!Value_Compute(value, state))
@@ -163,7 +154,6 @@ int psyco_pyobj_atcompiletime_mega(CompilerState *state, Value *value,
 /***************************************************************/
 /***   CompilerFrame                                            ***/
 
-DEFINEFN
 void CompilerFrame_Build(CompilerState *state, PyObject *merge_points) {
   /* rebuild the data in the CompilerFrame */
   int i;
@@ -180,11 +170,10 @@ void CompilerFrame_Build(CompilerState *state, PyObject *merge_points) {
 /*****************************************************************/
 /***   Compile-time Pseudo exceptions                          ***/
 
-DEFINEVAR VirtualSource ERtPython; /* Exception raised by Python */
-DEFINEVAR VirtualSource EReturn;   /* 'return' statement */
-DEFINEVAR VirtualSource EInline;   /* request to inline a function */
+VirtualSource ERtPython; /* Exception raised by Python */
+VirtualSource EReturn;   /* 'return' statement */
+VirtualSource EInline;   /* request to inline a function */
 
-DEFINEFN
 void PycException_SetString(CompilerState *state, PyObject *e, const char *text) {
   PyObject *s = PyUnicode_FromString(text);
   if (s == NULL)
@@ -192,26 +181,22 @@ void PycException_SetString(CompilerState *state, PyObject *e, const char *text)
   PycException_SetObject(state, e, s);
 }
 
-DEFINEFN
 void PycException_SetObject(CompilerState *state, PyObject *e, PyObject *v) {
   PycException_Raise(
       state, Value_New(CompileTime_New((long)e)),
       Value_New(CompileTime_NewSk(sk_new((long)v, SkFlagPyObj))));
 }
 
-DEFINEFN
 void PycException_SetValue(CompilerState *state, PyObject *e, Value *v) {
   PycException_Raise(state, Value_New(CompileTime_New((long)e)), v);
 }
 
-DEFINEFN
 void PycException_Promote(CompilerState *state, Value *value,
                           Promotion *promotion) {
   Value_Incref(value);
   PycException_Raise(state, Value_New(VirtualTime_New(&promotion->header)), value);
 }
 
-DEFINEFN
 void PycException_SetFormat(CompilerState *state, PyObject *e, const char *fmt,
                             ...) {
   PyObject *s;
@@ -226,7 +211,6 @@ void PycException_SetFormat(CompilerState *state, PyObject *e, const char *fmt,
   PycException_SetObject(state, e, s);
 }
 
-DEFINEFN
 Value *PycException_Matches(CompilerState *state, PyObject *e) {
   Value *result;
   if (PycException_Is(state, &ERtPython)) {
@@ -246,7 +230,7 @@ Value *PycException_Matches(CompilerState *state, PyObject *e) {
   return result;
 }
 
-PSY_INLINE void clear_pseudo_exception(CompilerState *state) {
+static inline void clear_pseudo_exception(CompilerState *state) {
   extra_assert(PycException_Occurred(state));
   if (state->frame.val != NULL) {
     Value_Decref(state->frame.val, state);
@@ -256,7 +240,6 @@ PSY_INLINE void clear_pseudo_exception(CompilerState *state) {
   state->frame.exc = NULL;
 }
 
-DEFINEFN
 void PycException_Clear(CompilerState *state) {
   if (PycException_Is(state, &ERtPython)) {
     /* Clear the Python exception set at run-time */
@@ -265,7 +248,6 @@ void PycException_Clear(CompilerState *state) {
   clear_pseudo_exception(state);
 }
 
-DEFINEFN
 void psyco_virtualize_exception(CompilerState *state) {
   /* fetch a Python exception set at compile-time (that is, now)
      and turn into a pseudo-exception (typically to be re-raised
@@ -309,7 +291,7 @@ static void cimpl_add_traceback(PyCodeObject *code, PyObject *globals,
 }
 
 /* record a traceback entry for the current Python exception */
-PSY_INLINE void PsycoTraceBack_Here(CompilerState *state, int lasti) {
+static inline void PsycoTraceBack_Here(CompilerState *state, int lasti) {
   if (raise_virtual_exception(state))
     psyco_generic_call(state, cimpl_add_traceback, CfNoReturnValue, "lvl",
                        (long)state->frame.co, GLOBALS(), (long)lasti);
@@ -319,16 +301,15 @@ PSY_INLINE void PsycoTraceBack_Here(CompilerState *state, int lasti) {
 /***                      Initialization                       ***/
 /***************************************************************/
 
-DEFINEVAR KnownSource psyco_skZero;     /* known value 0 */
-DEFINEVAR KnownSource psyco_skOne;      /* known value 1 */
-DEFINEVAR KnownSource psyco_skNone;     /* known value 'Py_None' */
-DEFINEVAR KnownSource psyco_skFalse; /* known value 'Py_False' */
-DEFINEVAR KnownSource psyco_skTrue;  /* known value 'Py_True' */
-DEFINEVAR KnownSource psyco_skNotImplemented;
+KnownSource psyco_skZero;     /* known value 0 */
+KnownSource psyco_skOne;      /* known value 1 */
+KnownSource psyco_skNone;     /* known value 'Py_None' */
+KnownSource psyco_skFalse; /* known value 'Py_False' */
+KnownSource psyco_skTrue;  /* known value 'Py_True' */
+KnownSource psyco_skNotImplemented;
 
 static PyObject *s_builtin_object; /* intern string '__builtins__' */
 
-INITIALIZATIONFN
 void psyco_pycompiler_init(void) {
   s_builtin_object = PyUnicode_InternFromString("__builtins__");
 
@@ -656,7 +637,6 @@ static Condition jump_condition(CompilerState *state, int opcode,
   }
 }
 
-DEFINEFN
 MachineCode *psyco_pycompiler_mainloop(CompilerState *state) {
   /* 'stack_a' is the Python stack base pointer */
   Value **stack_a = state->values.items + state->frame.stack_base;

@@ -17,7 +17,7 @@
 #define CFUNC_TOTAL   FIELDS_TOTAL(CFUNC_m_self)
 
 
-EXTERNFN Value* PsycoCFunction_Call(CompilerState* state, Value* func,
+Value* PsycoCFunction_Call(CompilerState* state, Value* func,
                                       Value* tuple, Value* kw);
 
 
@@ -27,9 +27,9 @@ EXTERNFN Value* PsycoCFunction_Call(CompilerState* state, Value* func,
 /* not-yet-computed C method objects, with a m_ml and m_self field.
    Usually not computed at all, but if it needs be, will call
    PyCFunction_New(). */
-EXTERNVAR VirtualSource psyco_computed_cfunction;
+extern VirtualSource psyco_computed_cfunction;
 
-PSY_INLINE Value* PsycoCFunction_New(CompilerState* state, PyMethodDef* ml,
+static inline Value* PsycoCFunction_New(CompilerState* state, PyMethodDef* ml,
                                    Value* self)
 {
 	Value* result = Value_New(VirtualTime_New(&psyco_computed_cfunction));

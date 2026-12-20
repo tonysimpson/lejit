@@ -29,30 +29,25 @@ struct CodeBufferObject_s {
 
 #define SET_CODEMODE(b, mode)   do { } while (0)   /* nothing */
 
-EXTERNVAR PyTypeObject CodeBuffer_Type;
+extern PyTypeObject CodeBuffer_Type;
 
 
 /* starts a new code buffer. The limit is returned in the optional last argument.
    'state' is the state of the compiler at this point, of which a
    frozen copy will be made. It can be NULL. If not, set 'versions' as in
    psyco_compile(). */
-EXTERNFN
 CodeBufferObject* psyco_new_code_buffer(CompilerState* state, CompiledVersions* versions, MachineCode** plimit);
 
 /* creates a CodeBufferObject pointing to an already existing code target */
-EXTERNFN
 CodeBufferObject* psyco_proxy_code_buffer(CompilerState* state, CompiledVersions* versions);
 
 
 /* shrink a buffer returned by new_code_buffer() */
-EXTERNFN
 void psyco_shrink_code_buffer(CodeBufferObject* obj, MachineCode* codeend);
 
 /* emergency enlarge a buffer (by coding a jump to a new buffer) */
-EXTERNFN
 void psyco_emergency_enlarge_buffer(MachineCode** pcode, MachineCode** pcodelimit);
 
-EXTERNFN
 int psyco_locked_buffers(void);
 
 #define SHRINK_CODE_BUFFER(obj, nend, mode)    do {    \
@@ -63,10 +58,8 @@ int psyco_locked_buffers(void);
 
 /* a replacement for Py_XDECREF(obj) which does not release the object
    immediately, but only at the next call to psyco_trash_object() */
-EXTERNFN
 void psyco_trash_object(PyObject* obj);
 
-EXTERNFN
 void codemanager_init();
 
 #endif /* _CODEMANAGER_H */

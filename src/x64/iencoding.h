@@ -60,7 +60,7 @@ typedef enum {
 
 /* the registers we want Psyco to use in compiled code,
  *    as a circular linked list */
-EXTERNVAR Register RegistersLoop[REG_TOTAL];
+extern Register RegistersLoop[REG_TOTAL];
 
 /* returns the next register that should be used */
 #define next_free_reg(state)                                                      \
@@ -919,19 +919,19 @@ typedef enum {
     }                                                                          \
   } while (0)
 
-EXTERNFN Value *bininstrgrp(CompilerState *state, int group, bool ovf, bool nonneg,
+Value *bininstrgrp(CompilerState *state, int group, bool ovf, bool nonneg,
                               Value *v1, Value *v2);
-EXTERNFN Value *bininstrmul(CompilerState *state, bool ovf, bool nonneg,
+Value *bininstrmul(CompilerState *state, bool ovf, bool nonneg,
                               Value *v1, Value *v2);
-EXTERNFN Value *bininstrshift(CompilerState *state, int group, bool nonneg,
+Value *bininstrshift(CompilerState *state, int group, bool nonneg,
                                 Value *v1, Value *v2);
-EXTERNFN Condition bininstrcmp(CompilerState *state, int base_py_op,
+Condition bininstrcmp(CompilerState *state, int base_py_op,
                                       Value *v1, Value *v2);
-EXTERNFN Value *bininstrcond(CompilerState *state, Condition condition,
+Value *bininstrcond(CompilerState *state, Condition condition,
                                long immed_true, long immed_false);
-EXTERNFN Value *unaryinstrgrp(CompilerState *state, int group, bool ovf,
+Value *unaryinstrgrp(CompilerState *state, int group, bool ovf,
                                 bool nonneg, Value *v1);
-EXTERNFN Value *unaryinstrabs(CompilerState *state, bool ovf, bool nonneg,
+Value *unaryinstrabs(CompilerState *state, bool ovf, bool nonneg,
                                 Value *v1);
 
 #define BINARY_INSTR_ADD(ovf, nonneg) bininstrgrp(state, 0, ovf, nonneg, v1, v2)
@@ -948,16 +948,16 @@ EXTERNFN Value *unaryinstrabs(CompilerState *state, bool ovf, bool nonneg,
 #define UNARY_INSTR_NEG(ovf, nonneg) unaryinstrgrp(state, 3, ovf, nonneg, v1)
 #define UNARY_INSTR_ABS(ovf, nonneg) unaryinstrabs(state, ovf, nonneg, v1)
 
-EXTERNFN Value *bint_add_i(CompilerState *state, Value *rt1, long value2,
+Value *bint_add_i(CompilerState *state, Value *rt1, long value2,
                              bool unsafe);
-EXTERNFN Value *bint_mul_i(CompilerState *state, Value *v1, long value2,
+Value *bint_mul_i(CompilerState *state, Value *v1, long value2,
                              bool ovf);
-EXTERNFN Value *bint_lshift_i(CompilerState *state, Value *v1, int counter);
-EXTERNFN Value *bint_rshift_i(CompilerState *state, Value *v1, int counter);
-EXTERNFN Value *bint_urshift_i(CompilerState *state, Value *v1, int counter);
-EXTERNFN Condition bint_cmp_i(CompilerState *state, int base_py_op,
+Value *bint_lshift_i(CompilerState *state, Value *v1, int counter);
+Value *bint_rshift_i(CompilerState *state, Value *v1, int counter);
+Value *bint_urshift_i(CompilerState *state, Value *v1, int counter);
+Condition bint_cmp_i(CompilerState *state, int base_py_op,
                                      Value *rt1, long immed2);
-EXTERNFN Value *bfunction_result(CompilerState *state, bool ref);
+Value *bfunction_result(CompilerState *state, bool ref);
 
 #define PUSH_FROM_RT(source)                                                   \
   do {                                                                         \
@@ -1280,7 +1280,7 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
 #define NEED_CC_SRC(src)                                                       \
   NEED_CC_REG(is_runtime(src) ? RSOURCE_REG(src) : REG_NONE)
 /* internal */
-EXTERNFN MachineCode *psyco_compute_cc(CompilerState *state, MachineCode *code,
+MachineCode *psyco_compute_cc(CompilerState *state, MachineCode *code,
                                   Register reserved);
 
 #define LOAD_REG_FROM_CONDITION(reg, condition) SET_R_CC(reg, condition)

@@ -19,7 +19,7 @@
    Conversely, dispatcher.c implements the following function
    which is declared here because it is really internal: */
 typedef void (*find_runtime_func) (Value* a, RunTimeSource bsource, void* extra);
-EXTERNFN void CompilerSnapshot_FindRuntimes(CompilerSnapshot* snapshot,
+void CompilerSnapshot_FindRuntimes(CompilerSnapshot* snapshot,
                                             ValueArray* aa,
                                             find_runtime_func callback,
                                             void* extra);
@@ -54,7 +54,7 @@ struct ipromotion_s {
 } while (0)
 
 
-PSY_INLINE MachineCode* fix_fast_common_case(void* fs, long value,
+static inline MachineCode* fix_fast_common_case(void* fs, long value,
                                     MachineCode* codeptr)
 {
 #if PROMOTION_FAST_COMMON_CASE
@@ -69,7 +69,7 @@ PSY_INLINE MachineCode* fix_fast_common_case(void* fs, long value,
 }
 
 
-PSY_INLINE void* ipromotion_finish(CompilerState* state, Value* fix, void* do_promotion, size_t block_size)
+static inline void* ipromotion_finish(CompilerState* state, Value* fix, void* do_promotion, size_t block_size)
 {
   long xsource;
   struct ipromotion_s* fs;
@@ -106,7 +106,7 @@ PSY_INLINE void* ipromotion_finish(CompilerState* state, Value* fix, void* do_pr
 /***************************************************************/
  /***   Misc.                                                 ***/
 
-PSY_INLINE void* conditional_jump_to(CompilerState* state, MachineCode* target,
+static inline void* conditional_jump_to(CompilerState* state, MachineCode* target,
                                  Condition condition)
 {
   BEGIN_CODE
@@ -123,7 +123,7 @@ PSY_INLINE void* conditional_jump_to(CompilerState* state, MachineCode* target,
   return state->code;
 }
 
-PSY_INLINE void change_cond_jump_target(void* tag, MachineCode* newtarget)
+static inline void change_cond_jump_target(void* tag, MachineCode* newtarget)
 {
   MachineCode* code = (MachineCode*) tag;
   /* safety check: do not write a JMP whose target is itself...
@@ -132,14 +132,14 @@ PSY_INLINE void change_cond_jump_target(void* tag, MachineCode* newtarget)
   CHANGE_JUMP_TO(newtarget);
 }
 
-PSY_INLINE MachineCode* resume_after_cond_jump(void* tag)
+static inline MachineCode* resume_after_cond_jump(void* tag)
 {
   return (MachineCode*) tag;
 }
 
 /* reserve a small buffer of code behind state->code in which conditional
    code can be stored.  See make_code_conditional(). */
-PSY_INLINE void* setup_conditional_code_bounds(CompilerState* state, CompilerState* branch_state,
+static inline void* setup_conditional_code_bounds(CompilerState* state, CompilerState* branch_state,
                                            Condition condition)
 {
   MachineCode* code2 = state->code + SIZE_OF_SHORT_CONDITIONAL_JUMP;
@@ -150,7 +150,7 @@ PSY_INLINE void* setup_conditional_code_bounds(CompilerState* state, CompilerSta
 
 /* mark a small buffer reserved by setup_conditional_code_bounds() to be
    only executed if 'condition' holds. */
-PSY_INLINE void make_code_conditional(CompilerState* state, MachineCode* codeend,
+static inline void make_code_conditional(CompilerState* state, MachineCode* codeend,
                                   Condition condition, void* extra)
 {
   MachineCode* target;

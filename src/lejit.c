@@ -9,7 +9,6 @@
 #define PSYCO_INITIALIZATION
 #include "initialize.h"
 
-DEFINEFN
 void psyco_out_of_memory(char *filename, int lineno) {
   char *msg;
   if (PyErr_Occurred()) {
@@ -25,58 +24,41 @@ void psyco_out_of_memory(char *filename, int lineno) {
 /**************************************************************
  * LeJIT Debug Trace hooks
  *************************************************************/
-DEFINEFN
 void le_trace_begin_simple_code(MachineCode *code) {}
 
-DEFINEFN
 void le_trace_end_simple_code(MachineCode *code) {}
 
-DEFINEFN
 void le_trace_begin_code(CompilerState *state) {}
 
-DEFINEFN
 void le_trace_end_code(CompilerState *state) {}
 
-DEFINEFN
 void le_trace_jump(MachineCode *location, MachineCode *target) {}
 
-DEFINEFN
 void le_trace_jump_update(MachineCode *location, MachineCode *target) {}
 
-DEFINEFN
 void le_trace_jump_reg(MachineCode *location, int reg_target) {}
 
-DEFINEFN
 void le_trace_jump_cond(MachineCode *location, MachineCode *not_taken, MachineCode *taken) {}
 
-DEFINEFN
 void le_trace_jump_cond_update(MachineCode *location, MachineCode *not_taken,
                                MachineCode *taken) {}
 
-DEFINEFN
 void le_trace_jump_cond_reg(MachineCode *location, MachineCode *not_taken,
                             int reg_taken) {}
 
-DEFINEFN
 void le_trace_call(MachineCode *location, MachineCode *call_target) {}
 
-DEFINEFN
 void le_trace_call_reg(MachineCode *location, int reg_call_target) {}
 
-DEFINEFN
 void le_trace_return(MachineCode *location, int stack_adjust) {}
 
-DEFINEFN
 void le_trace_unsupported_opcode(PyCodeObject *co, int bytecode_index) {}
 
-DEFINEFN
 void le_trace_run_fail(PyCodeObject *co, char *reason) {}
 
-DEFINEFN
 void le_trace_unify(CompilerState *state, CodeBufferObject *match) {}
 #endif
 
-DEFINEFN
 int psyco_fatal_error(char *msg, char *filename, int lineno) {
   fprintf(stderr, "\n%s:%d: %s\n", filename, lineno, msg);
   Py_FatalError("Psyco assertion failed");

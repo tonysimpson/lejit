@@ -13,10 +13,10 @@ PyLong */
 
 #define PsycoLong_Check(tp) PyType_TypeCheck(tp, &PyLong_Type)
 
-EXTERNFN Value *PsycoLong_AsLong(CompilerState *state, Value *v);
-EXTERNFN bool PsycoLong_AsDouble(CompilerState *state, Value *v, Value **vd);
-EXTERNFN Value *PsycoLong_FromUnsignedLong(CompilerState *state, Value *v);
-EXTERNFN Value *PsycoLong_FromLong(CompilerState *state, Value *v);
-EXTERNFN Value *PsycoLong_FROM_LONG(CompilerState *state, Value *v); /* consumes v */
+Value *PsycoLong_AsLong(CompilerState *state, Value *v);
+bool PsycoLong_AsDouble(CompilerState *state, Value *v, Value **vd);
+Value *PsycoLong_FromUnsignedLong(CompilerState *state, Value *v);
+Value *PsycoLong_FromLong(CompilerState *state, Value *v);
+Value *PsycoLong_FROM_LONG(CompilerState *state, Value *v); /* consumes v */
 
 #endif /* _PSY_LONGOBJECT_H */

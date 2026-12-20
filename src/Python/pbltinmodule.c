@@ -39,7 +39,6 @@ static Value *pbuiltin_divmod(CompilerState *state, Value *vself,
 
 /***************************************************************/
 
-INITIALIZATIONFN
 void psyco_bltinmodule_init(void) {
   PyObject *md = Psyco_DefineMetaModule("__builtin__");
 

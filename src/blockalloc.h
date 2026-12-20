@@ -10,23 +10,23 @@
 /* Define two functions to allocate and free items of type 'type'.
    The functions are named psyco_llalloc_[name] and psyco_llfree_[name]. */
 #define BLOCKALLOC_INTERFACE(name, type)                                       \
-  BLOCKALLOC_INTERN_DEF(name, type, EXTERNVAR, EXTERNFN)
+  BLOCKALLOC_INTERN_DEF(name, type, extern)
 
 /* Implements the required internal variables and functions.
    The allocator will reserve and subdivide blocks of the given size. */
 #define BLOCKALLOC_IMPLEMENTATION(name, type, blocksize)                       \
-  BLOCKALLOC_INTERN_IMPL(name, type, blocksize, DEFINEVAR, DEFINEFN)
+  BLOCKALLOC_INTERN_IMPL(name, type, blocksize, /* not static */)
 
 /* Same as the combination of the above two when the result need only
    be local to a .c source (i.e. static). */
 #define BLOCKALLOC_STATIC(name, type, blocksize)                               \
-  BLOCKALLOC_INTERN_DEF(name, type, static, static /*forward*/)         \
-  BLOCKALLOC_INTERN_IMPL(name, type, blocksize, static, static)
+  BLOCKALLOC_INTERN_DEF(name, type, static)         \
+  BLOCKALLOC_INTERN_IMPL(name, type, blocksize, static)
 
-#define BLOCKALLOC_INTERN_DEF(name, type, EVAR, EFN)                           \
-  EVAR void **psyco_linked_list_##name;                                        \
-  EFN void *psyco_ll_newblock_##name(void);                                    \
-  PSY_INLINE type *psyco_llalloc_##name(void) {                                \
+#define BLOCKALLOC_INTERN_DEF(name, type, storage)                           \
+  storage void **psyco_linked_list_##name;                                        \
+  storage void *psyco_ll_newblock_##name(void);                                    \
+  static inline type *psyco_llalloc_##name(void) {                                \
     type *value;                                                                  \
     if (psyco_linked_list_##name == NULL)                                      \
       value = (type *)psyco_ll_newblock_##name();                                 \
@@ -36,14 +36,14 @@
     }                                                                          \
     return value;                                                                 \
   }                                                                            \
-  PSY_INLINE void psyco_llfree_##name(type *value) {                              \
+  static inline void psyco_llfree_##name(type *value) {                              \
     *(void **)value = psyco_linked_list_##name;                                   \
     psyco_linked_list_##name = (void **)value;                                    \
   }
 
-#define BLOCKALLOC_INTERN_IMPL(name, type, blocksize, DVAR, DFN)               \
-  DVAR void **psyco_linked_list_##name = NULL;                                 \
-  DFN void *psyco_ll_newblock_##name() {                                       \
+#define BLOCKALLOC_INTERN_IMPL(name, type, blocksize, storage)               \
+  storage void **psyco_linked_list_##name = NULL;                                 \
+  storage void *psyco_ll_newblock_##name() {                                       \
     int block_count = (blocksize) / sizeof(type);                              \
     size_t sze = block_count * sizeof(type);                                   \
     type *p;                                                                   \

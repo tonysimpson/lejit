@@ -17,8 +17,8 @@
 
 /* the following known values have the SkFlagFixed set */
 #define DEF_CONSTANT(name)                                                    \
-  EXTERNVAR KnownSource psyco_sk##name;                                     \
-  PSY_INLINE Value *Value_##name(void) {                                  \
+  extern KnownSource psyco_sk##name;                                     \
+  static inline Value *Value_##name(void) {                                  \
     sk_incref(&psyco_sk##name);                                                \
     return Value_New(CompileTime_NewSk(&psyco_sk##name));                      \
   }
@@ -52,18 +52,18 @@ DEF_CONSTANT(NotImplemented) /* 'Py_NotImplemented' */
  * currently set at run-time". Use PycException_Fetch() to emit the actual
  * call to PyErr_Fetch().
  */
-EXTERNVAR VirtualSource ERtPython; /* Exception raised by Python */
-EXTERNVAR VirtualSource EReturn;   /* 'return' statement */
-EXTERNVAR VirtualSource EInline;   /* inline a frame inside a parent frame */
+extern VirtualSource ERtPython; /* Exception raised by Python */
+extern VirtualSource EReturn;   /* 'return' statement */
+extern VirtualSource EInline;   /* inline a frame inside a parent frame */
 
 /* Check whether a pseudo-exception is currently set */
-PSY_INLINE bool PycException_Occurred(CompilerState *state) {
+static inline bool PycException_Occurred(CompilerState *state) {
   return state->frame.exc != NULL;
 }
 
 /* raise an arbitrary pseudo-exception (consumes the references) */
-EXTERNFN void PycException_Clear(CompilerState *state);
-PSY_INLINE void PycException_Raise(CompilerState *state, Value *exc,
+void PycException_Clear(CompilerState *state);
+static inline void PycException_Raise(CompilerState *state, Value *exc,
                                    Value *val) {
   if (PycException_Occurred(state))
     PycException_Clear(state);
@@ -72,22 +72,22 @@ PSY_INLINE void PycException_Raise(CompilerState *state, Value *exc,
 }
 
 /* for Python exceptions detected at compile-time */
-EXTERNFN void PycException_SetString(CompilerState *state, PyObject *e,
+void PycException_SetString(CompilerState *state, PyObject *e,
                                      const char *text);
-EXTERNFN void PycException_SetFormat(CompilerState *state, PyObject *e,
+void PycException_SetFormat(CompilerState *state, PyObject *e,
                                      const char *fmt, ...);
 /* consumes a reference on 'v': */
-EXTERNFN void PycException_SetObject(CompilerState *state, PyObject *e, PyObject *v);
+void PycException_SetObject(CompilerState *state, PyObject *e, PyObject *v);
 /* consumes a reference on 'v': */
-EXTERNFN void PycException_SetValue(CompilerState *state, PyObject *e, Value *v);
+void PycException_SetValue(CompilerState *state, PyObject *e, Value *v);
 
 /* checking for the Python class of an exception */
-EXTERNFN Value *PycException_Matches(CompilerState *state, PyObject *e);
+Value *PycException_Matches(CompilerState *state, PyObject *e);
 
-PSY_INLINE bool PycException_Is(CompilerState *state, VirtualSource *sv) {
+static inline bool PycException_Is(CompilerState *state, VirtualSource *sv) {
   return state->frame.exc->source == VirtualTime_New(sv);
 }
-PSY_INLINE bool PycException_IsPython(CompilerState *state) {
+static inline bool PycException_IsPython(CompilerState *state) {
   Source src = state->frame.exc->source;
   if (is_virtualtime(src)) {
     return !(src == VirtualTime_New(&EReturn) ||
@@ -98,7 +98,7 @@ PSY_INLINE bool PycException_IsPython(CompilerState *state) {
 
 /* fetch a Python exception set at compile-time (that is, now) and turn into
    a pseudo-exception (typically to be re-raised at run-time). */
-EXTERNFN void psyco_virtualize_exception(CompilerState *state);
+void psyco_virtualize_exception(CompilerState *state);
 
 /*****************************************************************/
 /***   Promotion                                               ***/
@@ -107,7 +107,7 @@ EXTERNFN void psyco_virtualize_exception(CompilerState *state);
    compile-time". If 'promotion->fs' is not NULL, only promote if the
    run-time value turns out to be in the given set.
 */
-EXTERNFN void PycException_Promote(CompilerState *state, Value *value,
+void PycException_Promote(CompilerState *state, Value *value,
                                    Promotion *promotion);
 
 /* A powerful function: it appears to return the value of the
@@ -115,7 +115,7 @@ EXTERNFN void PycException_Promote(CompilerState *state, Value *value,
    by raising a EPromotion exception if needed. Returns -1 in
    this case; use PycException_Occurred() to know if it is really
    an exception or a plain normal -1. */
-PSY_INLINE long psyco_atcompiletime(CompilerState *state, Value *value) {
+static inline long psyco_atcompiletime(CompilerState *state, Value *value) {
   if (!Value_Compute(value, state))
     return -1;
   if (is_runtime(value->source)) {
@@ -129,7 +129,7 @@ PSY_INLINE long psyco_atcompiletime(CompilerState *state, Value *value) {
 }
 /* the same if the value to promote is itself a PyObject* which can be
    used as key in the look-up dictionary */
-PSY_INLINE PyObject *psyco_pyobj_atcompiletime(CompilerState *state, Value *value) {
+static inline PyObject *psyco_pyobj_atcompiletime(CompilerState *state, Value *value) {
   if (!Value_Compute(value, state))
     return NULL;
   if (is_runtime(value->source)) {
@@ -144,21 +144,21 @@ PSY_INLINE PyObject *psyco_pyobj_atcompiletime(CompilerState *state, Value *valu
 /* the same again, detecting megamorphic sites: if many different run-time
    values keep showing up, return 0.  If successfully promoted, return 1.
    In case of exception, return -1. */
-/*EXTERNFN int psyco_atcompiletime_mega(CompilerState* state, Value *value,
+/*int psyco_atcompiletime_mega(CompilerState* state, Value *value,
                                         long *out);*/
-EXTERNFN int psyco_pyobj_atcompiletime_mega(CompilerState *state, Value *value,
+int psyco_pyobj_atcompiletime_mega(CompilerState *state, Value *value,
                                             PyObject **out);
 
 
 /* lazy comparison. Returns true if 'value' is non-NULL, compile-time, and has the
    'expected' value, and false otherwise. */
-PSY_INLINE bool psyco_knowntobe(Value *value, long expected) {
+static inline bool psyco_knowntobe(Value *value, long expected) {
   return value != NULL && is_compiletime(value->source) &&
          CompileTime_Get(value->source)->value == expected;
 }
 
 /* like psyco_knowntobe but tests for NULL */
-PSY_INLINE bool psyco_known_NULL(Value *value) {
+static inline bool psyco_known_NULL(Value *value) {
   return value != NULL && is_compiletime(value->source) &&
          CompileTime_Get(value->source)->value == 0;
 }
@@ -177,12 +177,12 @@ PSY_INLINE bool psyco_known_NULL(Value *value) {
    from the standard version).
 */
 
-EXTERNVAR PyObject *Psyco_Meta_Dict; /* key is a PyLong holding the
+extern PyObject *Psyco_Meta_Dict; /* key is a PyLong holding the
                                         address of the C function, value is
                                         a PyLong holding the address
                                         of the corresponding Psyco function. */
-EXTERNFN void Psyco_DefineMeta(void *c_function, void *psyco_function);
-PSY_INLINE void *Psyco_Lookup(void *c_function) {
+void Psyco_DefineMeta(void *c_function, void *psyco_function);
+static inline void *Psyco_Lookup(void *c_function) {
   PyObject *value;
   PyObject *key = PyLong_FromLong((long)c_function);
   if (key == NULL)
@@ -198,18 +198,18 @@ PSY_INLINE void *Psyco_Lookup(void *c_function) {
 /*** To map the content of a Python module to meta-implementations. ***/
 /* Returns the module object (refcount *incremented*) or NULL if
    not found. It also prints some infos in verbose mode. */
-EXTERNFN PyObject *Psyco_DefineMetaModule(char *modulename);
+PyObject *Psyco_DefineMetaModule(char *modulename);
 /* Returns an object from a module (refcount *incremented*) or NULL
    if not found. In verbose mode, 'not found' errors are printed. */
-EXTERNFN PyObject *Psyco_GetModuleObject(PyObject *module, char *name,
+PyObject *Psyco_GetModuleObject(PyObject *module, char *name,
                                          PyTypeObject *expected_type);
 /* Maps a built-in function object from a module to a meta-implementation.
    Returns a pointer to the C function itself. */
-EXTERNFN PyCFunction Psyco_DefineModuleFn(PyObject *module, char *meth_name,
+PyCFunction Psyco_DefineModuleFn(PyObject *module, char *meth_name,
                                           int meth_flags, void *meta_fn);
 /* Same as above, but also alternatively accepts a callable type object
    and maps it to meta_type_new. Returns NULL in this case. */
-EXTERNFN PyCFunction Psyco_DefineModuleC(PyObject *module, char *meth_name,
+PyCFunction Psyco_DefineModuleC(PyObject *module, char *meth_name,
                                          int meth_flags, void *meta_fn,
                                          void *meta_type_new);
 
@@ -235,11 +235,11 @@ EXTERNFN PyCFunction Psyco_DefineModuleC(PyObject *module, char *meth_name,
 #define Psyco_flag_META2 (Condition) Psyco_META2
 #define Psyco_flag_META3 (Condition) Psyco_META3
 
-EXTERNFN Value *Psyco_Meta1x(CompilerState *state, void *c_function, int flags,
+Value *Psyco_Meta1x(CompilerState *state, void *c_function, int flags,
                                const char *arguments, long a1);
-EXTERNFN Value *Psyco_Meta2x(CompilerState *state, void *c_function, int flags,
+Value *Psyco_Meta2x(CompilerState *state, void *c_function, int flags,
                                const char *arguments, long a1, long a2);
-EXTERNFN Value *Psyco_Meta3x(CompilerState *state, void *c_function, int flags,
+Value *Psyco_Meta3x(CompilerState *state, void *c_function, int flags,
                                const char *arguments, long a1, long a2,
                                long a3);
 
@@ -247,13 +247,13 @@ EXTERNFN Value *Psyco_Meta3x(CompilerState *state, void *c_function, int flags,
 /***   CompilerFrame                                           ***/
 
 /* the frame of a CompilerState */
-EXTERNFN void CompilerFrame_Build(CompilerState *state, PyObject *merge_points);
-PSY_INLINE void CompilerFrame_Release(CompilerFrame *frame) {
+void CompilerFrame_Build(CompilerState *state, PyObject *merge_points);
+static inline void CompilerFrame_Release(CompilerFrame *frame) {
   Value_XDecref(frame->val, NULL);
   Value_XDecref(frame->exc, NULL);
   Py_XDECREF(frame->changing_globals);
 }
-PSY_INLINE void CompilerFrame_Duplicate(CompilerFrame *target, CompilerFrame *source) {
+static inline void CompilerFrame_Duplicate(CompilerFrame *target, CompilerFrame *source) {
   memcpy(target, source, sizeof(CompilerFrame));
   target->exc = NULL;
   target->val = NULL;
@@ -262,16 +262,16 @@ PSY_INLINE void CompilerFrame_Duplicate(CompilerFrame *target, CompilerFrame *so
 
 /* the frame of a CompilerSnapshot, which is only partly allocated */
 #define SNAPSHOT_SIZE offsetof(CompilerFrame, stack_base)
-PSY_INLINE void copy_snapshot_fields(CompilerFrame *target, CompilerFrame *source) {
+static inline void copy_snapshot_fields(CompilerFrame *target, CompilerFrame *source) {
   memcpy(target, source, SNAPSHOT_SIZE);
 }
-PSY_INLINE CompilerFrame *CompilerFrame_NewSnapshot(CompilerFrame *original) {
+static inline CompilerFrame *CompilerFrame_NewSnapshot(CompilerFrame *original) {
   CompilerFrame *frame = (CompilerFrame *)PyMem_MALLOC(SNAPSHOT_SIZE);
   if (frame == NULL)
     OUT_OF_MEMORY();
   copy_snapshot_fields(frame, original);
   return frame;
 }
-PSY_INLINE void CompilerFrame_DeleteSnapshot(CompilerFrame *frame) { PyMem_FREE(frame); }
+static inline void CompilerFrame_DeleteSnapshot(CompilerFrame *frame) { PyMem_FREE(frame); }
 
 #endif /* _PYCOMPILER_H */

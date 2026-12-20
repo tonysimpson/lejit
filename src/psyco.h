@@ -26,12 +26,6 @@ typedef intptr_t StackItem;
 #define ALL_CHECKS 0
 #endif
 
-/*  define to inline the most common functions in the produced code
-    (should be enabled unless you want to trade code size for speed) */
-#ifndef INLINE_COMMON_FUNCTIONS
-# define INLINE_COMMON_FUNCTIONS 1
-#endif
-
 /*****************************************************************/
 /* Size of buffer to allocate when emitting code.
    Can be as large as you like (most OSes will not actually allocate
@@ -76,27 +70,15 @@ typedef intptr_t StackItem;
 #endif
 
 
-#define EXTERNVAR   extern
-#define EXTERNFN
-#define DEFINEVAR
-#define DEFINEFN
-#define INITIALIZATIONFN  DEFINEFN
-
 #define psyco_assert(x) ((void)((x) || psyco_fatal_msg("assertion failed")))
 #define psyco_fatal_msg(msg)  psyco_fatal_error(msg, __FILE__, __LINE__)
-EXTERNFN int psyco_fatal_error(char* msg, char* filename, int lineno);
+int psyco_fatal_error(char* msg, char* filename, int lineno);
 
 #if ALL_CHECKS
 # define MALLOC_CHECK_    2  /* GCC malloc() checks */
 # define extra_assert(x)  psyco_assert(x)
 #else
 # define extra_assert(x)  (void)0  /* nothing */
-#endif
-
-#if INLINE_COMMON_FUNCTIONS
-# define PSY_INLINE	__inline static
-#else
-# define PSY_INLINE	static
 #endif
 
 
@@ -138,37 +120,37 @@ typedef struct {
 
 /* defined in pycompiler.c */
 #define GLOBAL_ENTRY_POINT	psyco_pycompiler_mainloop
-EXTERNFN MachineCode* psyco_pycompiler_mainloop(CompilerState* state);
+MachineCode* psyco_pycompiler_mainloop(CompilerState* state);
 
 
 /* XXX no handling of out-of-memory conditions. We have to define precisely
    what should occur in various cases, like when we run out of memory in the
    middle of writing code, when the beginning is already executing. When
    should we report the exception? */
-EXTERNFN void psyco_out_of_memory(char *filename, int lineno);
+void psyco_out_of_memory(char *filename, int lineno);
 #define OUT_OF_MEMORY()      psyco_out_of_memory(__FILE__, __LINE__)
 
 /* defined in dispatcher.c */
-EXTERNFN void CompilerState_EmergencyCodeRoom(CompilerState* state);
+void CompilerState_EmergencyCodeRoom(CompilerState* state);
 
 #if LE_TRACE
 /* Calls hooked by tools/analyser to collect compiler behaviour */
-EXTERNFN void le_trace_begin_simple_code(MachineCode *code);
-EXTERNFN void le_trace_end_simple_code(MachineCode *code);
-EXTERNFN void le_trace_begin_code(CompilerState* state);
-EXTERNFN void le_trace_end_code(CompilerState* state);
-EXTERNFN void le_trace_jump(MachineCode *location, MachineCode *target);
-EXTERNFN void le_trace_jump_update(MachineCode *location, MachineCode *target);
-EXTERNFN void le_trace_jump_reg(MachineCode *location, int reg_target);
-EXTERNFN void le_trace_jump_cond(MachineCode *location, MachineCode *not_taken, MachineCode *taken);
-EXTERNFN void le_trace_jump_cond_update(MachineCode *location, MachineCode *not_taken, MachineCode *taken);
-EXTERNFN void le_trace_jump_cond_reg(MachineCode *location, MachineCode *not_taken, int reg_taken);
-EXTERNFN void le_trace_call(MachineCode *location, MachineCode *call_target);
-EXTERNFN void le_trace_call_reg(MachineCode *location, int reg_call_target);
-EXTERNFN void le_trace_return(MachineCode *location, int stack_adjust);
-EXTERNFN void le_trace_unsupported_opcode(PyCodeObject *co, int bytecode_index);
-EXTERNFN void le_trace_run_fail(PyCodeObject *co, char *reason);
-EXTERNFN void le_trace_unify(CompilerState* state, CodeBufferObject *match);
+void le_trace_begin_simple_code(MachineCode *code);
+void le_trace_end_simple_code(MachineCode *code);
+void le_trace_begin_code(CompilerState* state);
+void le_trace_end_code(CompilerState* state);
+void le_trace_jump(MachineCode *location, MachineCode *target);
+void le_trace_jump_update(MachineCode *location, MachineCode *target);
+void le_trace_jump_reg(MachineCode *location, int reg_target);
+void le_trace_jump_cond(MachineCode *location, MachineCode *not_taken, MachineCode *taken);
+void le_trace_jump_cond_update(MachineCode *location, MachineCode *not_taken, MachineCode *taken);
+void le_trace_jump_cond_reg(MachineCode *location, MachineCode *not_taken, int reg_taken);
+void le_trace_call(MachineCode *location, MachineCode *call_target);
+void le_trace_call_reg(MachineCode *location, int reg_call_target);
+void le_trace_return(MachineCode *location, int stack_adjust);
+void le_trace_unsupported_opcode(PyCodeObject *co, int bytecode_index);
+void le_trace_run_fail(PyCodeObject *co, char *reason);
+void le_trace_unify(CompilerState* state, CodeBufferObject *match);
 #else
 #define le_trace_begin_simple_code(code) do {} while(0)
 #define le_trace_end_simple_code(code) do {} while(0)

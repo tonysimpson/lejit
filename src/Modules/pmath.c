@@ -100,7 +100,6 @@ PMATH_FUNC1("sqrt", sqrt)
 PMATH_FUNC1("tan", tan)
 PMATH_FUNC1("tanh", tanh)
 
-INITIALIZATIONFN
 void psyco_initmath(void)
 {
     PyObject* md = Psyco_DefineMetaModule("math");
@@ -131,7 +130,6 @@ void psyco_initmath(void)
 }
 
 #else /* !HAVE_FP_FN_CALLS */
-INITIALIZATIONFN
 void psyco_initmath(void)
 {
 }

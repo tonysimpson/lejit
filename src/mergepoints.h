@@ -29,18 +29,18 @@ struct MergePoint_s {
 */
 
 /* Get merge points (cached) */
-EXTERNFN PyObject* psyco_get_merge_points(PyCodeObject* co, int module);
+PyObject* psyco_get_merge_points(PyCodeObject* co, int module);
 
 /* Get a pointer to the first MergePoint structure in the array whose
    'bytecode_ptr' is >= position. */
-EXTERNFN MergePoint* psyco_next_merge_point(PyObject* mergepoints,
+MergePoint* psyco_next_merge_point(PyObject* mergepoints,
 					      int position);
 
 /* Get a pointer to the very first MergePoint structure in the array */
-EXTERNFN MergePoint* psyco_first_merge_point(PyObject* mergepoints);
+MergePoint* psyco_first_merge_point(PyObject* mergepoints);
 
 /* Same as psyco_next_merge_point() but returns NULL if bytecode_ptr!=position */
-EXTERNFN MergePoint* psyco_exact_merge_point(PyObject* mergepoints, int position);
+MergePoint* psyco_exact_merge_point(PyObject* mergepoints, int position);
 
 
 #define MP_FLAGS_INLINABLE       4   /* function could be inlined             */
@@ -48,5 +48,5 @@ EXTERNFN MergePoint* psyco_exact_merge_point(PyObject* mergepoints, int position
 #define MP_FLAGS_CONTROLFLOW    16   /* can use early deletion of locals      */
 #define MP_FLAGS_EXTRA       (-256)
 
-EXTERNFN int psyco_mp_flags(PyObject* mergepoints);
+int psyco_mp_flags(PyObject* mergepoints);
 #endif /* _MERGEPOINTS_H */

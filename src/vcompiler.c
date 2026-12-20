@@ -7,8 +7,8 @@
 #include "v_mem_mov.h"
 #include <idispatcher.h>
 
-DEFINEVAR const long psyco_zero = 0;
-DEFINEVAR VirtualSource psyco_vsource_not_important;
+const long psyco_zero = 0;
+VirtualSource psyco_vsource_not_important;
 
 /*****************************************************************/
 
@@ -17,7 +17,6 @@ BLOCKALLOC_IMPLEMENTATION(sk, KnownSource, 4096)
 
 /*****************************************************************/
 
-DEFINEFN
 ValueArray *ValueArray_Grow(ValueArray *array, int ncount) {
   int i = array->count;
   extra_assert(ncount > i);
@@ -35,7 +34,6 @@ ValueArray *ValueArray_Grow(ValueArray *array, int ncount) {
   return array;
 }
 
-DEFINEFN
 void Value_ShrinkArray(CompilerState *state, Value *value, int ncount) {
   ValueArray *array = value->array;
   int i = array->count;
@@ -63,7 +61,6 @@ void Value_ShrinkArray(CompilerState *state, Value *value, int ncount) {
 
 /*****************************************************************/
 
-DEFINEFN
 void sk_release(KnownSource *sk) {
 #if 0
   XXX --- XXX --- XXX --- XXX --- XXX --- XXX --- XXX --- XXX --- XXX
@@ -86,7 +83,6 @@ void sk_release(KnownSource *sk) {
   sk_delete(sk);
 }
 
-DEFINEFN
 Value *Value_Copy(Value *value) {
   Value *result = Value_NewSkRef(value->source);
   result->array = value->array;
@@ -97,7 +93,6 @@ Value *Value_Copy(Value *value) {
   return result;
 }
 
-DEFINEFN
 void Value_Release(Value *value, CompilerState *state) {
   switch (gettime(value->source)) {
 
@@ -144,7 +139,6 @@ void Value_Release(Value *value, CompilerState *state) {
   psyco_llfree_value(value);
 }
 
-DEFINEFN
 void Value_Move(CompilerState *state, Value *vtarget, Value *vsource) {
   Source src = vsource->source;
 
@@ -169,7 +163,6 @@ void Value_Move(CompilerState *state, Value *vtarget, Value *vsource) {
   psyco_simplify_array(vtarget->array, state);
 }
 
-DEFINEFN
 bool Value_WouldBeRecursive(Value *value, Value *newitem) {
   ValueArray *array;
   int i;
@@ -184,7 +177,6 @@ bool Value_WouldBeRecursive(Value *value, Value *newitem) {
   return false;
 }
 
-DEFINEFN
 void clear_tmp_marks(ValueArray *array) {
   /* clear all 'tmp' fields in the array, recursively */
   int i = array->count;
@@ -197,7 +189,6 @@ void clear_tmp_marks(ValueArray *array) {
 }
 
 #if ALL_CHECKS
-DEFINEFN
 void assert_cleared_tmp_marks(ValueArray *array) {
   /* assert that all 'tmp' fields are NULL */
   int i = array->count;
@@ -226,7 +217,6 @@ static bool ValueArray_Contains(ValueArray *array, Value *value) {
   return result;
 }
 
-DEFINEFN
 void assert_array_contains_nonct(ValueArray *array, Value *value) {
   /* check that 'value' appears at least once in 'array', and
      never appears as subitem of a compile-time Value */
@@ -300,7 +290,6 @@ static Value *nonnull_refcount(ValueArray *source) {
   return NULL;
 }
 
-DEFINEFN
 void psyco_assert_coherent1(CompilerState *state, bool full) {
   ValueArray *debug_extra_refs = ValueArray_New(2);
   int found[REG_TOTAL + HAVE_CCREG];
@@ -330,7 +319,6 @@ void psyco_assert_coherent1(CompilerState *state, bool full) {
 }
 #endif /* ALL_CHECKS */
 
-DEFINEFN
 void ValueArray_Duplicate(ValueArray *target, ValueArray *source) {
   /* make a depth copy of an array.
      Same requirements as psyco_duplicate().
@@ -363,7 +351,6 @@ void ValueArray_Duplicate(ValueArray *target, ValueArray *source) {
       return false;*/
 }
 
-DEFINEFN
 CompilerState *psyco_duplicate(CompilerState *state) {
   /* Requires that all 'tmp' marks in 'state' are cleared.
      In the new copy all 'tmp' marks will be cleared. */
@@ -388,13 +375,12 @@ CompilerState *psyco_duplicate(CompilerState *state) {
   return result;
 }
 
-DEFINEFN void CompilerState_Delete(CompilerState *state) {
+void CompilerState_Delete(CompilerState *state) {
   CompilerFrame_Release(&state->frame);
   ValueArray_Deallocate(&state->values, NULL);
   PyMem_FREE(state);
 }
 
-DEFINEFN
 bool psyco_limit_nested_weight(CompilerState *state, ValueArray *array,
                                int nw_index, signed char nw_end) {
   signed char nw;
@@ -422,7 +408,6 @@ bool psyco_limit_nested_weight(CompilerState *state, ValueArray *array,
   return true;
 }
 
-DEFINEFN
 long direct_read_value(Value *value, char *data) {
   int sindex;
   if (value == NULL) {
@@ -444,7 +429,6 @@ long direct_read_value(Value *value, char *data) {
   }
 }
 
-DEFINEFN
 PyObject *direct_xobj_value(Value *value, char *data) {
   int sindex;
   PyObject *o = NULL;
@@ -472,7 +456,7 @@ PyObject *direct_xobj_value(Value *value, char *data) {
 
 /*****************************************************************/
 
-PSY_INLINE Value *field_read(CompilerState *state, Value *object, long offset,
+static inline Value *field_read(CompilerState *state, Value *object, long offset,
                                Value *vindex, Field field, bool newref) {
   Value *result = v_mem_mov(state, NULL, object, vindex, offset, FIELD_SIZE2(field),
                               ((long)field & FIELD_UNSIGNED) == 0);
@@ -487,7 +471,6 @@ PSY_INLINE Value *field_read(CompilerState *state, Value *object, long offset,
   return result;
 }
 
-DEFINEFN
 Value *psyco_internal_getfld(CompilerState *state, int findex, Field field,
                                Value *object, long offset) {
   bool newref = !((long)field & FIELD_INTL_NOREF);
@@ -551,7 +534,6 @@ done:
   return field_value;
 }
 
-DEFINEFN
 Value *psyco_get_field_array(CompilerState *state, Value *object, Field field,
                                Value *vindex) {
   long offset = FIELD_C_OFFSET(field);
@@ -569,7 +551,6 @@ Value *psyco_get_field_array(CompilerState *state, Value *object, Field field,
   }
 }
 
-DEFINEFN
 bool psyco_internal_putfld(CompilerState *state, int findex, Field field,
                            Value *object, long offset, Value *value) {
   if (is_virtualtime(object->source)) {
@@ -617,7 +598,6 @@ bool psyco_internal_putfld(CompilerState *state, int findex, Field field,
   return true;
 }
 
-DEFINEFN
 bool psyco_put_field_array(CompilerState *state, Value *object, Field field,
                            Value *vindex, Value *value) {
   long offset = FIELD_C_OFFSET(field);
@@ -644,7 +624,6 @@ bool psyco_put_field_array(CompilerState *state, Value *object, Field field,
   }
 }
 
-DEFINEFN
 void psyco_assert_field(CompilerState *state, Value *object, Field field,
                         long value) {
   long sk_flag = 0;
@@ -700,7 +679,6 @@ static MachineCode *do_resume_coding(CodingPause *cp) {
    When the execution reaches the proxy, 'resume_fn' is called and the proxy
    destroys itself and replaces the original jump to it by a jump to the newly
    compiled code. */
-DEFINEFN
 void psyco_coding_pause(CompilerState *state, Condition jmpcondition,
                         resume_func resume_fn, void *extra, size_t extrasize) {
   CodingPause *cp;
@@ -750,7 +728,6 @@ static MachineCode *psyco_resume_compile(CompilerState *state, void *extra) {
 /* Main compiling function. Emit machine code corresponding to the state
    'state'. The compiler produces its code into 'code' and the return value is
    the end of the written code. 'state' is freed. */
-DEFINEFN
 MachineCode *psyco_compile(CompilerState *state, MergePoint *mp,
                       bool continue_compilation) {
   Match *cmp = mp == NULL ? NULL : psyco_compatible(state, &mp->versions);
@@ -806,7 +783,6 @@ MachineCode *psyco_compile(CompilerState *state, MergePoint *mp,
   }
 }
 
-DEFINEFN
 void psyco_compile_cond(CompilerState *state, MergePoint *mp,
                         Condition condition) {
   CompilerState *branch_state = CompilerState_Duplicate(state);
@@ -847,7 +823,6 @@ void psyco_compile_cond(CompilerState *state, MergePoint *mp,
 
 /* Simplified interface to compile() without using a previously
    existing code buffer. Return a new code buffer. */
-DEFINEFN
 CodeBufferObject *psyco_compile_code(CompilerState *state, MergePoint *mp) {
   MachineCode *code1;
   CodeBufferObject *codebuf;
@@ -915,13 +890,11 @@ static PyObject *direct_computed_do_not_use(Value *value, char *data) {
   return NULL;
 }
 
-INITIALIZATIONFN
 void psyco_compiler_init(void) {
   INIT_SVIRTUAL(psyco_vsource_not_important, computed_do_not_use,
                 direct_computed_do_not_use, 0, 0, 0);
 }
 
-DEFINEFN
 MergePoint *CompilerState_Ready(CompilerState *state) {
   MergePoint *mp;
   psyco_assert_coherent(state);
@@ -930,7 +903,6 @@ MergePoint *CompilerState_Ready(CompilerState *state) {
   return mp;
 }
 
-DEFINEFN
 CompilerState *CompilerState_FromCode(PyCodeObject *co, PyObject *globals,
                                   PyObject *merge_points, int recursion) {
   int i, argc, extras;

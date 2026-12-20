@@ -23,10 +23,10 @@
 /***   Virtual-time object builder                           ***/
 
 /* not-yet-computed integers; it will call PyFloat_FromDouble */
-EXTERNVAR VirtualSource psyco_computed_float;
+extern VirtualSource psyco_computed_float;
 
 /* !! consumes a references to vdouble. PsycoFloat_FromLong() does not. */
-PSY_INLINE Value* PsycoFloat_FROM_DOUBLE(Value* vdouble)
+static inline Value* PsycoFloat_FROM_DOUBLE(Value* vdouble)
 {
 	Value* result = Value_New(VirtualTime_New(&psyco_computed_float));
 	result->array = ValueArray_New(FLOAT_TOTAL);
@@ -36,36 +36,36 @@ PSY_INLINE Value* PsycoFloat_FROM_DOUBLE(Value* vdouble)
 	return result;
 }
 
-PSY_INLINE Value* PsycoFloat_FromDouble(Value* vdouble)
+static inline Value* PsycoFloat_FromDouble(Value* vdouble)
 {
 	Value_Incref(vdouble);
 	return PsycoFloat_FROM_DOUBLE(vdouble);
 }
 
-EXTERNFN Value* PsycoFloat_FromFloat(CompilerState* state, Value* vfloat);
+Value* PsycoFloat_FromFloat(CompilerState* state, Value* vfloat);
 
-PSY_INLINE Value* PsycoFloat_AS_DOUBLE(CompilerState* state, Value* v)
+static inline Value* PsycoFloat_AS_DOUBLE(CompilerState* state, Value* v)
 {	/* no type check; does not return a new reference. */
 	return psyco_get_const(state, v, FLOAT_ob_fval);
 }
 
 /* return a new ref */
-EXTERNFN bool PsycoFloat_AsDouble(CompilerState* state, Value* v, Value** vd);
+bool PsycoFloat_AsDouble(CompilerState* state, Value* v, Value** vd);
 
 /* return true if successful, false if error or promotion, or
    -1 if the convertion is impossible */
-EXTERNFN int psyco_convert_to_double(CompilerState* state, Value* vobj,
+int psyco_convert_to_double(CompilerState* state, Value* vobj,
                                      Value** pv);
 
-/*EXTERNFN Condition float_cmp(CompilerState* state, Value* a1, Value* a2,
+/*Condition float_cmp(CompilerState* state, Value* a1, Value* a2,
   Value* b1, Value* b2, int op);*/
 
 
 /* Some C implementations made visible for Modules/pmath.c */
 /*
-EXTERNFN void
+void
 cimpl_fp_from_long(long value, double* result);
-EXTERNFN void
+void
 cimpl_fp_from_float(float value, double* result);
 */
 

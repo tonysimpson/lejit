@@ -200,7 +200,6 @@ static MachineCode* data_free_unused(MachineCode* code, struct dmove_s* dm,
   return code;
 }
 
-DEFINEFN
 MachineCode* psyco_unify(CompilerState* state, Match* lastmatch,
                     CodeBufferObject** target)
 {

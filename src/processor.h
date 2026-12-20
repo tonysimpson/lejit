@@ -15,7 +15,7 @@
    of values pushed are determined by the saved arguments_count of
    the 'codebuf'.
 */
-EXTERNFN PyObject *psyco_processor_run(PyThreadState *tstate,
+PyObject *psyco_processor_run(PyThreadState *tstate,
                                        CodeBufferObject *codebuf,
                                        long initial_stack[]);
 
@@ -26,6 +26,6 @@ EXTERNFN PyObject *psyco_processor_run(PyThreadState *tstate,
          sizeof(long)))
 
 /* check for signed integer multiplication overflow */
-EXTERNVAR char (*psyco_int_mul_ovf)(long a, long b);
+extern char (*psyco_int_mul_ovf)(long a, long b);
 
 #endif /* _PROCESSOR_H */

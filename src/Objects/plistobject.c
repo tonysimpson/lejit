@@ -7,10 +7,10 @@
 /***************************************************************/
 /* virtual short lists.                                        */
 
-/*DEFINEVAR Value* psyco_empty_list;*/
+/*Value* psyco_empty_list;*/
 static VirtualSource psyco_computed_vlist;
 
-PSY_INLINE int vlist_length(Value* v)
+static inline int vlist_length(Value* v)
 {
 	int len = v->array->count - VLIST_ITEMS;
 #if ALL_CHECKS
@@ -66,7 +66,7 @@ static bool compute_vlist(CompilerState* state, Value* v)
 	return false;
 }
 
-PSY_INLINE Value* list_maybe_compute(CompilerState* state, Value* v)
+static inline Value* list_maybe_compute(CompilerState* state, Value* v)
 {
 	/* force a list out of virtual-time if it is too long.
 	   decref v in case of error. */
@@ -81,7 +81,7 @@ PSY_INLINE Value* list_maybe_compute(CompilerState* state, Value* v)
 }
 
 
-PSY_INLINE Value* PsycoList_NEW(int size)
+static inline Value* PsycoList_NEW(int size)
 {
 	/* returns a virtual list. The caller should use list_maybe_compute()
 	   after initialization. */
@@ -94,7 +94,6 @@ PSY_INLINE Value* PsycoList_NEW(int size)
 	return r;
 }
 
-DEFINEFN
 Value* PsycoList_New(CompilerState* state, int size, Value** source)
 {
 	Value* v;
@@ -109,7 +108,6 @@ Value* PsycoList_New(CompilerState* state, int size, Value** source)
 	return list_maybe_compute(state, r);
 }
 
-DEFINEFN
 Value* PsycoList_SingletonNew(Value* vitem)
 {
 	Value* r = PsycoList_NEW(1);
@@ -118,7 +116,6 @@ Value* PsycoList_SingletonNew(Value* vitem)
 	return r;
 }
 
-DEFINEFN
 int PsycoList_Load(Value* list)
 {
 	/* only for virtual lists */
@@ -132,7 +129,6 @@ int PsycoList_Load(Value* list)
  /***************************************************************/
   /*** list objects meta-implementation                        ***/
 
-DEFINEFN
 Value* plist_item(CompilerState* state, Value* a, Value* i)
 {
 	Condition condition;
@@ -235,7 +231,6 @@ static Value* plist_ass_item(CompilerState* state, Value* a, Value* i, Value* v)
 	return ok ? VALUE_OK : NULL;
 }
 
-DEFINEFN
 Value* psyco_plist_concat(CompilerState* state, Value* a, Value* b)
 {
 	PyTypeObject* btp = Psyco_NeedType(state, b);
@@ -283,7 +278,6 @@ Value* psyco_plist_concat(CompilerState* state, Value* a, Value* b)
 				  "vv", a, b);
 }
 
-DEFINEFN
 bool PsycoList_Append(CompilerState* state, Value* v, Value* vitem)
 {
 	/* use the real PyList_Append */
@@ -293,7 +287,6 @@ bool PsycoList_Append(CompilerState* state, Value* v, Value* vitem)
 }
 
 
-INITIALIZATIONFN
 void psy_listobject_init(void)
 {
 	PyMappingMethods *mm;

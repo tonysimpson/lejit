@@ -63,14 +63,14 @@
 
 /* emit the equivalent of Py_DECREF() */
 #define DEC_OB_REFCNT(reg) (code = decref_dealloc_calling(code, state, reg))
-EXTERNFN MachineCode *decref_dealloc_calling(MachineCode *code, CompilerState *state,
+MachineCode *decref_dealloc_calling(MachineCode *code, CompilerState *state,
                                         Register reg);
 
 /***************************************************************/
 /***   generic reference counting functions                  ***/
 
 /* emit Py_INCREF(v) for run-time v */
-PSY_INLINE void psyco_incref_rt(CompilerState *state, Value *v) {
+static inline void psyco_incref_rt(CompilerState *state, Value *v) {
   Register reg;
   BEGIN_CODE
   RUNTIME_VALUE_IN_REG(v);
@@ -80,7 +80,7 @@ PSY_INLINE void psyco_incref_rt(CompilerState *state, Value *v) {
 }
 
 /* emit Py_INCREF(v) for non-virtual v */
-PSY_INLINE void psyco_incref_nv(CompilerState *state, Value *v) {
+static inline void psyco_incref_nv(CompilerState *state, Value *v) {
   if (!is_compiletime(v->source))
     psyco_incref_rt(state, v);
   else {
@@ -92,7 +92,7 @@ PSY_INLINE void psyco_incref_nv(CompilerState *state, Value *v) {
 
 /* emit Py_DECREF(v) for run-time v. Used by vcompiler.c when releasing a
    run-time Value holding a reference to a Python object. */
-PSY_INLINE void psyco_decref_rt(CompilerState *state, Value *v) {
+static inline void psyco_decref_rt(CompilerState *state, Value *v) {
   Register reg;
   BEGIN_CODE
   RUNTIME_VALUE_IN_REG(v);
@@ -102,7 +102,7 @@ PSY_INLINE void psyco_decref_rt(CompilerState *state, Value *v) {
 }
 
 /* emit Py_DECREF(o) for a compile-time o */
-PSY_INLINE void psyco_decref_c(CompilerState *state, PyObject *o) {
+static inline void psyco_decref_c(CompilerState *state, PyObject *o) {
   BEGIN_CODE
   DEC_KNOWN_OB_REFCNT_NZ(o);
   END_CODE
@@ -114,26 +114,26 @@ PSY_INLINE void psyco_decref_c(CompilerState *state, PyObject *o) {
    reference counter: */
 
 /* normal case */
-EXTERNFN void decref_create_new_ref(CompilerState *state, Value *w);
+void decref_create_new_ref(CompilerState *state, Value *w);
 
 /* if 'w' is supposed to be freed soon, this function tries (if possible)
    to move an eventual Python reference owned by 'w' to the memory
    structure.  This avoids a Py_INCREF()/Py_DECREF() pair.
    Returns 'true' if the reference was successfully transfered;
    'false' does not mean failure. */
-EXTERNFN bool decref_create_new_lastref(CompilerState *state, Value *w);
+bool decref_create_new_lastref(CompilerState *state, Value *w);
 
 /* psyco_processor_run() leaves the thread state here, relative to RBP */
 #define TSTATE_OFFSET (-8)
 
 /* Is something waiting for this thread, such as a signal handler? */
-EXTERNFN Condition eval_breaker_is_set(CompilerState *state);
+Condition eval_breaker_is_set(CompilerState *state);
 
 /* Psyco meta-equivalent of PyErr_Occurred(). Not to be confused with
    PycException_Occurred(), which tells whether a Psyco-level exception
    is currently set. */
-EXTERNFN Condition PsycoErr_Occurred(CompilerState *state);
+Condition PsycoErr_Occurred(CompilerState *state);
 
-EXTERNFN void function_return(CompilerState *state, Source retval, long retpos);
+void function_return(CompilerState *state, Source retval, long retpos);
 
 #endif /* _IPYENCODING_H */

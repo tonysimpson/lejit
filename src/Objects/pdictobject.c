@@ -4,7 +4,6 @@
 #define DICT_ma_used   FMUT(DEF_FIELD(PyDictObject, int, ma_used, OB_type))
 #define iDICT_MA_USED  FIELD_INDEX(DICT_ma_used)
 
-DEFINEFN
 Value* PsycoDict_New(CompilerState* state)
 {
 	/* XXX no virtual dicts yet */
@@ -18,7 +17,6 @@ Value* PsycoDict_New(CompilerState* state)
 	return v;
 }
 
-DEFINEFN
 Value* PsycoDict_NewPresized(CompilerState* state, long minused)
 {
 	if (minused > 5) {
@@ -35,7 +33,6 @@ Value* PsycoDict_NewPresized(CompilerState* state, long minused)
 		return PsycoDict_New(state);
 }
 
-DEFINEFN
 Value* PsycoDict_Copy(CompilerState* state, Value* orig)
 {
 	Value* v = psyco_generic_call(state, PyDict_Copy,
@@ -49,7 +46,6 @@ Value* PsycoDict_Copy(CompilerState* state, Value* orig)
 	return v;
 }
 
-DEFINEFN
 bool PsycoDict_SetItem(CompilerState* state, Value* vdict,
 		       Value* key, Value* vvalue)
 {
@@ -58,7 +54,6 @@ bool PsycoDict_SetItem(CompilerState* state, Value* vdict,
 				  "vvv", vdict, key, vvalue) != NULL;
 }
 
-DEFINEFN
 bool PsycoDict_SetItemC(CompilerState* state, Value* vdict,
 			PyObject* key, Value* vvalue)
 {
@@ -68,7 +63,6 @@ bool PsycoDict_SetItemC(CompilerState* state, Value* vdict,
 }
 
 /* 'pairs' is a key, its value, the next key, its value... */
-DEFINEFN
 Value* PsycoDict_FromPairs(CompilerState* state, int count, Value** pairs)
 {
 	int i;
@@ -93,7 +87,6 @@ static Value* psyco_dict_length(CompilerState* state, Value* o)
 }
 
 
-INITIALIZATIONFN
 void psy_dictobject_init(void)
 {
 	PyMappingMethods *m = PyDict_Type.tp_as_mapping;

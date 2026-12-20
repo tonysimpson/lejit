@@ -9,7 +9,7 @@
 #include "../vcompiler.h"
 #include "ipyencoding.h"
 
-DEFINEVAR Register RegistersLoop[REG_TOTAL] = {
+Register RegistersLoop[REG_TOTAL] = {
     /* RAX > */ REG_NONE,
     /* RCX > */ REG_NONE,
     /* RDX > */ REG_NONE,
@@ -27,7 +27,7 @@ DEFINEVAR Register RegistersLoop[REG_TOTAL] = {
     /* R14 > */ REG_X64_R15,
     /* R15 > */ REG_X64_RBX};
 
-DEFINEFN void *
+void *
 psyco_call_code_builder(CompilerState *state, void *fn, int restore,
                         RunTimeSource extraarg, size_t block_size)
 {
@@ -205,7 +205,7 @@ var_call(void *c_function, int flags, int arg_count, char argtags[],
     return result;
 }
 
-DEFINEFN Value *
+Value *
 compile_time_call(CompilerState *state, void *c_function, int flags, int arg_count,
                   char argtags[], long args[])
 {
@@ -333,7 +333,7 @@ error:
 #undef FORGET_REF
 
 /* run-time Value creation */
-PSY_INLINE Value *
+static inline Value *
 new_runtime_value(CompilerState *state, Register reg, bool ref, bool nonneg)
 {
     Value *value = Value_New(RunTime_New(reg, ref, nonneg));
@@ -366,7 +366,7 @@ run_time_result(CompilerState *state, int flags)
     return new_runtime_value(state, reg, flags & CfNewRef, flags & CfNotNegative);
 }
 
-DEFINEFN Value *
+Value *
 run_time_call(CompilerState *state, void *c_function, int flags, int arg_count,
               char argtags[], long args[], int total_output_array_size)
 {
@@ -451,7 +451,6 @@ run_time_call(CompilerState *state, void *c_function, int flags, int arg_count,
     return run_time_result(state, flags);
 }
 
-DEFINEFN
 Value *
 psyco_call_psyco(CompilerState *state, CodeBufferObject *codebuf,
                  Source argsources[], int argcount)
@@ -533,10 +532,9 @@ psyco_call_psyco(CompilerState *state, CodeBufferObject *codebuf,
 }
 
 /* internal, see NEED_CC() */
-EXTERNFN Condition
+Condition
 cc_from_vsource(Source source); /* in codegen.c */
 
-DEFINEFN
 MachineCode *
 psyco_compute_cc(CompilerState *state, MachineCode *code, Register reserved)
 {
@@ -563,7 +561,6 @@ psyco_compute_cc(CompilerState *state, MachineCode *code, Register reserved)
 /*****************************************************************/
 /***   Emit common instructions                                ***/
 
-DEFINEFN
 Value *
 bininstrgrp(CompilerState *state, int group, bool ovf, bool nonneg, Value *v1,
             Value *v2)
@@ -579,7 +576,6 @@ bininstrgrp(CompilerState *state, int group, bool ovf, bool nonneg, Value *v1,
     return new_runtime_value(state, reg, false, nonneg);
 }
 
-DEFINEFN
 Value *
 bint_add_i(CompilerState *state, Value *rt1, long value2, bool unsafe)
 {
@@ -617,7 +613,6 @@ bint_add_i(CompilerState *state, Value *rt1, long value2, bool unsafe)
         return new_runtime_value(state, reg, false, nonneg);       \
     }
 
-DEFINEFN
 Value *
 bininstrshift(CompilerState *state, int group, bool nonneg, Value *v1,
               Value *v2)
@@ -636,19 +631,18 @@ bininstrshift(CompilerState *state, int group, bool nonneg, Value *v1,
     return new_runtime_value(state, reg, false, nonneg);
 }
 
-DEFINEFN
 Value *
 bint_lshift_i(CompilerState *state, Value *v1,
               int counter) GENERIC_SHIFT_BY(SHIFT_LEFT_BY, false)
 
-    DEFINEFN Value *bint_rshift_i(CompilerState *state, Value *v1, int counter)
+    Value *bint_rshift_i(CompilerState *state, Value *v1, int counter)
         GENERIC_SHIFT_BY(SHIFT_SIGNED_RIGHT_BY, is_nonneg(v1->source))
 
-            DEFINEFN Value *bint_urshift_i(CompilerState *state, Value *v1,
+            Value *bint_urshift_i(CompilerState *state, Value *v1,
                                              int counter)
                 GENERIC_SHIFT_BY(SHIFT_RIGHT_BY, true)
 
-                    DEFINEFN Value *bint_mul_i(CompilerState *state, Value *v1,
+                    Value *bint_mul_i(CompilerState *state, Value *v1,
                                                  long value2, bool ovf)
 {
     Register reg;
@@ -663,7 +657,6 @@ bint_lshift_i(CompilerState *state, Value *v1,
                        ovf && value2 >= 0 && is_rtnonneg(v1->source));
 }
 
-DEFINEFN
 Value *
 bininstrmul(CompilerState *state, bool ovf, bool nonneg, Value *v1, Value *v2)
 {
@@ -678,7 +671,6 @@ bininstrmul(CompilerState *state, bool ovf, bool nonneg, Value *v1, Value *v2)
     return new_runtime_value(state, reg, false, nonneg);
 }
 
-DEFINEFN
 Value *
 unaryinstrgrp(CompilerState *state, int group, bool ovf, bool nonneg, Value *v1)
 {
@@ -694,7 +686,6 @@ unaryinstrgrp(CompilerState *state, int group, bool ovf, bool nonneg, Value *v1)
 }
 
 /* XXX assumes RAX is free to trash */
-DEFINEFN
 Value *
 unaryinstrabs(CompilerState *state, bool ovf, bool nonneg, Value *v1)
 {
@@ -748,7 +739,6 @@ static const Condition direct_results[16] = {
     /* (14)   */ CC_ERROR,
     /* (15)   */ CC_ERROR};
 
-DEFINEFN
 Condition
 bint_cmp_i(CompilerState *state, int base_py_op, Value *rt1, long immed2)
 {
@@ -759,7 +749,6 @@ bint_cmp_i(CompilerState *state, int base_py_op, Value *rt1, long immed2)
     return direct_results[base_py_op];
 }
 
-DEFINEFN
 Condition
 bininstrcmp(CompilerState *state, int base_py_op, Value *v1, Value *v2)
 {
@@ -771,7 +760,6 @@ bininstrcmp(CompilerState *state, int base_py_op, Value *v1, Value *v2)
     return direct_results[base_py_op];
 }
 
-DEFINEFN
 Value *
 bininstrcond(CompilerState *state, Condition condition, long immed_true,
              long immed_false)
@@ -787,7 +775,6 @@ bininstrcond(CompilerState *state, Condition condition, long immed_true,
     return new_runtime_value(state, reg, false, immed_true >= 0 && immed_false >= 0);
 }
 
-DEFINEFN
 Value *
 make_runtime_copy(CompilerState *state, Value *v)
 {
@@ -802,7 +789,7 @@ make_runtime_copy(CompilerState *state, Value *v)
 }
 
 #if 0
-DEFINEFN   -- unused --
+-- unused --
 Value* integer_and_i(CompilerState* state, Value* v1, long value2)
      GENERIC_BINARY_INSTR_2(4, a & b,    /* AND */
 			    value2>=0 || is_rtnonneg(v1->source))
