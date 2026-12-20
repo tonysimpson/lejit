@@ -5,6 +5,7 @@
 #include "processor.h"
 #include "v_mem_mov.h"
 #include "vcompiler.h"
+#include <idispatcher.h>
 #include <iinitialize.h>
 #include <ipyencoding.h>
 
@@ -80,4 +81,25 @@ Py_EXPORTED_SYMBOL void test_store(test_value_t value, test_value_t base,
   vinfo_t *vindex = new_value(test.po, index);
   v_mem_mov(test.po, vvalue, vbase, vindex, offset, scale, is_signed);
   run_code(test, NULL);
+}
+
+/* Returns whether 'value' is zero, by jumping back over 'distance' bytes if it
+   is. The jump is written first and made conditional afterwards. */
+Py_EXPORTED_SYMBOL bool test_make_code_conditional(long value, int distance) {
+  test_code_t test = begin_code();
+  PsycoObject *po = test.po;
+  PsycoObject jump = *po;
+  vinfo_t *vvalue;
+  code_t *is_zero = po->code;
+  condition_code_t condition;
+  function_return(po, CompileTime_New(true), sizeof(long));
+
+  test.codebuf->codestart = po->code = is_zero + distance;
+  po->stack_depth = sizeof(long);
+  vvalue = new_value(po, (test_value_t){IN_REGISTER, 0, value});
+  condition = integer_cmp_i(po, vvalue, 0, Py_EQ);
+  setup_conditional_code_bounds(po, &jump, condition);
+  conditional_jump_to(&jump, is_zero, CC_ALWAYS_TRUE);
+  make_code_conditional(po, jump.code, condition, NULL);
+  return run_code(test, vinfo_new(CompileTime_New(false)));
 }
