@@ -34,15 +34,15 @@ typedef struct {
   long tmp_counter;          /* for links */
   struct vcilink_s *vcilink; /* pending links during decompression */
   struct vcilink_s sentinel;
-} vcompat_internal_t;
+} SnapshotBuffer;
 
 /* XXX Argh, a global variable -- this is (just) tolerable because the
    algorithms depending on it are not re-entrent anyway. This lets us
    share a global all-purpose buffer between the pseudo-code creation
    and the lookups. */
-static vcompat_internal_t cmpinternal = {NULL, NULL};
+static SnapshotBuffer cmpinternal = {NULL, NULL};
 
-static signed char *copy_buffer(vcompat_internal_t *current, int nsize) {
+static signed char *copy_buffer(SnapshotBuffer *current, int nsize) {
   int opc_size = current->buf_end - current->buf_opc;
   signed char *buf = (signed char *)PyMem_MALLOC(nsize);
   if (buf == NULL)
@@ -201,7 +201,7 @@ static void parse_array(int length,
   }
 }
 
-static void find_runtimes_in_array(ValueArray *aa, int length, find_runtime_fn callback,
+static void find_runtimes_in_array(ValueArray *aa, int length, find_runtime_func callback,
                         void *extra) { /* simplified version of uncompress_array()
                                           that does not build anything */
   extra_assert(length >= 0);
@@ -234,7 +234,7 @@ PSY_INLINE void load_snapshot(CompilerSnapshot *snapshot) {
 
 DEFINEFN void CompilerSnapshot_FindRuntimes(CompilerSnapshot *snapshot,
                                             ValueArray *aa,
-                                            find_runtime_fn callback,
+                                            find_runtime_func callback,
                                             void *extra) {
   load_snapshot(snapshot);
   find_runtimes_in_array(aa, get_opc(), callback, extra);
@@ -310,7 +310,7 @@ void CompilerSnapshot_Release(CompilerSnapshot *snapshot) {
 
 static void find_regs_array(ValueArray *source, CompilerState *state) {
 #if HAVE_CCREG
-  condition_code_t cc;
+  Condition condition;
 #endif
   int i = source->count;
   while (i--) {
@@ -323,8 +323,8 @@ static void find_regs_array(ValueArray *source, CompilerState *state) {
       else
 #endif
 #if HAVE_CCREG
-          if ((cc = psyco_vsource_cc(src)) != CC_ALWAYS_FALSE)
-        state->ccregs[INDEX_CC(cc)] = a;
+          if ((condition = psyco_vsource_cc(src)) != CC_ALWAYS_FALSE)
+        state->ccregs[INDEX_CC(condition)] = a;
       else
 #endif
         /* nothing */;
@@ -366,16 +366,16 @@ CompilerState *CompilerSnapshot_Unfreeze(CompilerSnapshot *snapshot) {
  * (generally uncompiled) branch.
  *****/
 
-typedef struct respawn_s {
+typedef struct Respawn_s {
   CodeBufferObject *self;
   void *write_jmp;
   int respawn_cnt;
   CodeBufferObject *respawn_from;
-} respawn_t;
+} Respawn;
 
-static code_t *do_respawn(respawn_t *rs) {
+static MachineCode *do_respawn(Respawn *rs) {
   /* called when entering a not-compiled branch requiring a respawn */
-  code_t *code;
+  MachineCode *code;
   CodeBufferObject *firstcodebuf;
   CodeBufferObject *codebuf;
   CompilerState *state;
@@ -426,7 +426,7 @@ static code_t *do_respawn(respawn_t *rs) {
   psyco_assert(codebuf->snapshot.respawned_from == rs->respawn_from);
 
   /* fix the jump to point to 'codebuf->codestart' */
-  change_cond_jump_target(rs->write_jmp, (code_t *)codebuf->codestart);
+  change_cond_jump_target(rs->write_jmp, (MachineCode *)codebuf->codestart);
 
   /* cannot Py_DECREF(cp->self) because the current function is returning into
      that code now, but any time later is fine: use the trash of codemanager.c
@@ -445,7 +445,7 @@ void psyco_respawn_detected(CompilerState *state) {
   */
   CodeBufferObject *codebuf = state->respawn_proxy;
   CodeBufferObject *current = codebuf->snapshot.respawned_from;
-  respawn_t *rs = codebuf->snapshot.respawning;
+  Respawn *rs = codebuf->snapshot.respawning;
 
   /* 'codebuf' is the new block we are writing.
      'current' is the block we are currently respawning.
@@ -471,35 +471,35 @@ void psyco_respawn_detected(CompilerState *state) {
      lost code does not looses references to other objects as well.
      Use is_respawning() to bypass the creation of all references when
      compiling during respawn. */
-  state->code = (code_t *)codebuf->codestart;
+  state->code = (MachineCode *)codebuf->codestart;
   INIT_CODE_EMISSION(state->code);
 }
 
 DEFINEFN
-void *psyco_prepare_respawn_ex(CompilerState *state, condition_code_t jmpcondition,
+void *psyco_prepare_respawn_ex(CompilerState *state, Condition jmpcondition,
                                void *fn, size_t extrasize) {
   /* ignore calls to psyco_prepare_respawn() while currently respawning */
   if (!is_respawning(state)) {
     char *closure;
-    respawn_t *rs;
-    code_t *calling_code;
-    code_t *calling_limit;
-    code_t *limit;
+    Respawn *rs;
+    MachineCode *calling_code;
+    MachineCode *calling_limit;
+    MachineCode *limit;
     CodeBufferObject *codebuf = psyco_new_code_buffer(NULL, NULL, &limit);
 
     extra_assert((int)jmpcondition < CC_TOTAL);
 
     /* the proxy contains only a jump to do_respawn,
-       followed by a respawn_t structure */
+       followed by a Respawn structure */
     calling_code = state->code;
     calling_limit = state->codelimit;
     state->code = insn_code_label(codebuf->codestart);
     state->codelimit = limit;
     closure = (char *)psyco_call_code_builder(state, fn, true, SOURCE_DUMMY,
-                                              extrasize + sizeof(respawn_t));
-    rs = (respawn_t *)(closure + extrasize);
+                                              extrasize + sizeof(Respawn));
+    rs = (Respawn *)(closure + extrasize);
     SHRINK_CODE_BUFFER(codebuf, state->code, "respawn");
-    /* fill in the respawn_t structure */
+    /* fill in the Respawn structure */
     extra_assert(state->respawn_proxy != NULL);
     rs->self = codebuf;
     rs->respawn_cnt = state->respawn_cnt;
@@ -510,20 +510,20 @@ void *psyco_prepare_respawn_ex(CompilerState *state, condition_code_t jmpconditi
     state->codelimit = calling_limit;
     psyco_resolved_cc(state, INVERT_CC(jmpcondition)); /* no jump => cond false */
     rs->write_jmp =
-        conditional_jump_to(state, (code_t *)codebuf->codestart, jmpcondition);
+        conditional_jump_to(state, (MachineCode *)codebuf->codestart, jmpcondition);
     return closure;
   } else {
     /* respawning: come back at the
        beginning of the trash memory for
        the next instructions */
-    state->code = (code_t *)state->respawn_proxy->codestart;
+    state->code = (MachineCode *)state->respawn_proxy->codestart;
     INIT_CODE_EMISSION(state->code);
     return NULL;
   }
 }
 
 DEFINEFN
-bool psyco_prepare_respawn(CompilerState *state, condition_code_t jmpcondition) {
+bool psyco_prepare_respawn(CompilerState *state, Condition jmpcondition) {
   if (detect_respawn(state))
     return true;
   psyco_prepare_respawn_ex(state, jmpcondition, &do_respawn, 0);
@@ -531,50 +531,50 @@ bool psyco_prepare_respawn(CompilerState *state, condition_code_t jmpcondition) 
 }
 
 DEFINEFN
-code_t *psyco_do_respawn(void *arg, int extrasize) {
-  respawn_t *rs = (respawn_t *)(((char *)arg) + extrasize);
+MachineCode *psyco_do_respawn(void *arg, int extrasize) {
+  Respawn *rs = (Respawn *)(((char *)arg) + extrasize);
   return do_respawn(rs);
 }
 
 DEFINEFN
-code_t *psyco_dont_respawn(void *arg, int extrasize) {
-  respawn_t *rs = (respawn_t *)(((char *)arg) + extrasize);
+MachineCode *psyco_dont_respawn(void *arg, int extrasize) {
+  Respawn *rs = (Respawn *)(((char *)arg) + extrasize);
   return resume_after_cond_jump(rs->write_jmp);
 }
 
 DEFINEFN
 int runtime_NON_NULL_f(CompilerState *state, Value *value) {
-  condition_code_t cc = integer_NON_NULL(state, value);
-  return cc == CC_ERROR ? -1 : runtime_condition_f(state, cc);
+  Condition condition = integer_NON_NULL(state, value);
+  return condition == CC_ERROR ? -1 : runtime_condition_f(state, condition);
 }
 
 DEFINEFN
 int runtime_NON_NULL_t(CompilerState *state, Value *value) {
-  condition_code_t cc = integer_NON_NULL(state, value);
-  return cc == CC_ERROR ? -1 : runtime_condition_t(state, cc);
+  Condition condition = integer_NON_NULL(state, value);
+  return condition == CC_ERROR ? -1 : runtime_condition_t(state, condition);
 }
 
 DEFINEFN
 int runtime_in_bounds(CompilerState *state, Value *value, long lowbound,
                       long highbound) {
-  condition_code_t cc;
+  Condition condition;
   if (highbound == LONG_MAX) {
     if (lowbound == LONG_MIN)
       return 1;
-    cc = integer_cmp_i(state, value, lowbound, Py_GE);
+    condition = integer_cmp_i(state, value, lowbound, Py_GE);
   } else if (lowbound == 0) {
-    cc = integer_cmp_i(state, value, highbound, Py_LE | COMPARE_UNSIGNED);
+    condition = integer_cmp_i(state, value, highbound, Py_LE | COMPARE_UNSIGNED);
   } else {
     if (lowbound != LONG_MIN) {
-      cc = integer_cmp_i(state, value, lowbound, Py_GE);
-      if (cc == CC_ERROR)
+      condition = integer_cmp_i(state, value, lowbound, Py_GE);
+      if (condition == CC_ERROR)
         return -1;
-      if (!runtime_condition_t(state, cc))
+      if (!runtime_condition_t(state, condition))
         return 0;
     }
-    cc = integer_cmp_i(state, value, highbound, Py_LE);
+    condition = integer_cmp_i(state, value, highbound, Py_LE);
   }
-  return cc == CC_ERROR ? -1 : runtime_condition_t(state, cc);
+  return condition == CC_ERROR ? -1 : runtime_condition_t(state, condition);
 }
 
 DEFINEFN
@@ -588,7 +588,7 @@ void CompilerState_EmergencyCodeRoom(CompilerState *state) {
     psyco_emergency_enlarge_buffer(&state->code, &state->codelimit);
   } else {
     /* respawning case: trash everything written so far */
-    state->code = (code_t *)state->respawn_proxy->codestart;
+    state->code = (MachineCode *)state->respawn_proxy->codestart;
     INIT_CODE_EMISSION(state->code);
   }
 }
@@ -893,7 +893,7 @@ static bool compatible_array(ValueArray *aa, int count,
 
 
 PSY_INLINE bool compatible_snapshot(ValueArray *aa, CompilerSnapshot *snapshot,
-                                    vcompatible_t *result) {
+                                    Match *result) {
   bool ok;
   load_snapshot_and_links(snapshot);
   ok = compatible_array(aa, get_opc(), &result->diff, aa, 0);
@@ -910,9 +910,9 @@ PSY_INLINE bool compatible_snapshot(ValueArray *aa, CompilerSnapshot *snapshot,
 
 
 DEFINEFN
-void psyco_delete_unused_vars(CompilerState *state, global_entries_t *ge) {
+void psyco_delete_unused_vars(CompilerState *state, CompiledVersions *versions) {
   int i, limit;
-  PyObject *plist = ge->fatlist;
+  PyObject *plist = versions->fatlist;
   extra_assert(PyList_Check(plist));
   limit = PyList_GET_SIZE(plist);
   for (i = 0; i < limit; i++) {
@@ -952,8 +952,8 @@ static void compare_return_address_in_a_stupid_way(Value *a,
 }
 
 DEFINEFN
-vcompatible_t *psyco_compatible(CompilerState *state, global_entries_t *patterns) {
-  static vcompatible_t result; /* argh, a global variable -- well, the rest of
+Match *psyco_compatible(CompilerState *state, CompiledVersions *patterns) {
+  static Match result; /* argh, a global variable -- well, the rest of
                                   the implementation is not re-entrant anyway */
   ValueArray *bestresult = NULL; /* best result so far */
   CodeBufferObject *bestbuf = NULL;
@@ -972,7 +972,7 @@ vcompatible_t *psyco_compatible(CompilerState *state, global_entries_t *patterns
       int alignment_match = -1;
       CompilerSnapshot_FindRuntimes(
           &codebuf->snapshot, &state->values,
-          (find_runtime_fn)&compare_return_address_in_a_stupid_way,
+          (find_runtime_func)&compare_return_address_in_a_stupid_way,
           &alignment_match);
       if (alignment_match != 1)
         continue;
@@ -1006,7 +1006,7 @@ vcompatible_t *psyco_compatible(CompilerState *state, global_entries_t *patterns
 }
 
 DEFINEFN
-void psyco_stabilize(vcompatible_t *lastmatch) {
+void psyco_stabilize(Match *lastmatch) {
   ValueArray_Release(lastmatch->diff);
 }
 
@@ -1017,12 +1017,12 @@ void psyco_stabilize(vcompatible_t *lastmatch) {
 /* psyco_unify() is implemented in idispatcher.c */
 
 DEFINEFN
-CodeBufferObject *psyco_unify_code(CompilerState *state, vcompatible_t *lastmatch) {
+CodeBufferObject *psyco_unify_code(CompilerState *state, Match *lastmatch) {
   /* simplified interface to psyco_unify() without using a previously
      existing code buffer. */
 
   CodeBufferObject *target;
-  code_t localbuf[GUARANTEED_MINIMUM];
+  MachineCode localbuf[GUARANTEED_MINIMUM];
   /* relies on the fact that psyco_unify() has no room at all in localbuf.
      Anything but the final JMP will trigger the creation of a new code
      buffer. */
@@ -1143,10 +1143,10 @@ static void remove_non_compiletime(Value *v, CompilerState *state) {
         with the most used nodes moving up in the tree (not implemented)
 */
 
-typedef struct rt_local_buf_s {
-  struct rt_local_buf_s *next;
+typedef struct PromotedValue_s {
+  struct PromotedValue_s *next;
   long key;
-} rt_local_buf_t;
+} PromotedValue;
 
 typedef struct { /* produced at compile time and read by the dispatcher */
   INTERNAL_PROMOTION_FIELDS
@@ -1154,8 +1154,8 @@ typedef struct { /* produced at compile time and read by the dispatcher */
   CompilerState *state; /* state before promotion */
   Value *fix;    /* variable to promote */
 
-  rt_local_buf_t *local_chained_list;
-} rt_promotion_t;
+  PromotedValue *local_chained_list;
+} RuntimePromotion;
 
 /* this macro might be redefined below */
 #define QUICK_LOOKUP_PROMOTION_VALUE(fs, value, result)                        \
@@ -1166,9 +1166,9 @@ static
 #else
 PSY_INLINE
 #endif
-    code_t *
-    lookup_old_promotion_values(rt_promotion_t *fs, long value) {
-  rt_local_buf_t *prevbuf;
+    MachineCode *
+    lookup_old_promotion_values(RuntimePromotion *fs, long value) {
+  PromotedValue *prevbuf;
   if (fs->local_chained_list == NULL)
     return NULL; /* not found (list is empty) */
 
@@ -1184,13 +1184,13 @@ PSY_INLINE
     /*extra_assert(fs->local_chained_list->key != value);*/
 #else
   if (fs->local_chained_list->key == value)
-    return (code_t *)(fs->local_chained_list +
+    return (MachineCode *)(fs->local_chained_list +
                       1); /* it is the head of the list */
 #endif
 
   prevbuf = fs->local_chained_list;
   while (1) {
-    rt_local_buf_t *buf = prevbuf->next;
+    PromotedValue *buf = prevbuf->next;
     if (buf == NULL)
       break; /* not found (list exhausted) */
     if (buf->key == value) {
@@ -1198,7 +1198,7 @@ PSY_INLINE
       prevbuf->next = buf->next;
       buf->next = fs->local_chained_list;
       fs->local_chained_list = buf;
-      return (code_t *)(buf + 1);
+      return (MachineCode *)(buf + 1);
     }
     prevbuf = buf;
   }
@@ -1206,7 +1206,7 @@ PSY_INLINE
   /* XXX the following condition is normally impossible,
      but see the XXX above. */
   if (fs->local_chained_list->key == value)
-    return (code_t *)(fs->local_chained_list + 1);
+    return (MachineCode *)(fs->local_chained_list + 1);
 #endif
   return NULL;
 }
@@ -1216,17 +1216,17 @@ static int quick_lookup_counter = 0;
 #undef QUICK_LOOKUP_PROMOTION_VALUE
 #define QUICK_LOOKUP_PROMOTION_VALUE(fs, value, res)                           \
   do {                                                                         \
-    rt_local_buf_t *buf = (fs)->local_chained_list;                            \
+    PromotedValue *buf = (fs)->local_chained_list;                            \
     if (buf == NULL) {                                                         \
       res = NULL; /* not found (list is empty) */                              \
     } else if ((quick_lookup_counter -= 13) >= 0) {                            \
       for (buf = buf->next; buf != NULL; buf = buf->next) {                    \
         if (buf->key == (value))                                               \
-          return (code_t *)(buf + 1);                                          \
+          return (MachineCode *)(buf + 1);                                          \
       }                                                                        \
       /* XXX workaround, see notes above about CPU cache */                    \
       if ((fs)->local_chained_list->key == (value))                            \
-        return (code_t *)((fs)->local_chained_list + 1);                       \
+        return (MachineCode *)((fs)->local_chained_list + 1);                       \
       res = NULL; /* not found */                                              \
     } else {                                                                   \
       /* approximately once every 23 times, go through */                      \
@@ -1238,10 +1238,10 @@ static int quick_lookup_counter = 0;
   } while (0)
 #endif
 
-PSY_INLINE int lookup_count_previous_values(rt_promotion_t *fs,
-                                            rt_local_buf_t **megabuf) {
+PSY_INLINE int lookup_count_previous_values(RuntimePromotion *fs,
+                                            PromotedValue **megabuf) {
   int result = 0;
-  rt_local_buf_t *buf = fs->local_chained_list;
+  PromotedValue *buf = fs->local_chained_list;
   while (buf) {
     if (buf->key == -1) /* use (PyObject*)(-1) as a marker */
       *megabuf = buf;
@@ -1251,14 +1251,14 @@ PSY_INLINE int lookup_count_previous_values(rt_promotion_t *fs,
   return result;
 }
 
-static code_t *do_promotion_internal(rt_promotion_t *fs, long key,
-                                     source_known_t *sk) {
+static MachineCode *do_promotion_internal(RuntimePromotion *fs, long key,
+                                     KnownSource *sk) {
   CodeBufferObject *codebuf;
-  code_t *result;
+  MachineCode *result;
   Value *v;
   CompilerState *new_state;
   CompilerState *state = fs->state;
-  mergepoint_t *mp;
+  MergePoint *mp;
 
   /* get a copy of the compiler state */
   new_state = CompilerState_Duplicate(state);
@@ -1287,12 +1287,12 @@ static code_t *do_promotion_internal(rt_promotion_t *fs, long key,
 
   codebuf = psyco_new_code_buffer(NULL, NULL, &state->codelimit);
   {
-    code_t *codeend;
-    rt_local_buf_t *buf = (rt_local_buf_t *)codebuf->codestart;
-    code_t *code = (code_t *)(buf + 1);
+    MachineCode *codeend;
+    PromotedValue *buf = (PromotedValue *)codebuf->codestart;
+    MachineCode *code = (MachineCode *)(buf + 1);
     ALIGN_NO_FILL();
     result = code;
-    buf = ((rt_local_buf_t *)code) - 1;
+    buf = ((PromotedValue *)code) - 1;
 
     buf->next = fs->local_chained_list;
     buf->key = key;
@@ -1307,13 +1307,13 @@ static code_t *do_promotion_internal(rt_promotion_t *fs, long key,
   return result;
 }
 
-static code_t *detected_megamorphic_pyobj_site(rt_promotion_t *fs) {
+static MachineCode *detected_megamorphic_pyobj_site(RuntimePromotion *fs) {
   CodeBufferObject *codebuf;
-  code_t *result;
+  MachineCode *result;
   Value *v;
   CompilerState *new_state;
   CompilerState *state = fs->state;
-  mergepoint_t *mp;
+  MergePoint *mp;
 
   /* get a copy of the compiler state */
   new_state = CompilerState_Duplicate(state);
@@ -1334,12 +1334,12 @@ static code_t *detected_megamorphic_pyobj_site(rt_promotion_t *fs) {
 
   codebuf = psyco_new_code_buffer(NULL, NULL, &state->codelimit);
   {
-    code_t *codeend;
-    rt_local_buf_t *buf = (rt_local_buf_t *)codebuf->codestart;
-    code_t *code = (code_t *)(buf + 1);
+    MachineCode *codeend;
+    PromotedValue *buf = (PromotedValue *)codebuf->codestart;
+    MachineCode *code = (MachineCode *)(buf + 1);
     ALIGN_NO_FILL();
     result = code;
-    buf = ((rt_local_buf_t *)code) - 1;
+    buf = ((PromotedValue *)code) - 1;
 
     buf->next = fs->local_chained_list;
     buf->key = -1; /* use (PyObject*)(-1) as a marker */
@@ -1357,9 +1357,9 @@ static code_t *detected_megamorphic_pyobj_site(rt_promotion_t *fs) {
 /* NOTE: the following two functions must be as fast as possible, because
    they are called from the run-time code even during normal (non-compiling)
    execution. */
-static code_t *do_promotion_long(rt_promotion_t *fs, long value) {
+static MachineCode *do_promotion_long(RuntimePromotion *fs, long value) {
   /* need a PyObject* key for the local cache dictionary */
-  code_t *result;
+  MachineCode *result;
   long key1 = value;
 
   /* have we already seen this value? */
@@ -1372,8 +1372,8 @@ static code_t *do_promotion_long(rt_promotion_t *fs, long value) {
   return fix_fast_common_case(fs, value, result);
 }
 
-static code_t *do_promotion_pyobj(rt_promotion_t *fs, PyObject *key) {
-  code_t *result;
+static MachineCode *do_promotion_pyobj(RuntimePromotion *fs, PyObject *key) {
+  MachineCode *result;
   long key1 = (long)key;
 
   /* have we already seen this value? */
@@ -1388,21 +1388,21 @@ static code_t *do_promotion_pyobj(rt_promotion_t *fs, PyObject *key) {
   return fix_fast_common_case(fs, (long)key, result);
 }
 
-static code_t *do_promotion_pyobj_mega(rt_promotion_t *fs, PyObject *key) {
-  code_t *result;
+static MachineCode *do_promotion_pyobj_mega(RuntimePromotion *fs, PyObject *key) {
+  MachineCode *result;
   long key1 = (long)key;
 
   /* have we already seen this value? */
   QUICK_LOOKUP_PROMOTION_VALUE(fs, key1, result);
   if (result == NULL) {
     /* no -> did we already promote many objects here? */
-    rt_local_buf_t *megabuf = NULL;
+    PromotedValue *megabuf = NULL;
     if (lookup_count_previous_values(fs, &megabuf) >= MEGAMORPHIC_MAX) {
       /* yes -> stop specializing */
       if (megabuf == NULL)
         return detected_megamorphic_pyobj_site(fs);
       else
-        return (code_t *)(megabuf + 1); /* mega version already compiled */
+        return (MachineCode *)(megabuf + 1); /* mega version already compiled */
     }
     /* no -> we must build new code */
     Py_INCREF(key);
@@ -1414,8 +1414,8 @@ static code_t *do_promotion_pyobj_mega(rt_promotion_t *fs, PyObject *key) {
 }
 
 DEFINEFN
-code_t *psyco_finish_promotion(CompilerState *state, Value *fix, int pflags) {
-  rt_promotion_t *fs;
+MachineCode *psyco_finish_promotion(CompilerState *state, Value *fix, int pflags) {
+  RuntimePromotion *fs;
   void *do_promotion;
 
   /* we remove the non-compile-time array values from 'fix' */
@@ -1437,8 +1437,8 @@ code_t *psyco_finish_promotion(CompilerState *state, Value *fix, int pflags) {
     psyco_fatal_msg("bad pflags");
     return NULL;
   }
-  fs = (rt_promotion_t *)ipromotion_finish(state, fix, do_promotion,
-                                           sizeof(rt_promotion_t));
+  fs = (RuntimePromotion *)ipromotion_finish(state, fix, do_promotion,
+                                           sizeof(RuntimePromotion));
 
   /* fill in the constant structure that 'do_promotion' will get as parameter */
   clear_tmp_marks(&state->values);

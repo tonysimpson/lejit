@@ -14,27 +14,27 @@
    an immortal object's count never changes */
 
 /* emit the equivalent of Py_INCREF() */
-/* the PyObject* is stored in the register 'rg' */
-#define INC_OB_REFCNT(rg)                                                      \
+/* the PyObject* is stored in the register 'reg' */
+#define INC_OB_REFCNT(reg)                                                      \
   do {                                                                         \
-    NEED_CC_REG(rg);                                                           \
-    INC_OB_REFCNT_internal(rg);                                                \
+    NEED_CC_REG(reg);                                                           \
+    INC_OB_REFCNT_internal(reg);                                                \
   } while (0)
-/* same as above, preserving the cc */
-#define INC_OB_REFCNT_CC(rg)                                                   \
+/* same as above, preserving the condition */
+#define INC_OB_REFCNT_CC(reg)                                                   \
   do {                                                                         \
     bool _save_ccreg = HAS_CCREG(state);                                          \
     if (_save_ccreg)                                                           \
       PUSH_CC();                                                               \
-    INC_OB_REFCNT_internal(rg);                                                \
+    INC_OB_REFCNT_internal(reg);                                                \
     if (_save_ccreg)                                                           \
       POP_CC();                                                                \
   } while (0)
-#define INC_OB_REFCNT_internal(rg)                                             \
+#define INC_OB_REFCNT_internal(reg)                                             \
   do {                                                                         \
-    CMP_I32_DA((int)_Py_IMMORTAL_INITIAL_REFCNT, rg);                          \
+    CMP_I32_DA((int)_Py_IMMORTAL_INITIAL_REFCNT, reg);                          \
     BEGIN_SHORT_COND_JUMP(immortal, CC_uGE);                                   \
-    ADD_DA_I8(rg, 1);                                                          \
+    ADD_DA_I8(reg, 1);                                                          \
     END_SHORT_JUMP(immortal);                                                  \
   } while (0)
 
@@ -62,20 +62,20 @@
   } while (0)
 
 /* emit the equivalent of Py_DECREF() */
-#define DEC_OB_REFCNT(rg) (code = decref_dealloc_calling(code, state, rg))
-EXTERNFN code_t *decref_dealloc_calling(code_t *code, CompilerState *state,
-                                        reg_t rg);
+#define DEC_OB_REFCNT(reg) (code = decref_dealloc_calling(code, state, reg))
+EXTERNFN MachineCode *decref_dealloc_calling(MachineCode *code, CompilerState *state,
+                                        Register reg);
 
 /***************************************************************/
 /***   generic reference counting functions                  ***/
 
 /* emit Py_INCREF(v) for run-time v */
 PSY_INLINE void psyco_incref_rt(CompilerState *state, Value *v) {
-  reg_t rg;
+  Register reg;
   BEGIN_CODE
   RUNTIME_VALUE_IN_REG(v);
-  rg = RUNTIME_REG(v);
-  INC_OB_REFCNT(rg);
+  reg = RUNTIME_REG(v);
+  INC_OB_REFCNT(reg);
   END_CODE
 }
 
@@ -93,11 +93,11 @@ PSY_INLINE void psyco_incref_nv(CompilerState *state, Value *v) {
 /* emit Py_DECREF(v) for run-time v. Used by vcompiler.c when releasing a
    run-time Value holding a reference to a Python object. */
 PSY_INLINE void psyco_decref_rt(CompilerState *state, Value *v) {
-  reg_t rg;
+  Register reg;
   BEGIN_CODE
   RUNTIME_VALUE_IN_REG(v);
-  rg = RUNTIME_REG(v);
-  DEC_OB_REFCNT(rg);
+  reg = RUNTIME_REG(v);
+  DEC_OB_REFCNT(reg);
   END_CODE
 }
 
@@ -127,12 +127,12 @@ EXTERNFN bool decref_create_new_lastref(CompilerState *state, Value *w);
 #define TSTATE_OFFSET (-8)
 
 /* Is something waiting for this thread, such as a signal handler? */
-EXTERNFN condition_code_t eval_breaker_is_set(CompilerState *state);
+EXTERNFN Condition eval_breaker_is_set(CompilerState *state);
 
 /* Psyco meta-equivalent of PyErr_Occurred(). Not to be confused with
    PycException_Occurred(), which tells whether a Psyco-level exception
    is currently set. */
-EXTERNFN condition_code_t PsycoErr_Occurred(CompilerState *state);
+EXTERNFN Condition PsycoErr_Occurred(CompilerState *state);
 
 EXTERNFN void function_return(CompilerState *state, Source retval, long retpos);
 

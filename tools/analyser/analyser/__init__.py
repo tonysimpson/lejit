@@ -146,14 +146,14 @@ CompilerFrame = types.struct_type(
     ('f_builtins', types.uint64),
     ('changing_globals', types.uint64),
 )
-reg_t = types.int32 # XXX - an enum type?
+Register = types.int32 # XXX - an enum type?
 CompilerState = types.struct_type(
     ('code', types.uint64),
     ('codelimit', types.uint64),
     ('stack_depth', types.int32),
     ('reg_array', types.array_type(16, Value_pointer)),
     ('ccregs', types.array_type(2, Value_pointer)),
-    ('last_used_reg', reg_t),
+    ('last_used_reg', Register),
     ('respawn_cnt', types.int32),
     ('respawn_proxy', types.uint64),
     ('frame', CompilerFrame),

@@ -11,15 +11,15 @@ typedef struct {
     NULL terminated.
     on allocation we extend this array to count(mergepoints) + 1.
     */
-    mergepoint_t mergepoints[1];
-} co_report_t;
+    MergePoint mergepoints[1];
+} MergePointReport;
 
 static void
 report_destructor(PyObject *capsule)
 {
-    co_report_t *report = PyCapsule_GetPointer(capsule, NULL);
+    MergePointReport *report = PyCapsule_GetPointer(capsule, NULL);
     for (Py_ssize_t i = 0; i < report->mergepoint_count; i++)
-        Py_DECREF(report->mergepoints[i].entries.fatlist);
+        Py_DECREF(report->mergepoints[i].versions.fatlist);
     PyMem_Free(report);
 }
 
@@ -31,16 +31,16 @@ add_entry(unsigned char *entry_count, int pos)
         entry_count[pos]++;
 }
 
-static co_report_t *
+static MergePointReport *
 _find_merge_points(PyCodeObject *co)
 {
     const unsigned char *bytecode = get_bytecode(co);
     int size = get_bytecode_size(co);
     int pos;
-    instruction_t instr;
+    Instruction instr;
     Py_ssize_t mergepoint_count = 0;
     Py_ssize_t mergepoint_index = 0;
-    co_report_t *report;
+    MergePointReport *report;
     unsigned char entry_count[size + 1]; /* by position */
     memset(entry_count, 0, sizeof(entry_count));
 
@@ -78,20 +78,20 @@ _find_merge_points(PyCodeObject *co)
         }
     }
 
-    report = (co_report_t *)PyMem_Malloc(
-        sizeof(co_report_t) + (sizeof(mergepoint_t) * mergepoint_count));
+    report = (MergePointReport *)PyMem_Malloc(
+        sizeof(MergePointReport) + (sizeof(MergePoint) * mergepoint_count));
     report->flags = mergepoint_count == 1 ? MP_FLAGS_INLINABLE : 0;
     report->mergepoint_count = mergepoint_count;
     for (pos = 0; pos <= size; pos++) {
         if (entry_count[pos] > 1) {
             report->mergepoints[mergepoint_index].bytecode_position = pos;
-            report->mergepoints[mergepoint_index].entries.fatlist =
+            report->mergepoints[mergepoint_index].versions.fatlist =
                 PyList_New(0);
             mergepoint_index++;
         }
     }
     report->mergepoints[mergepoint_count].bytecode_position = INT_MAX;
-    report->mergepoints[mergepoint_count].entries.fatlist = NULL;
+    report->mergepoints[mergepoint_count].versions.fatlist = NULL;
     return report;
 }
 
@@ -101,8 +101,8 @@ _build_merge_points(PyCodeObject *co, int module)
     const unsigned char *bytecode = get_bytecode(co);
     int size = get_bytecode_size(co);
     int pos;
-    instruction_t instr;
-    co_report_t *report;
+    Instruction instr;
+    MergePointReport *report;
 
     /* XXX tony: all these not supported/buggy currently */
     if (module) {
@@ -151,7 +151,7 @@ _build_merge_points(PyCodeObject *co, int module)
             case LOAD_COMMON_CONSTANT:
             /* XXX tony: add support for these; neede for class def and modules */
             /*
-            case LOAD_NAME: 
+            case LOAD_NAME:
             case STORE_NAME:
             */
             case LOAD_FAST:
@@ -190,33 +190,33 @@ not_ok:
 DEFINEFN PyObject *
 psyco_get_merge_points(PyCodeObject *co, int module)
 {
-    entry_points_t *entry_points = get_entry_points(co);
+    EntryPoints *entry_points = get_entry_points(co);
     if (entry_points->merge_points == NULL)
         entry_points->merge_points = _build_merge_points(co, module);
     return entry_points->merge_points;
 }
 
-DEFINEFN mergepoint_t *
+DEFINEFN MergePoint *
 psyco_next_merge_point(PyObject *mergepoints, int position)
 {
-    mergepoint_t *mp = psyco_first_merge_point(mergepoints);
+    MergePoint *mp = psyco_first_merge_point(mergepoints);
     while (mp->bytecode_position < position) {
         mp++;
     }
     return mp;
 }
 
-DEFINEFN mergepoint_t *
+DEFINEFN MergePoint *
 psyco_first_merge_point(PyObject *mergepoints)
 {
-    return &(((co_report_t *)PyCapsule_GetPointer(mergepoints, NULL))
+    return &(((MergePointReport *)PyCapsule_GetPointer(mergepoints, NULL))
                  ->mergepoints[0]);
 }
 
-DEFINEFN mergepoint_t *
+DEFINEFN MergePoint *
 psyco_exact_merge_point(PyObject *mergepoints, int position)
 {
-    mergepoint_t *mp = psyco_next_merge_point(mergepoints, position);
+    MergePoint *mp = psyco_next_merge_point(mergepoints, position);
     if (mp->bytecode_position == position) {
         return mp;
     }
@@ -226,6 +226,6 @@ psyco_exact_merge_point(PyObject *mergepoints, int position)
 DEFINEFN int
 psyco_mp_flags(PyObject *mergepoints)
 {
-    co_report_t *report = PyCapsule_GetPointer(mergepoints, NULL);
+    MergePointReport *report = PyCapsule_GetPointer(mergepoints, NULL);
     return report->flags;
 }

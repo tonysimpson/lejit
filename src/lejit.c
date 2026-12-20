@@ -26,10 +26,10 @@ void psyco_out_of_memory(char *filename, int lineno) {
  * LeJIT Debug Trace hooks
  *************************************************************/
 DEFINEFN
-void le_trace_begin_simple_code(code_t *code) {}
+void le_trace_begin_simple_code(MachineCode *code) {}
 
 DEFINEFN
-void le_trace_end_simple_code(code_t *code) {}
+void le_trace_end_simple_code(MachineCode *code) {}
 
 DEFINEFN
 void le_trace_begin_code(CompilerState *state) {}
@@ -38,33 +38,33 @@ DEFINEFN
 void le_trace_end_code(CompilerState *state) {}
 
 DEFINEFN
-void le_trace_jump(code_t *location, code_t *target) {}
+void le_trace_jump(MachineCode *location, MachineCode *target) {}
 
 DEFINEFN
-void le_trace_jump_update(code_t *location, code_t *target) {}
+void le_trace_jump_update(MachineCode *location, MachineCode *target) {}
 
 DEFINEFN
-void le_trace_jump_reg(code_t *location, int reg_target) {}
+void le_trace_jump_reg(MachineCode *location, int reg_target) {}
 
 DEFINEFN
-void le_trace_jump_cond(code_t *location, code_t *not_taken, code_t *taken) {}
+void le_trace_jump_cond(MachineCode *location, MachineCode *not_taken, MachineCode *taken) {}
 
 DEFINEFN
-void le_trace_jump_cond_update(code_t *location, code_t *not_taken,
-                               code_t *taken) {}
+void le_trace_jump_cond_update(MachineCode *location, MachineCode *not_taken,
+                               MachineCode *taken) {}
 
 DEFINEFN
-void le_trace_jump_cond_reg(code_t *location, code_t *not_taken,
+void le_trace_jump_cond_reg(MachineCode *location, MachineCode *not_taken,
                             int reg_taken) {}
 
 DEFINEFN
-void le_trace_call(code_t *location, code_t *call_target) {}
+void le_trace_call(MachineCode *location, MachineCode *call_target) {}
 
 DEFINEFN
-void le_trace_call_reg(code_t *location, int reg_call_target) {}
+void le_trace_call_reg(MachineCode *location, int reg_call_target) {}
 
 DEFINEFN
-void le_trace_return(code_t *location, int stack_adjust) {}
+void le_trace_return(MachineCode *location, int stack_adjust) {}
 
 DEFINEFN
 void le_trace_unsupported_opcode(PyCodeObject *co, int bytecode_index) {}
@@ -86,7 +86,7 @@ int psyco_fatal_error(char *msg, char *filename, int lineno) {
 const static char MODULE_NAME[] = "lejit";
 
 static PyObject *is_compiled(PyObject *self, PyObject *function) {
-  entry_points_t *entry_points;
+  EntryPoints *entry_points;
   if (!PyFunction_Check(function)) {
     PyErr_SetString(PyExc_TypeError, "is_compiled() needs a Python function");
     return NULL;

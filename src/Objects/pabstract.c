@@ -160,10 +160,10 @@ Value *PsycoSequence_GetItem(CompilerState *state, Value *o, Value *i) {
     Value *result;
     Value *release_me = NULL;
     if (m->sq_length) {
-      condition_code_t cc = integer_cmp_i(state, i, 0, Py_LT);
-      if (cc == CC_ERROR)
+      Condition condition = integer_cmp_i(state, i, 0, Py_LT);
+      if (condition == CC_ERROR)
         return NULL;
-      if (runtime_condition_f(state, cc)) {
+      if (runtime_condition_f(state, condition)) {
         Value *l =
             Psyco_META1(state, m->sq_length, CfCommonPySSizeTResult, "v", o);
         if (l == NULL)
@@ -197,10 +197,10 @@ bool PsycoSequence_SetItem(CompilerState *state, Value *o, Value *i,
     char *vargs;
     Value *release_me = NULL;
     if (m->sq_length) {
-      condition_code_t cc = integer_cmp_i(state, i, 0, Py_LT);
-      if (cc == CC_ERROR)
+      Condition condition = integer_cmp_i(state, i, 0, Py_LT);
+      if (condition == CC_ERROR)
         return false;
-      if (runtime_condition_f(state, cc)) {
+      if (runtime_condition_f(state, condition)) {
         Value *l =
             Psyco_META1(state, m->sq_length, CfCommonPySSizeTResult, "v", o);
         if (l == NULL)

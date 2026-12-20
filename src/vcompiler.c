@@ -8,12 +8,12 @@
 #include <idispatcher.h>
 
 DEFINEVAR const long psyco_zero = 0;
-DEFINEVAR source_virtual_t psyco_vsource_not_important;
+DEFINEVAR VirtualSource psyco_vsource_not_important;
 
 /*****************************************************************/
 
 BLOCKALLOC_IMPLEMENTATION(value, Value, 8192)
-BLOCKALLOC_IMPLEMENTATION(sk, source_known_t, 4096)
+BLOCKALLOC_IMPLEMENTATION(sk, KnownSource, 4096)
 
 /*****************************************************************/
 
@@ -64,10 +64,10 @@ void Value_ShrinkArray(CompilerState *state, Value *value, int ncount) {
 /*****************************************************************/
 
 DEFINEFN
-void sk_release(source_known_t *sk) {
+void sk_release(KnownSource *sk) {
 #if 0
   XXX --- XXX --- XXX --- XXX --- XXX --- XXX --- XXX --- XXX --- XXX
-    The Python objects who get once in a source_known_t are never
+    The Python objects who get once in a KnownSource are never
     freed. This is so because we might have references to them left
     in the code buffers. This is tricky because the references can
     be indirect (to a sub-objects, to a field in the object structure,
@@ -404,7 +404,7 @@ bool psyco_limit_nested_weight(CompilerState *state, ValueArray *array,
     if (value != NULL) {
       nw = nw_end;
       if (is_virtualtime(value->source)) {
-        source_virtual_t *sv = VirtualTime_Get(value->source);
+        VirtualSource *sv = VirtualTime_Get(value->source);
         nw -= sv->nested_weight[nw_index];
         if (nw <= 0) {
           /* maximum reached, force out of virtual-time */
@@ -673,13 +673,13 @@ void psyco_assert_field(CompilerState *state, Value *object, Field field,
 typedef struct {
   CodeBufferObject *self;
   CompilerState *state;
-  resume_fn_t resume_fn;
+  resume_func resume_fn;
   void *jump_to_fix;
-} coding_pause_t;
+} CodingPause;
 
-static code_t *do_resume_coding(coding_pause_t *cp) {
+static MachineCode *do_resume_coding(CodingPause *cp) {
   /* called when entering a coding_pause (described by 'cp') */
-  code_t *target =
+  MachineCode *target =
       (cp->resume_fn)(cp->state, cp + 1); /* resume compilation work */
 
   /* then fix the jump to point to 'target' */
@@ -701,26 +701,26 @@ static code_t *do_resume_coding(coding_pause_t *cp) {
    destroys itself and replaces the original jump to it by a jump to the newly
    compiled code. */
 DEFINEFN
-void psyco_coding_pause(CompilerState *state, condition_code_t jmpcondition,
-                        resume_fn_t resume_fn, void *extra, size_t extrasize) {
-  coding_pause_t *cp;
-  code_t *calling_code;
-  code_t *calling_limit;
-  code_t *limit;
+void psyco_coding_pause(CompilerState *state, Condition jmpcondition,
+                        resume_func resume_fn, void *extra, size_t extrasize) {
+  CodingPause *cp;
+  MachineCode *calling_code;
+  MachineCode *calling_limit;
+  MachineCode *limit;
   CodeBufferObject *codebuf = psyco_new_code_buffer(NULL, NULL, &limit);
 
   /* the proxy contains only a jump to do_resume_coding,
-     followed by a coding_pause_t structure, itself followed by the
+     followed by a CodingPause structure, itself followed by the
      'extra' data. */
   calling_code = state->code;
   calling_limit = state->codelimit;
   state->code = insn_code_label(codebuf->codestart);
   state->codelimit = limit;
-  cp = (coding_pause_t *)psyco_call_code_builder(
+  cp = (CodingPause *)psyco_call_code_builder(
       state, &do_resume_coding, true, SOURCE_DUMMY,
-      sizeof(coding_pause_t) + extrasize);
+      sizeof(CodingPause) + extrasize);
   SHRINK_CODE_BUFFER(codebuf, state->code, "coding_pause");
-  /* fill in the coding_pause_t structure and the following 'extra' data */
+  /* fill in the CodingPause structure and the following 'extra' data */
   psyco_resolved_cc(state, jmpcondition); /* jmpcondition is true if we follow
                                           the branch */
   cp->self = codebuf;
@@ -732,17 +732,17 @@ void psyco_coding_pause(CompilerState *state, condition_code_t jmpcondition,
   state->code = calling_code;
   state->codelimit = calling_limit;
   cp->jump_to_fix =
-      conditional_jump_to(state, (code_t *)codebuf->codestart, jmpcondition);
+      conditional_jump_to(state, (MachineCode *)codebuf->codestart, jmpcondition);
 }
 
 /* for psyco_coding_pause(): a resume function that simply resumes compilation.
  */
-static code_t *psyco_resume_compile(CompilerState *state, void *extra) {
-  mergepoint_t *mp =
+static MachineCode *psyco_resume_compile(CompilerState *state, void *extra) {
+  MergePoint *mp =
       psyco_exact_merge_point(state->frame.merge_points, state->frame.next_instr);
   /* check that we are not compiling recursively, or at least not too deeply */
   extra_assert(psyco_locked_buffers() < WARN_TOO_MANY_BUFFERS - 1);
-  return (code_t *)psyco_compile_code(state, mp)->codestart;
+  return (MachineCode *)psyco_compile_code(state, mp)->codestart;
   /* XXX don't know what to do with the reference returned by
      XXX psyco_compile_code() */
 }
@@ -751,16 +751,16 @@ static code_t *psyco_resume_compile(CompilerState *state, void *extra) {
    'state'. The compiler produces its code into 'code' and the return value is
    the end of the written code. 'state' is freed. */
 DEFINEFN
-code_t *psyco_compile(CompilerState *state, mergepoint_t *mp,
+MachineCode *psyco_compile(CompilerState *state, MergePoint *mp,
                       bool continue_compilation) {
-  vcompatible_t *cmp = mp == NULL ? NULL : psyco_compatible(state, &mp->entries);
+  Match *cmp = mp == NULL ? NULL : psyco_compatible(state, &mp->versions);
 
   /*psyco_assert_cleared_tmp_marks(&state->values);  -- not needed -- */
 
   if (cmp != NULL && cmp->diff == NullArray) /* exact match, jump there */
   {
     CodeBufferObject *oldcodebuf;
-    code_t *code2 = psyco_unify(state, cmp, &oldcodebuf);
+    MachineCode *code2 = psyco_unify(state, cmp, &oldcodebuf);
     /* XXX store reference to oldcodebuf somewhere */
     return code2;
   } else {
@@ -782,7 +782,7 @@ code_t *psyco_compile(CompilerState *state, mergepoint_t *mp,
     /* Enough space left, continue in the same buffer. */
     {
       CodeBufferObject *codebuf =
-          psyco_proxy_code_buffer(state, mp != NULL ? &mp->entries : NULL);
+          psyco_proxy_code_buffer(state, mp != NULL ? &mp->versions : NULL);
       /*Py_DECREF(codebuf); XXX cannot loose reference if mp == NULL*/
       state->code = insn_code_label(codebuf->codestart);
     }
@@ -807,13 +807,13 @@ code_t *psyco_compile(CompilerState *state, mergepoint_t *mp,
 }
 
 DEFINEFN
-void psyco_compile_cond(CompilerState *state, mergepoint_t *mp,
-                        condition_code_t condition) {
+void psyco_compile_cond(CompilerState *state, MergePoint *mp,
+                        Condition condition) {
   CompilerState *branch_state = CompilerState_Duplicate(state);
-  vcompatible_t *cmp;
+  Match *cmp;
   psyco_resolved_cc(branch_state, condition);
   psyco_resolved_cc(state, INVERT_CC(condition));
-  cmp = mp == NULL ? NULL : psyco_compatible(branch_state, &mp->entries);
+  cmp = mp == NULL ? NULL : psyco_compatible(branch_state, &mp->versions);
 
   extra_assert((int)condition < CC_TOTAL);
 
@@ -828,7 +828,7 @@ void psyco_compile_cond(CompilerState *state, mergepoint_t *mp,
                          Jcond <unification-jump-target>
     */
     CodeBufferObject *oldcodebuf;
-    code_t *codeend;
+    MachineCode *codeend;
     void *extra = setup_conditional_code_bounds(state, branch_state, condition);
     codeend = psyco_unify(branch_state, cmp, &oldcodebuf);
     make_code_conditional(state, codeend, condition, extra);
@@ -848,11 +848,11 @@ void psyco_compile_cond(CompilerState *state, mergepoint_t *mp,
 /* Simplified interface to compile() without using a previously
    existing code buffer. Return a new code buffer. */
 DEFINEFN
-CodeBufferObject *psyco_compile_code(CompilerState *state, mergepoint_t *mp) {
-  code_t *code1;
+CodeBufferObject *psyco_compile_code(CompilerState *state, MergePoint *mp) {
+  MachineCode *code1;
   CodeBufferObject *codebuf;
   bool compile_now;
-  vcompatible_t *cmp = mp == NULL ? NULL : psyco_compatible(state, &mp->entries);
+  Match *cmp = mp == NULL ? NULL : psyco_compatible(state, &mp->versions);
 
   /*psyco_assert_cleared_tmp_marks(&state->values);  -- not needed -- */
 
@@ -865,10 +865,10 @@ CodeBufferObject *psyco_compile_code(CompilerState *state, mergepoint_t *mp) {
       cmp == NULL && psyco_locked_buffers() < WARN_TOO_MANY_BUFFERS - 1;
   if (cmp == NULL && !compile_now)
     mp = NULL; /* we are about to write a coding pause,
-                  don't register it in mp->entries */
+                  don't register it in mp->versions */
 
   /* Normal case. Start a new buffer */
-  codebuf = psyco_new_code_buffer(state, mp == NULL ? NULL : &mp->entries,
+  codebuf = psyco_new_code_buffer(state, mp == NULL ? NULL : &mp->versions,
                                   &state->codelimit);
   state->code = insn_code_label(codebuf->codestart);
 
@@ -922,11 +922,11 @@ void psyco_compiler_init(void) {
 }
 
 DEFINEFN
-mergepoint_t *CompilerState_Ready(CompilerState *state) {
-  mergepoint_t *mp;
+MergePoint *CompilerState_Ready(CompilerState *state) {
+  MergePoint *mp;
   psyco_assert_coherent(state);
   mp = psyco_first_merge_point(state->frame.merge_points);
-  psyco_delete_unused_vars(state, &mp->entries);
+  psyco_delete_unused_vars(state, &mp->versions);
   return mp;
 }
 

@@ -44,7 +44,7 @@ KINDS = {
     "i64": numbers(0, -1, 2**31, 2**63 - 1, -(2**63)),
     "u16": numbers(8, 0x1000),
     "shift": numbers(1, 2, 63),
-    "cc": list(enumerate(CONDITIONS)),
+    "condition": list(enumerate(CONDITIONS)),
     "arithmetic": list(enumerate(ARITHMETIC)),
     "unary": [(2, "not"), (3, "neg"), (4, "mul"), (5, "imul"), (6, "div"), (7, "idiv")],
 }
@@ -58,7 +58,7 @@ MACROS = {
 }
 
 EMIT = """
-code_t *emit_{name}(code_t *code, CompilerState *state{params}) {{
+MachineCode *emit_{name}(MachineCode *code, CompilerState *state{params}) {{
   {name}({args});
   return code;
 }}

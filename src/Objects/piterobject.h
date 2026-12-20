@@ -27,7 +27,7 @@ typedef struct {
 
 /*********************************************************************/
  /* Virtual sequence iterators. Created if needed by PySeqIter_New(). */
-EXTERNVAR source_virtual_t psyco_computed_seqiter;
+EXTERNVAR VirtualSource psyco_computed_seqiter;
 
 /* !! consumes a ref on 'seq' */
 EXTERNFN Value* PsycoSeqIter_NEW(CompilerState* state, Value* seq);

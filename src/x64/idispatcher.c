@@ -15,13 +15,13 @@ struct dmove_s {
   char* usages;   /* buffer: array of Value*, see ORIGINAL_VALUE() below */
   int usages_size;
   Value* copy_regs[REG_TOTAL];
-  code_t* code_origin;
-  code_t* code_limit;
-  code_t* code;   /* only used by data_update_stack() */
+  MachineCode* code_origin;
+  MachineCode* code_limit;
+  MachineCode* code;   /* only used by data_update_stack() */
   CodeBufferObject* private_codebuf;
 };
 
-static code_t* data_new_buffer(code_t* code, struct dmove_s* dm)
+static MachineCode* data_new_buffer(MachineCode* code, struct dmove_s* dm)
 {
   /* creates a new buffer containing a copy of the already-written code */
   CodeBufferObject* codebuf;
@@ -39,12 +39,12 @@ static code_t* data_new_buffer(code_t* code, struct dmove_s* dm)
       codebuf->snapshot.stack_depth = dm->original_stack_depth;
       /* the new buffer should be at least as large as the old one */
       codesize = code - dm->code_origin;
-      if ((code_t*) codebuf->codestart + codesize > dm->code_limit)
+      if ((MachineCode*) codebuf->codestart + codesize > dm->code_limit)
         Py_FatalError("psyco: unexpected unify buffer overflow");
       /* copy old code to new buffer */
       memcpy(codebuf->codestart, dm->code_origin, codesize);
       dm->private_codebuf = codebuf;
-      return ((code_t*) codebuf->codestart) + codesize;
+      return ((MachineCode*) codebuf->codestart) + codesize;
     }
 }
 
@@ -69,10 +69,10 @@ static void data_update_stack(Value* a, RunTimeSource bsource,
                               struct dmove_s* dm)
 {
   CompilerState* state = dm->state;
-  code_t* code = dm->code;
+  MachineCode* code = dm->code;
   long dststack = getstack(bsource);
   long srcstack = getstack(a->source);
-  char rg, rgb;
+  char reg, rgb;
   Value* overridden;
   /* check for values passing from no-reference to reference */
   if (has_rtref(bsource)) {  /* destination has ref */
@@ -93,8 +93,8 @@ static void data_update_stack(Value* a, RunTimeSource bsource,
            the following copies the following increfing code is
            executed as well. */
         RUNTIME_VALUE_IN_REG(a);
-        rg = RUNTIME_REG(a);
-        INC_OB_REFCNT_CC(rg);
+        reg = RUNTIME_REG(a);
+        INC_OB_REFCNT_CC(reg);
       }
   }
   /* 'a' must no longer own a reference at this point.
@@ -112,13 +112,13 @@ static void data_update_stack(Value* a, RunTimeSource bsource,
     ;  /* nothing to do */
   else
     {
-      rg = RUNTIME_REG(a);
-      if (rg == REG_NONE)  /* load 'a' into a register before it can be */
+      reg = RUNTIME_REG(a);
+      if (reg == REG_NONE)  /* load 'a' into a register before it can be */
         {                  /* stored back in the stack                  */
-          NEED_FREE_REG(rg);
-          LOAD_REG_FROM_EBP_BASE(rg, srcstack);
-          REG_NUMBER(state, rg) = a;
-          /*SET_RUNTIME_REG_TO(a, rg); ignored*/
+          NEED_FREE_REG(reg);
+          LOAD_REG_FROM_EBP_BASE(reg, srcstack);
+          REG_NUMBER(state, reg) = a;
+          /*SET_RUNTIME_REG_TO(a, reg); ignored*/
         }
       /* is there already a pending value at 'dststack'? */
       overridden = ORIGINAL_VALUE(dststack);
@@ -127,45 +127,45 @@ static void data_update_stack(Value* a, RunTimeSource bsource,
                                The case RUNTIME_STACK(overridden) != dststack
                                corresponds to a Value which has been moved
                                elsewhere in the mean time. */
-      
+
       /* yes -- careful! We might have to save the current value of
          'dststack' before we can overwrite it. */
       SET_RUNTIME_STACK_TO_NONE(overridden);
-  
+
       if (!RUNTIME_REG_IS_NONE(overridden))
         {
           /* no need to save the value, it is already in a register too */
         can_save_only:
           /* copy 'a' to 'dststack' */
-          SAVE_REG_TO_EBP_BASE(rg, dststack);
+          SAVE_REG_TO_EBP_BASE(reg, dststack);
           /*if (rgb == REG_NONE)
              {
-              REG_NUMBER(state, rg) = NULL;
-              rg = REG_NONE;
+              REG_NUMBER(state, reg) = NULL;
+              reg = REG_NONE;
              }*/
         }
       else
         {
           /* save 'a' to 'dststack' and load the previous value of 'dststack'
-             back into the register 'rg' */
-          XCHG_REG_AND_EBP_BASE(rg, dststack);
-          SET_RUNTIME_REG_TO(overridden, rg);
-          REG_NUMBER(state, rg) = overridden;
-          rg = REG_NONE;
+             back into the register 'reg' */
+          XCHG_REG_AND_EBP_BASE(reg, dststack);
+          SET_RUNTIME_REG_TO(overridden, reg);
+          REG_NUMBER(state, reg) = overridden;
+          reg = REG_NONE;
         }
-      /* Now 'a' is at 'dststack', but might still be in 'rg' too */
-      a->source = RunTime_New1(dststack, rg, false, false);
+      /* Now 'a' is at 'dststack', but might still be in 'reg' too */
+      a->source = RunTime_New1(dststack, reg, false, false);
       ORIGINAL_VALUE(dststack) = a; /* 'a' is now there */
-      
+
       if (code > dm->code_limit)
         /* oops, buffer overflow. Start a new buffer */
         code = data_new_buffer(code, dm);
-      
+
     }
   dm->code = code;
 }
 
-static code_t* data_free_unused(code_t* code, struct dmove_s* dm,
+static MachineCode* data_free_unused(MachineCode* code, struct dmove_s* dm,
                                 ValueArray* aa)
 {
   /* decref any object that would be present in 'state' but not at all in
@@ -180,9 +180,9 @@ static code_t* data_free_unused(code_t* code, struct dmove_s* dm,
           if (has_rtref(a->source))
             {
               CompilerState* state = dm->state;
-              code_t* saved_code;
+              MachineCode* saved_code;
               a->source = remove_rtref(a->source);
-              
+
               saved_code = state->code;
               state->code = code;
               psyco_decref_rt(state, a);
@@ -201,18 +201,18 @@ static code_t* data_free_unused(code_t* code, struct dmove_s* dm,
 }
 
 DEFINEFN
-code_t* psyco_unify(CompilerState* state, vcompatible_t* lastmatch,
+MachineCode* psyco_unify(CompilerState* state, Match* lastmatch,
                     CodeBufferObject** target)
 {
   /* Update 'state' to match 'lastmatch', then jump to 'lastmatch'. */
 
   int i;
   struct dmove_s dm;
-  code_t* code = state->code;
-  code_t* backpointer;
+  MachineCode* code = state->code;
+  MachineCode* backpointer;
   CodeBufferObject* target_codebuf = lastmatch->matching;
   int sdepth = get_stack_depth(&target_codebuf->snapshot);
-  le_trace_unify(state, target_codebuf); 
+  le_trace_unify(state, target_codebuf);
   extra_assert(lastmatch->diff == NullArray);  /* unify with exact match only */
   psyco_assert_coherent(state);
   dm.usages_size = sdepth + sizeof(Value**);
@@ -222,7 +222,7 @@ code_t* psyco_unify(CompilerState* state, vcompatible_t* lastmatch,
   memset(dm.usages, 0, dm.usages_size);   /* set to all NULL */
   memset(dm.copy_regs, 0, sizeof(dm.copy_regs));
   CompilerSnapshot_FindRuntimes(&target_codebuf->snapshot, &state->values,
-                                (find_runtime_fn) &data_original_table, &dm);
+                                (find_runtime_func) &data_original_table, &dm);
 
   dm.state = state;
   dm.original_stack_depth = state->stack_depth;
@@ -243,7 +243,7 @@ code_t* psyco_unify(CompilerState* state, vcompatible_t* lastmatch,
   /* update the stack */
   dm.code = code;
   CompilerSnapshot_FindRuntimes(&target_codebuf->snapshot, &state->values,
-                                (find_runtime_fn) &data_update_stack, &dm);
+                                (find_runtime_func) &data_update_stack, &dm);
   code = dm.code;
 
   /* decref any object that would be present in 'state' but not at all in
@@ -255,33 +255,33 @@ code_t* psyco_unify(CompilerState* state, vcompatible_t* lastmatch,
     for (i=0; i<REG_TOTAL; i++) {
         Value* v = dm.copy_regs[i];
         if (v != NULL) {
-            reg_t rg = RUNTIME_REG(v);
-            if (rg != REG_NONE) {
-                if (rg != i) {
-                    /* Value v is in rg but needs to be in register i */
+            Register reg = RUNTIME_REG(v);
+            if (reg != REG_NONE) {
+                if (reg != i) {
+                    /* Value v is in reg but needs to be in register i */
                     Value *v2 = REG_NUMBER(state, i);
                     if (v2 != NULL) {
                         /* Theres something in register i exchange and update */
                         le_trace_begin_simple_code(code);
-                        XCHG_R_R(rg, i);
+                        XCHG_R_R(reg, i);
                         REG_NUMBER(state, i) = v;
                         SET_RUNTIME_REG_TO(v, i);
-                        REG_NUMBER(state, rg) = v2;
-                        SET_RUNTIME_REG_TO(v2, rg);
+                        REG_NUMBER(state, reg) = v2;
+                        SET_RUNTIME_REG_TO(v2, reg);
                         le_trace_end_simple_code(code);
                     }
                     else {
-                        /* Register i is free just move rg to i */
+                        /* Register i is free just move reg to i */
                         le_trace_begin_simple_code(code);
-                        MOV_R_R(i, rg);
-                        REG_NUMBER(state, rg) = NULL;
+                        MOV_R_R(i, reg);
+                        REG_NUMBER(state, reg) = NULL;
                         REG_NUMBER(state, i) = v;
                         SET_RUNTIME_REG_TO(v, i);
                         le_trace_end_simple_code(code);
                     }
                 }
                 dm.copy_regs[i] = NULL;
-            } 
+            }
         }
     }
     if (code > dm.code_limit) {
@@ -310,9 +310,9 @@ code_t* psyco_unify(CompilerState* state, vcompatible_t* lastmatch,
   }
   backpointer = code;
   le_trace_begin_simple_code(code);
-  JUMP_TO((code_t*) target_codebuf->codestart);
+  JUMP_TO((MachineCode*) target_codebuf->codestart);
   le_trace_end_simple_code(code);
-  
+
   /* start a new buffer if the last JUMP_TO overflowed,
      but not if we had no room at all in the first place. */
   if (code > dm.code_limit && state->codelimit != NULL)
@@ -321,11 +321,11 @@ code_t* psyco_unify(CompilerState* state, vcompatible_t* lastmatch,
          independent; we must emit it again at the new position */
       code = data_new_buffer(backpointer, &dm);
       le_trace_begin_simple_code(code);
-      JUMP_TO((code_t*) target_codebuf->codestart);
+      JUMP_TO((MachineCode*) target_codebuf->codestart);
       le_trace_end_simple_code(code);
       psyco_assert(code <= dm.code_limit);
     }
-  
+
   PyMem_FREE(dm.usages);
   if (dm.private_codebuf == NULL)
     {
@@ -339,7 +339,7 @@ code_t* psyco_unify(CompilerState* state, vcompatible_t* lastmatch,
       /* add a jump from the original code buffer to the new one */
       code = state->code;
       le_trace_begin_simple_code(code);
-      JUMP_TO((code_t*) dm.private_codebuf->codestart);
+      JUMP_TO((MachineCode*) dm.private_codebuf->codestart);
       le_trace_end_simple_code(code);
     }
   CompilerState_Delete(state);

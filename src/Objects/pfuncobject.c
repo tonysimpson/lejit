@@ -5,7 +5,7 @@
 /***************************************************************/
 /***   Virtual functions                                     ***/
 
-static source_virtual_t psyco_computed_function;
+static VirtualSource psyco_computed_function;
 
 static bool
 compute_function(CompilerState *state, Value *v)

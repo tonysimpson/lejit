@@ -282,10 +282,10 @@ static PyObject *cimpl_call_pyfunc(PyCodeObject *co, PyObject *globals,
 #define COMPUTE_DEFCOUNT()                                                     \
   do {                                                                         \
     /* is vdefaults!=NULL at run-time ? */                                     \
-    condition_code_t cc = object_non_null(state, vdefaults);                      \
-    if (cc == CC_ERROR) /* error or more likely promotion */                   \
+    Condition condition = object_non_null(state, vdefaults);                      \
+    if (condition == CC_ERROR) /* error or more likely promotion */                   \
       return NULL;                                                             \
-    if (runtime_condition_t(state, cc))                                           \
+    if (runtime_condition_t(state, condition))                                           \
       defcount = PsycoTuple_Load(vdefaults);                                   \
     else                                                                       \
       defcount = 0; /* vdefaults==NULL at run-time */                          \

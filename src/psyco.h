@@ -11,19 +11,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-typedef int8_t byte_t;
-typedef int16_t word_t;
-typedef int32_t dword_t;
-typedef int64_t qword_t;
-
-#if INTPTR_MAX == INT32_MAX
-    typedef dword_t stackitem_t;
-#elif INTPTR_MAX == INT64_MAX
-    typedef int64_t qword_t;
-    typedef qword_t stackitem_t;
-#else
-    #error "Environment not 32 or 64-bit."
-#endif
+typedef intptr_t StackItem;
 
 /*****************************************************************/
 /***   Various customizable parameters (use your compilers'    ***/
@@ -112,34 +100,34 @@ EXTERNFN int psyco_fatal_error(char* msg, char* filename, int lineno);
 #endif
 
 
-typedef unsigned char code_t;
+typedef unsigned char MachineCode;
 
 typedef struct Value_s Value;             /* defined in compiler.h */
 typedef struct ValueArray_s ValueArray; /* defined in compiler.h */
 typedef struct CompilerState_s CompilerState;   /* defined in compiler.h */
 typedef struct CompilerSnapshot_s CompilerSnapshot; /* def in dispatcher.h */
 typedef struct CodeBufferObject_s CodeBufferObject;  /* def in codemanager.h */
-typedef struct global_entries_s global_entries_t;  /* def in dispatcher.h */
-typedef struct mergepoint_s mergepoint_t;   /* defined in mergepoint.h */
+typedef struct CompiledVersions_s CompiledVersions;  /* def in dispatcher.h */
+typedef struct MergePoint_s MergePoint;   /* defined in mergepoint.h */
 
 /* moved here from vcompiler.h because needed by numerous header files.
    See vcompiler.h for comments */
-typedef bool (*compute_fn_t)(CompilerState* state, Value* value);
-typedef PyObject* (*direct_compute_fn_t)(Value* value, char* data);
+typedef bool (*compute_func)(CompilerState* state, Value* value);
+typedef PyObject* (*direct_compute_func)(Value* value, char* data);
 typedef struct {
-  compute_fn_t compute_fn;
-  direct_compute_fn_t direct_compute_fn;
+  compute_func compute_fn;
+  direct_compute_func direct_compute_fn;
   long pyobject_mask;
   signed char nested_weight[2];
-} source_virtual_t;
+} VirtualSource;
 
 
 #define psyco_inc_stackdepth(state) do {\
-    state->stack_depth += sizeof(stackitem_t);\
+    state->stack_depth += sizeof(StackItem);\
 } while(0)
 
 #define psyco_dec_stackdepth(state) do {\
-    state->stack_depth -= sizeof(stackitem_t);\
+    state->stack_depth -= sizeof(StackItem);\
 } while(0)
 
 
@@ -150,7 +138,7 @@ typedef struct {
 
 /* defined in pycompiler.c */
 #define GLOBAL_ENTRY_POINT	psyco_pycompiler_mainloop
-EXTERNFN code_t* psyco_pycompiler_mainloop(CompilerState* state);
+EXTERNFN MachineCode* psyco_pycompiler_mainloop(CompilerState* state);
 
 
 /* XXX no handling of out-of-memory conditions. We have to define precisely
@@ -165,19 +153,19 @@ EXTERNFN void CompilerState_EmergencyCodeRoom(CompilerState* state);
 
 #if LE_TRACE
 /* Calls hooked by tools/analyser to collect compiler behaviour */
-EXTERNFN void le_trace_begin_simple_code(code_t *code);
-EXTERNFN void le_trace_end_simple_code(code_t *code);
+EXTERNFN void le_trace_begin_simple_code(MachineCode *code);
+EXTERNFN void le_trace_end_simple_code(MachineCode *code);
 EXTERNFN void le_trace_begin_code(CompilerState* state);
 EXTERNFN void le_trace_end_code(CompilerState* state);
-EXTERNFN void le_trace_jump(code_t *location, code_t *target);
-EXTERNFN void le_trace_jump_update(code_t *location, code_t *target);
-EXTERNFN void le_trace_jump_reg(code_t *location, int reg_target);
-EXTERNFN void le_trace_jump_cond(code_t *location, code_t *not_taken, code_t *taken);
-EXTERNFN void le_trace_jump_cond_update(code_t *location, code_t *not_taken, code_t *taken);
-EXTERNFN void le_trace_jump_cond_reg(code_t *location, code_t *not_taken, int reg_taken);
-EXTERNFN void le_trace_call(code_t *location, code_t *call_target);
-EXTERNFN void le_trace_call_reg(code_t *location, int reg_call_target);
-EXTERNFN void le_trace_return(code_t *location, int stack_adjust);
+EXTERNFN void le_trace_jump(MachineCode *location, MachineCode *target);
+EXTERNFN void le_trace_jump_update(MachineCode *location, MachineCode *target);
+EXTERNFN void le_trace_jump_reg(MachineCode *location, int reg_target);
+EXTERNFN void le_trace_jump_cond(MachineCode *location, MachineCode *not_taken, MachineCode *taken);
+EXTERNFN void le_trace_jump_cond_update(MachineCode *location, MachineCode *not_taken, MachineCode *taken);
+EXTERNFN void le_trace_jump_cond_reg(MachineCode *location, MachineCode *not_taken, int reg_taken);
+EXTERNFN void le_trace_call(MachineCode *location, MachineCode *call_target);
+EXTERNFN void le_trace_call_reg(MachineCode *location, int reg_call_target);
+EXTERNFN void le_trace_return(MachineCode *location, int stack_adjust);
 EXTERNFN void le_trace_unsupported_opcode(PyCodeObject *co, int bytecode_index);
 EXTERNFN void le_trace_run_fail(PyCodeObject *co, char *reason);
 EXTERNFN void le_trace_unify(CompilerState* state, CodeBufferObject *match);
@@ -201,7 +189,7 @@ EXTERNFN void le_trace_unify(CompilerState* state, CodeBufferObject *match);
 #endif
 
 #define BEGIN_CODE do {\
-    code_t* code = state->code;\
+    MachineCode* code = state->code;\
     le_trace_begin_code(state);
 #define END_CODE\
     state->code = code;\

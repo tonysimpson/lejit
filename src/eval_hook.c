@@ -44,7 +44,7 @@ static PyObject *LeEval_EvalFrame(PyThreadState *tstate,
   if ((co->co_flags & CO_OPTIMIZED) && !throwflag &&
       !(tstate->eval_breaker & _PY_EVAL_EVENTS_MASK) &&
       !is_monitored(tstate, co) && !Py_IsFinalizing()) {
-    entry_points_t *entry_points = get_entry_points(co);
+    EntryPoints *entry_points = get_entry_points(co);
     PyObject *merge_points = psyco_get_merge_points(co, 0);
     if (merge_points != Py_None) {
       if (entry_points->entry == NULL) {

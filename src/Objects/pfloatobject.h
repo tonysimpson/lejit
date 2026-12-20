@@ -23,7 +23,7 @@
 /***   Virtual-time object builder                           ***/
 
 /* not-yet-computed integers; it will call PyFloat_FromDouble */
-EXTERNVAR source_virtual_t psyco_computed_float;
+EXTERNVAR VirtualSource psyco_computed_float;
 
 /* !! consumes a references to vdouble. PsycoFloat_FromLong() does not. */
 PSY_INLINE Value* PsycoFloat_FROM_DOUBLE(Value* vdouble)
@@ -57,15 +57,15 @@ EXTERNFN bool PsycoFloat_AsDouble(CompilerState* state, Value* v, Value** vd);
 EXTERNFN int psyco_convert_to_double(CompilerState* state, Value* vobj,
                                      Value** pv);
 
-/*EXTERNFN condition_code_t float_cmp(CompilerState* state, Value* a1, Value* a2, 
+/*EXTERNFN Condition float_cmp(CompilerState* state, Value* a1, Value* a2,
   Value* b1, Value* b2, int op);*/
 
 
 /* Some C implementations made visible for Modules/pmath.c */
 /*
-EXTERNFN void 
+EXTERNFN void
 cimpl_fp_from_long(long value, double* result);
-EXTERNFN void 
+EXTERNFN void
 cimpl_fp_from_float(float value, double* result);
 */
 

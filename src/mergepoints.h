@@ -16,31 +16,31 @@
    targets can only be reached by jumping from a single point, e.g. 'else:'.
    Such targets are not merge points.
 */
-struct mergepoint_s {
+struct MergePoint_s {
   int bytecode_position;
-  global_entries_t entries;
+  CompiledVersions versions;
 };
 
 /* 'bytecode_ptr' gives the position of the merge point in the bytecode.
-   An array of mergepoint_t structures is sorted against this field.
+   An array of MergePoint structures is sorted against this field.
 
-   'entries' is a list of snapshots of the compiler states previously
+   'versions' is a list of snapshots of the compiler states previously
    encountered at this point.
 */
 
 /* Get merge points (cached) */
 EXTERNFN PyObject* psyco_get_merge_points(PyCodeObject* co, int module);
 
-/* Get a pointer to the first mergepoint_t structure in the array whose
+/* Get a pointer to the first MergePoint structure in the array whose
    'bytecode_ptr' is >= position. */
-EXTERNFN mergepoint_t* psyco_next_merge_point(PyObject* mergepoints,
+EXTERNFN MergePoint* psyco_next_merge_point(PyObject* mergepoints,
 					      int position);
 
-/* Get a pointer to the very first mergepoint_t structure in the array */
-EXTERNFN mergepoint_t* psyco_first_merge_point(PyObject* mergepoints);
+/* Get a pointer to the very first MergePoint structure in the array */
+EXTERNFN MergePoint* psyco_first_merge_point(PyObject* mergepoints);
 
 /* Same as psyco_next_merge_point() but returns NULL if bytecode_ptr!=position */
-EXTERNFN mergepoint_t* psyco_exact_merge_point(PyObject* mergepoints, int position);
+EXTERNFN MergePoint* psyco_exact_merge_point(PyObject* mergepoints, int position);
 
 
 #define MP_FLAGS_INLINABLE       4   /* function could be inlined             */

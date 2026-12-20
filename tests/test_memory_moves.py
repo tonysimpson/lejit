@@ -20,7 +20,7 @@ VALUES = [5, -1, 0x80, -0x1234, 2**31 - 1, 2**31, -(2**31), 2**32, 0x123456789A]
 
 
 class Value(ctypes.Structure):
-    """test_value_t in src/testing.c"""
+    """TestValue in src/testing.c"""
 
     NO_VALUE, KNOWN_WHEN_COMPILING, IN_REGISTER = range(3)
     _fields_ = [("place", c_int), ("reg", c_int), ("value", c_long)]

@@ -17,12 +17,12 @@ typedef struct {
   PyObject *merge_points;  /* see mergepoints.h, NULL if not looked for yet */
   CodeBufferObject *entry; /* the compiled code, NULL if not compiled yet */
   PyObject *globals;       /* the globals it was compiled for, borrowed */
-} entry_points_t;
+} EntryPoints;
 
 /* Returns NULL if there aren't any */
-EXTERNFN entry_points_t *find_entry_points(PyCodeObject *co);
+EXTERNFN EntryPoints *find_entry_points(PyCodeObject *co);
 
 /* Makes them if there aren't any */
-EXTERNFN entry_points_t *get_entry_points(PyCodeObject *co);
+EXTERNFN EntryPoints *get_entry_points(PyCodeObject *co);
 
 #endif /* _ENTRYPOINTS_H */

@@ -6,22 +6,22 @@
 
 #define BUFFER_SIGNATURE 0xE673B506 /* arbitrary */
 
-typedef struct codemanager_buf_s {
+typedef struct BigBuffer_s {
   long signature;
   char *position;
   bool inuse;
-  struct codemanager_buf_s *next;
-} codemanager_buf_t;
+  struct BigBuffer_s *next;
+} BigBuffer;
 
-static codemanager_buf_t *big_buffers = NULL;
-static codemanager_buf_t *completed_big_buffers = NULL;
+static BigBuffer *big_buffers = NULL;
+static BigBuffer *completed_big_buffers = NULL;
 
-PSY_INLINE void check_signature(codemanager_buf_t *b) {
+PSY_INLINE void check_signature(BigBuffer *b) {
   if (b->signature != BUFFER_SIGNATURE)
     Py_FatalError("psyco: code buffer overwrite detected");
 }
 
-static void allocate_more_buffers(codemanager_buf_t **bb) {
+static void allocate_more_buffers(BigBuffer **bb) {
   static char plat_ok = 0;
   char *p;
   long allocated;
@@ -47,11 +47,11 @@ static void allocate_more_buffers(codemanager_buf_t **bb) {
     num_bigblocks = 1;
   }
   while (--num_bigblocks >= 0) {
-    /* the codemanager_buf_t structure is put at the end of the buffer,
+    /* the BigBuffer structure is put at the end of the buffer,
        with its signature to detect overflows (just in case) */
-#define BUFFER_START_OFFSET (BIG_BUFFER_SIZE - sizeof(codemanager_buf_t))
-    codemanager_buf_t *b;
-    b = (codemanager_buf_t *)(p + BUFFER_START_OFFSET);
+#define BUFFER_START_OFFSET (BIG_BUFFER_SIZE - sizeof(BigBuffer))
+    BigBuffer *b;
+    b = (BigBuffer *)(p + BUFFER_START_OFFSET);
     b->signature = BUFFER_SIGNATURE;
     b->position = p;
     b->next = NULL;
@@ -62,9 +62,9 @@ static void allocate_more_buffers(codemanager_buf_t **bb) {
   }
 }
 
-static code_t *get_next_buffer(code_t **limit) {
-  codemanager_buf_t *b;
-  codemanager_buf_t **bb;
+static MachineCode *get_next_buffer(MachineCode **limit) {
+  BigBuffer *b;
+  BigBuffer **bb;
   for (b = big_buffers; b != NULL; b = b->next) {
     check_signature(b);
     if (!b->inuse)
@@ -79,12 +79,12 @@ static code_t *get_next_buffer(code_t **limit) {
     b = *bb;
   }
   b->inuse = true;
-  *limit = ((code_t *)b) - GUARANTEED_MINIMUM;
-  return (code_t *)b->position;
+  *limit = ((MachineCode *)b) - GUARANTEED_MINIMUM;
+  return (MachineCode *)b->position;
 }
 
 DEFINEFN int psyco_locked_buffers(void) {
-  codemanager_buf_t *b;
+  BigBuffer *b;
   int count = 0;
   for (b = big_buffers; b != NULL; b = b->next)
     if (b->inuse)
@@ -92,8 +92,8 @@ DEFINEFN int psyco_locked_buffers(void) {
   return count;
 }
 
-static void close_buffer_use(code_t *code) {
-  codemanager_buf_t *b;
+static void close_buffer_use(MachineCode *code) {
+  BigBuffer *b;
   for (b = big_buffers; b != NULL; b = b->next) {
     check_signature(b);
     if (b->position <= (char *)code && (char *)code <= (char *)b) {
@@ -103,9 +103,9 @@ static void close_buffer_use(code_t *code) {
       b->position = (char *)code;
       b->inuse = false;
 
-      if (code > ((code_t *)b) - (BUFFER_MARGIN + 2 * GUARANTEED_MINIMUM)) {
+      if (code > ((MachineCode *)b) - (BUFFER_MARGIN + 2 * GUARANTEED_MINIMUM)) {
         /* buffer nearly full, remove it from the chained list */
-        codemanager_buf_t **bb;
+        BigBuffer **bb;
         for (bb = &big_buffers; *bb != b; bb = &(*bb)->next)
           ;
         *bb = b->next;
@@ -119,10 +119,10 @@ static void close_buffer_use(code_t *code) {
   Py_FatalError("psyco: code buffer allocator corruption");
 }
 
-static CodeBufferObject *new_code_buffer(CompilerState *state, global_entries_t *ge,
-                                         code_t *proxy_to, code_t **plimit) {
+static CodeBufferObject *new_code_buffer(CompilerState *state, CompiledVersions *versions,
+                                         MachineCode *proxy_to, MachineCode **plimit) {
   CodeBufferObject *b;
-  code_t *limit;
+  MachineCode *limit;
   psyco_trash_object(NULL);
   if (plimit == NULL)
     plimit = &limit;
@@ -147,8 +147,8 @@ static CodeBufferObject *new_code_buffer(CompilerState *state, global_entries_t 
     if (is_respawning(state))
       Py_FatalError("psyco: internal bug: respawning in new_code_buffer()");
     CompilerSnapshot_Build(&b->snapshot, state);
-    if (ge != NULL)
-      register_codebuf(ge, b);
+    if (versions != NULL)
+      CompiledVersions_Add(versions, b);
     state->respawn_cnt = 0;
     state->respawn_proxy = b;
   }
@@ -156,27 +156,27 @@ static CodeBufferObject *new_code_buffer(CompilerState *state, global_entries_t 
 }
 
 DEFINEFN
-CodeBufferObject *psyco_new_code_buffer(CompilerState *state, global_entries_t *ge,
-                                        code_t **plimit) {
-  return new_code_buffer(state, ge, NULL, plimit);
+CodeBufferObject *psyco_new_code_buffer(CompilerState *state, CompiledVersions *versions,
+                                        MachineCode **plimit) {
+  return new_code_buffer(state, versions, NULL, plimit);
 }
 
 DEFINEFN
 CodeBufferObject *psyco_proxy_code_buffer(CompilerState *state,
-                                          global_entries_t *ge) {
-  return new_code_buffer(state, ge, state->code, NULL);
+                                          CompiledVersions *versions) {
+  return new_code_buffer(state, versions, state->code, NULL);
 }
 
 DEFINEFN
-void psyco_shrink_code_buffer(CodeBufferObject *obj, code_t *codeend) {
+void psyco_shrink_code_buffer(CodeBufferObject *obj, MachineCode *codeend) {
   close_buffer_use(codeend);
   SET_CODEMODE(obj, "normal");
 }
 
 DEFINEFN
-void psyco_emergency_enlarge_buffer(code_t **pcode, code_t **pcodelimit) {
-  code_t *code = *pcode;
-  code_t *nextcode;
+void psyco_emergency_enlarge_buffer(MachineCode **pcode, MachineCode **pcodelimit) {
+  MachineCode *code = *pcode;
+  MachineCode *nextcode;
   if (code - *pcodelimit > GUARANTEED_MINIMUM - MAXIMUM_SIZE_OF_FAR_JUMP)
     Py_FatalError("psyco: code buffer overflowing");
 

@@ -8,7 +8,7 @@
 /* virtual short lists.                                        */
 
 /*DEFINEVAR Value* psyco_empty_list;*/
-static source_virtual_t psyco_computed_vlist;
+static VirtualSource psyco_computed_vlist;
 
 PSY_INLINE int vlist_length(Value* v)
 {
@@ -135,7 +135,7 @@ int PsycoList_Load(Value* list)
 DEFINEFN
 Value* plist_item(CompilerState* state, Value* a, Value* i)
 {
-	condition_code_t cc;
+	Condition condition;
 	Value* vlen;
 	Value* ob_item;
 	Value* result;
@@ -143,13 +143,13 @@ Value* plist_item(CompilerState* state, Value* a, Value* i)
 	vlen = psyco_get_field(state, a, VAR_size);
 	if (vlen == NULL)
 		return NULL;
-	
-	cc = integer_cmp(state, i, vlen, Py_GE|COMPARE_UNSIGNED);
+
+	condition = integer_cmp(state, i, vlen, Py_GE|COMPARE_UNSIGNED);
 	Value_Decref(vlen, state);
-	if (cc == CC_ERROR)
+	if (condition == CC_ERROR)
 		return NULL;
 
-	if (runtime_condition_f(state, cc)) {
+	if (runtime_condition_f(state, condition)) {
 		PycException_SetString(state, PyExc_IndexError,
 				       "list index out of range");
 		return NULL;
@@ -179,7 +179,7 @@ Value* plist_item(CompilerState* state, Value* a, Value* i)
 
 static Value* plist_ass_item(CompilerState* state, Value* a, Value* i, Value* v)
 {
-	condition_code_t cc;
+	Condition condition;
 	Value* vlen;
 	Value* ob_item;
 	Value* old_value;
@@ -196,13 +196,13 @@ static Value* plist_ass_item(CompilerState* state, Value* a, Value* i, Value* v)
 	vlen = psyco_get_field(state, a, VAR_size);
 	if (vlen == NULL)
 		return NULL;
-	
-	cc = integer_cmp(state, i, vlen, Py_GE|COMPARE_UNSIGNED);
+
+	condition = integer_cmp(state, i, vlen, Py_GE|COMPARE_UNSIGNED);
         Value_Decref(vlen, state);
-	if (cc == CC_ERROR)
+	if (condition == CC_ERROR)
 		return NULL;
 
-	if (runtime_condition_f(state, cc)) {
+	if (runtime_condition_f(state, condition)) {
 		PycException_SetString(state, PyExc_IndexError,
 				       "list assignment index out of range");
 		return NULL;

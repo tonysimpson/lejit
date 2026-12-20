@@ -4,7 +4,7 @@
 
 _Static_assert(_PY_EVAL_EVENTS_MASK == 0xff, "only checks the lowest byte");
 
-DEFINEFN condition_code_t eval_breaker_is_set(CompilerState *state) {
+DEFINEFN Condition eval_breaker_is_set(CompilerState *state) {
   BEGIN_CODE
   NEED_CC();
   MOV_R_O(REG_TRANSIENT_1, REG_X64_RBP, TSTATE_OFFSET);
@@ -13,7 +13,7 @@ DEFINEFN condition_code_t eval_breaker_is_set(CompilerState *state) {
   return CC_NE;
 }
 
-DEFINEFN condition_code_t PsycoErr_Occurred(CompilerState *state) {
+DEFINEFN Condition PsycoErr_Occurred(CompilerState *state) {
   BEGIN_CODE
   NEED_CC();
   MOV_R_O(REG_TRANSIENT_1, REG_X64_RBP, TSTATE_OFFSET);
@@ -48,14 +48,14 @@ DEFINEFN void function_return(CompilerState *state, Source retval, long retpos) 
 }
 
 DEFINEFN
-code_t *decref_dealloc_calling(code_t *code, CompilerState *state, reg_t rg) {
-  NEED_CC_REG(rg);
-  CMP_I8_DA(0, rg);
+MachineCode *decref_dealloc_calling(MachineCode *code, CompilerState *state, Register reg) {
+  NEED_CC_REG(reg);
+  CMP_I8_DA(0, reg);
   BEGIN_SHORT_COND_JUMP(immortal, CC_S); /* as _Py_IsImmortal() */
-  SUB_DA_I8(rg, 1);
+  SUB_DA_I8(reg, 1);
   BEGIN_SHORT_COND_JUMP(still_used, CC_NE); /* NE is the not zero flag */
   BEGIN_CALL(1);
-  CALL_SET_ARG_FROM_REG(rg, 0);
+  CALL_SET_ARG_FROM_REG(reg, 0);
   END_CALL_I(_Py_Dealloc);
   END_SHORT_JUMP(still_used);
   END_SHORT_JUMP(immortal);

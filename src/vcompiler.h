@@ -60,7 +60,7 @@ PSY_INLINE long gettime(Source s) { return s & TimeMask; }
 /* construction */
 PSY_INLINE RunTimeSource RunTime_New1(int stack_position,
 #if REG_TOTAL > 0
-                                      reg_t reg,
+                                      Register reg,
 #endif
                                       bool ref, bool nonneg) {
   long result = RunTime + stack_position;
@@ -87,9 +87,9 @@ PSY_INLINE bool has_rtref(Source s) {
   return (s & (TimeMask | RunTime_NoRef)) == RunTime;
 }
 #if REG_TOTAL > 0
-PSY_INLINE reg_t getreg(RunTimeSource s) {
+PSY_INLINE Register getreg(RunTimeSource s) {
   CHKTIME(s, RunTime);
-  return (reg_t)(s >> 28);
+  return (Register)(s >> 28);
 }
 #endif
 PSY_INLINE bool is_reg_none(RunTimeSource s) {
@@ -118,7 +118,7 @@ PSY_INLINE RunTimeSource add_rtref(RunTimeSource s) {
   return s & ~RunTime_NoRef;
 }
 #if REG_TOTAL > 0
-PSY_INLINE RunTimeSource set_rtreg_to(RunTimeSource s, reg_t newreg) {
+PSY_INLINE RunTimeSource set_rtreg_to(RunTimeSource s, Register newreg) {
   CHKTIME(s, RunTime);
   return (s & ~RunTime_RegMask) | ((long)newreg << 28);
 }
@@ -144,15 +144,15 @@ PSY_INLINE RunTimeSource set_rtnonneg(RunTimeSource s) {
 /************************ Compile-time sources *******************************
  *
  * if the last two bits of 'source' are 'CompileTime',
- * the rest of 'source' points to a 'source_known_t' structure:
+ * the rest of 'source' points to a 'KnownSource' structure:
  *
  **/
 typedef struct {
   long refcount1_flags; /* flags and reference counter */
   long value;           /* compile-time known value */
-} source_known_t;
+} KnownSource;
 
-/* flags for source_known_t::refcount1_flags: */
+/* flags for KnownSource::refcount1_flags: */
 
 /* flag added when producing code that relies
    essentially on this value to be constant */
@@ -166,29 +166,29 @@ typedef struct {
 #define SkFlagMask (SkFlagEnd - 1)
 
 /* refcounting */
-EXTERNFN void sk_release(source_known_t *sk);
-PSY_INLINE void sk_incref(source_known_t *sk) {
+EXTERNFN void sk_release(KnownSource *sk);
+PSY_INLINE void sk_incref(KnownSource *sk) {
   sk->refcount1_flags += SkFlagEnd;
 }
-PSY_INLINE void sk_decref(source_known_t *sk) {
+PSY_INLINE void sk_decref(KnownSource *sk) {
   if ((sk->refcount1_flags -= SkFlagEnd) < 0)
     sk_release(sk);
 }
 
 /* construction */
-BLOCKALLOC_INTERFACE(sk, source_known_t)
+BLOCKALLOC_INTERFACE(sk, KnownSource)
 
-PSY_INLINE source_known_t *sk_new(long v, long flags) {
-  source_known_t *sk = psyco_llalloc_sk();
+PSY_INLINE KnownSource *sk_new(long v, long flags) {
+  KnownSource *sk = psyco_llalloc_sk();
   sk->refcount1_flags = flags;
   sk->value = v;
   return sk;
 }
-PSY_INLINE void sk_delete(source_known_t *sk) { psyco_llfree_sk(sk); }
+PSY_INLINE void sk_delete(KnownSource *sk) { psyco_llfree_sk(sk); }
 
 /* Compile-time sources */
 /* construction */
-PSY_INLINE CompileTimeSource CompileTime_NewSk(source_known_t *newsource) {
+PSY_INLINE CompileTimeSource CompileTime_NewSk(KnownSource *newsource) {
   extra_assert((((long)newsource) & TimeMask) == 0);
   return (CompileTimeSource)(((char *)newsource) + CompileTime);
 }
@@ -197,12 +197,12 @@ PSY_INLINE CompileTimeSource CompileTime_New(long value) {
 }
 
 /* inspection */
-PSY_INLINE source_known_t *CompileTime_Get(CompileTimeSource s) {
+PSY_INLINE KnownSource *CompileTime_Get(CompileTimeSource s) {
   CHKTIME(s, CompileTime);
-  return (source_known_t *)(((char *)s) - CompileTime);
+  return (KnownSource *)(((char *)s) - CompileTime);
 }
 PSY_INLINE CompileTimeSource set_ct_value(CompileTimeSource s, long v) {
-  source_known_t *sk = CompileTime_Get(s);
+  KnownSource *sk = CompileTime_Get(s);
   extra_assert((sk->refcount1_flags & SkFlagPyObj) == 0);
   if (sk->refcount1_flags < SkFlagEnd) {
     sk->value = v; /* reuse object when only one reference */
@@ -216,13 +216,13 @@ PSY_INLINE CompileTimeSource set_ct_value(CompileTimeSource s, long v) {
 /************************ Virtual-time sources *******************************
  *
  * if the last two bits of 'source' are VIRTUAL_TIME,
- * the rest of 'source' points to a 'source_virtual_t' structure (in psyco.h).
- * Description of the fields of source_virtual_t:
+ * the rest of 'source' points to a 'VirtualSource' structure (in psyco.h).
+ * Description of the fields of VirtualSource:
  *
- *  compute_fn_t compute_fn;
+ *  compute_func compute_fn;
  *     the function to be called to move the Value out of virtual-time.
  *
- *  direct_compute_fn_t direct_compute_fn
+ *  direct_compute_func direct_compute_fn
  *     a non-meta function that computes the PyObject* out of raw data.
  *     'compute_fn' is the meta version of 'direct_compute_fn'.
  *
@@ -270,18 +270,18 @@ PSY_INLINE CompileTimeSource set_ct_value(CompileTimeSource s, long v) {
 #define NW_FORCE NESTED_WEIGHT_END /* always force */
 
 /* construction */
-PSY_INLINE VirtualTimeSource VirtualTime_New(source_virtual_t *sv) {
+PSY_INLINE VirtualTimeSource VirtualTime_New(VirtualSource *sv) {
   extra_assert((((long)sv) & TimeMask) == 0);
   return (VirtualTimeSource)(((char *)sv) + VirtualTime);
 }
 
 /* inspection */
-PSY_INLINE source_virtual_t *VirtualTime_Get(VirtualTimeSource s) {
+PSY_INLINE VirtualSource *VirtualTime_Get(VirtualTimeSource s) {
   CHKTIME(s, VirtualTime);
-  return (source_virtual_t *)(((char *)s) - VirtualTime);
+  return (VirtualSource *)(((char *)s) - VirtualTime);
 }
 
-EXTERNVAR source_virtual_t psyco_vsource_not_important;
+EXTERNVAR VirtualSource psyco_vsource_not_important;
 
 #define SOURCE_NOT_IMPORTANT VirtualTime_New(&psyco_vsource_not_important)
 #define SOURCE_DUMMY RunTime_NewStack(RunTime_StackNone, false, false)
@@ -655,8 +655,8 @@ PSY_INLINE int field_next_index(Field field, bool ovf) {
 
 struct CompilerState_s {
   /* assembly code */
-  code_t *code;      /* where the emitted code goes                */
-  code_t *codelimit; /* do not write code past this limit          */
+  MachineCode *code;      /* where the emitted code goes                */
+  MachineCode *codelimit; /* do not write code past this limit          */
 
   /* compiler private variables for producing and optimizing code */
   PROCESSOR_STATE_FIELDS     /* processor state                       */
@@ -698,7 +698,7 @@ EXTERNFN void Value_Move(CompilerState *state, Value *vtarget, Value *vsource);
    compilation of 'state' itself. The sole purpose of this is to reduce the
    depth of recursion of the C stack.
 */
-EXTERNFN code_t *psyco_compile(CompilerState *state, mergepoint_t *mp,
+EXTERNFN MachineCode *psyco_compile(CompilerState *state, MergePoint *mp,
                                bool continue_compilation);
 
 /* Conditional compilation: 'state' is compiled to be executed only if
@@ -708,13 +708,13 @@ EXTERNFN code_t *psyco_compile(CompilerState *state, mergepoint_t *mp,
    CC_ALWAYS_xxx here. 'mp' is the current mergepoint position or NULL if there
    is no mergepoint here.
 */
-EXTERNFN void psyco_compile_cond(CompilerState *state, mergepoint_t *mp,
-                                 condition_code_t condition);
+EXTERNFN void psyco_compile_cond(CompilerState *state, MergePoint *mp,
+                                 Condition condition);
 
 /* Simplified interface to compile() without using a previously
    existing code buffer. Return a new code buffer. */
 EXTERNFN CodeBufferObject *psyco_compile_code(CompilerState *state,
-                                              mergepoint_t *mp);
+                                              MergePoint *mp);
 
 /* Prepare a 'coding pause', i.e. a short amount of code (proxy) that will be
    called only if the execution actually reaches it to go on with compilation.
@@ -724,9 +724,9 @@ EXTERNFN CodeBufferObject *psyco_compile_code(CompilerState *state,
    When the execution reaches the proxy, 'resume_fn' is called and the proxy
    destroys itself and replaces the original jump to it by a jump to the newly
    compiled code. */
-typedef code_t *(*resume_fn_t)(CompilerState *state, void *extra);
-EXTERNFN void psyco_coding_pause(CompilerState *state, condition_code_t jmpcondition,
-                                 resume_fn_t resume_fn, void *extra,
+typedef MachineCode *(*resume_func)(CompilerState *state, void *extra);
+EXTERNFN void psyco_coding_pause(CompilerState *state, Condition jmpcondition,
+                                 resume_func resume_fn, void *extra,
                                  size_t extrasize);
 
 /* management functions; see comments in compiler.c */
@@ -760,7 +760,7 @@ PSY_INLINE CompilerState *CompilerState_Resize(CompilerState *state, int value_c
 }
 /* end of CompilerState construction */
 
-EXTERNFN mergepoint_t *CompilerState_Ready(CompilerState *state);
+EXTERNFN MergePoint *CompilerState_Ready(CompilerState *state);
 EXTERNFN CompilerState *CompilerState_FromCode(PyCodeObject *co, PyObject *globals,
                                            PyObject *mergepoints,
                                            int recursion);

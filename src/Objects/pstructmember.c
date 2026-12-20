@@ -5,7 +5,7 @@
 
 DEFINEFN
 Value *PsycoMember_GetOne(CompilerState *state, Value *addr, PyMemberDef *l) {
-  condition_code_t cc;
+  Condition condition;
   Value *v;
   Value *w;
   Field field;
@@ -53,13 +53,13 @@ Value *PsycoMember_GetOne(CompilerState *state, Value *addr, PyMemberDef *l) {
     w = psyco_get_field_offset(state, addr, field, l->offset);
     if (w == NULL)
       return NULL;
-    cc = integer_non_null(state, w);
-    if (cc == CC_ERROR) {
+    condition = integer_non_null(state, w);
+    if (condition == CC_ERROR) {
       Value_Decref(w, state);
       return NULL;
     }
 
-    if (runtime_condition_t(state, cc)) {
+    if (runtime_condition_t(state, condition)) {
       /* the char* is not NULL */
       v = psyco_generic_call(state, PyUnicode_FromString, CfCommonNewRefPyObject,
                              "v", w);
@@ -85,13 +85,13 @@ Value *PsycoMember_GetOne(CompilerState *state, Value *addr, PyMemberDef *l) {
     v = psyco_get_field_offset(state, addr, field, l->offset);
     if (v == NULL)
       return NULL;
-    cc = integer_non_null(state, v);
-    if (cc == CC_ERROR) {
+    condition = integer_non_null(state, v);
+    if (condition == CC_ERROR) {
       Value_Decref(v, state);
       return NULL;
     }
 
-    if (runtime_condition_t(state, cc)) {
+    if (runtime_condition_t(state, condition)) {
       /* 'v' contains a non-NULL value */
       need_reference(state, v);
     } else {
@@ -105,13 +105,13 @@ Value *PsycoMember_GetOne(CompilerState *state, Value *addr, PyMemberDef *l) {
     v = psyco_get_field_offset(state, addr, field, l->offset);
     if (v == NULL)
       return NULL;
-    cc = integer_non_null(state, v);
-    if (cc == CC_ERROR) {
+    condition = integer_non_null(state, v);
+    if (condition == CC_ERROR) {
       Value_Decref(v, state);
       return NULL;
     }
 
-    if (runtime_condition_t(state, cc)) {
+    if (runtime_condition_t(state, condition)) {
       /* 'v' contains a non-NULL value */
       need_reference(state, v);
     } else {

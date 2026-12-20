@@ -50,7 +50,7 @@ typedef enum {
   REG_X64_XMM7 = 7,
 
   REG_NONE = -1
-} reg_t;
+} Register;
 
 #define REG_LOOP_START REG_X64_R13
 
@@ -60,7 +60,7 @@ typedef enum {
 
 /* the registers we want Psyco to use in compiled code,
  *    as a circular linked list */
-EXTERNVAR reg_t RegistersLoop[REG_TOTAL];
+EXTERNVAR Register RegistersLoop[REG_TOTAL];
 
 /* returns the next register that should be used */
 #define next_free_reg(state)                                                      \
@@ -98,11 +98,11 @@ typedef enum {
   CC_ALWAYS_FALSE = 16, /* pseudo condition codes for known outcomes */
   CC_ALWAYS_TRUE = 17,
   CC_ERROR = -1
-} condition_code_t;
+} Condition;
 
-#define INVERT_CC(cc) ((condition_code_t)((int)(cc) ^ 1))
+#define INVERT_CC(condition) ((Condition)((int)(condition) ^ 1))
 #define HAVE_CCREG 2
-#define INDEX_CC(cc) ((int)(cc)&1)
+#define INDEX_CC(condition) ((int)(condition)&1)
 #define HAS_CCREG(state) ((state)->ccregs[0] != NULL || (state)->ccregs[1] != NULL)
 
 /* processor-depend part of CompilerState */
@@ -112,20 +112,20 @@ typedef enum {
   Value *ccregs[2];            /* processor condition codes (aka flags)  */  \
                                  /* ccregs[0] is for "positive" conditions */  \
                                  /* and ccregs[1] for "negative" ones      */  \
-  reg_t last_used_reg;           /* the most recently used register        */
+  Register last_used_reg;           /* the most recently used register        */
 #define INIT_PROCESSOR_STATE(state) (state->last_used_reg = REG_LOOP_START)
 
 #define PROCESSOR_SNAPSHOT_FIELDS short last_used_reg;
 #define SAVE_PROCESSOR_SNAPSHOT(snapshot, state)                                   \
   (snapshot->last_used_reg = (int)state->last_used_reg)
 #define RESTORE_PROCESSOR_SNAPSHOT(snapshot, state)                                \
-  (state->last_used_reg = (reg_t)snapshot->last_used_reg)
+  (state->last_used_reg = (Register)snapshot->last_used_reg)
 
 #define INIT_CODE_EMISSION(code)                                               \
   do { /* nothing */                                                           \
   } while (0)
 #define POST_CODEBUFFER_SIZE 0
-#define insn_code_label(code) ((code_t *)(code))
+#define insn_code_label(code) ((MachineCode *)(code))
 
 #define CHECK_STACK_SPACE()                                                    \
   do { /* nothing */                                                           \
@@ -151,8 +151,8 @@ typedef enum {
 #define RUNTIME_REG_IS_NONE(value) RSOURCE_REG_IS_NONE(((Value *)(value))->source)
 #define RUNTIME_STACK(value) RSOURCE_STACK(((Value *)(value))->source)
 
-#define SET_RUNTIME_REG_TO(value, rg)                                             \
-  (((Value *)(value))->source = set_rtreg_to(((Value *)(value))->source, rg))
+#define SET_RUNTIME_REG_TO(value, reg)                                             \
+  (((Value *)(value))->source = set_rtreg_to(((Value *)(value))->source, reg))
 #define SET_RUNTIME_REG_TO_NONE(value)                                            \
   (((Value *)(value))->source = set_rtreg_to_none(((Value *)(value))->source))
 #define SET_RUNTIME_STACK_TO(value, s)                                            \
@@ -164,7 +164,7 @@ typedef enum {
 #define KNOWN_SOURCE(value) KSOURCE_SOURCE(((Value *)(value))->source)
 
 #define NEXT_FREE_REG() next_free_reg(state)
-#define REG_NUMBER(state, rg) ((state)->reg_array[(int)(rg)])
+#define REG_NUMBER(state, reg) ((state)->reg_array[(int)(reg)])
 
 /* release a run-time Value */
 #define RUNTIME_VALUE_RELEASE(rtsource)                                              \
@@ -251,7 +251,7 @@ typedef enum {
               __LINE__);                                                       \
     }                                                                          \
     if (!ONLY_UPDATING) {                                                      \
-      *code = (code_t)immed;                                                   \
+      *code = (MachineCode)immed;                                                   \
     }                                                                          \
     code += 1;                                                                 \
   } while (0)
@@ -262,9 +262,9 @@ typedef enum {
               __FILE__, __LINE__);                                             \
     }                                                                          \
     if (!ONLY_UPDATING) {                                                      \
-      *(word_t *)code = (word_t)immed;                                         \
+      *(int16_t *)code = (int16_t)immed;                                         \
     }                                                                          \
-    code += sizeof(word_t);                                                    \
+    code += sizeof(int16_t);                                                    \
   } while (0)
 #define WRITE_32BIT(immed)                                                     \
   do {                                                                         \
@@ -273,36 +273,36 @@ typedef enum {
               __FILE__, __LINE__);                                             \
     }                                                                          \
     if (!ONLY_UPDATING) {                                                      \
-      *(dword_t *)code = (dword_t)immed;                                       \
+      *(int32_t *)code = (int32_t)immed;                                       \
     }                                                                          \
-    code += sizeof(dword_t);                                                   \
+    code += sizeof(int32_t);                                                   \
   } while (0)
 #define WRITE_64BIT(immed)                                                     \
   do {                                                                         \
     if (!ONLY_UPDATING) {                                                      \
-      *(qword_t *)code = (qword_t)(immed);                                     \
+      *(int64_t *)code = (int64_t)(immed);                                     \
     }                                                                          \
-    code += sizeof(qword_t);                                                   \
+    code += sizeof(int64_t);                                                   \
   } while (0)
 #define UPDATABLE_WRITE_8BIT(immed)                                            \
   do {                                                                         \
-    *code = (code_t)immed;                                                     \
+    *code = (MachineCode)immed;                                                     \
     code += 1;                                                                 \
   } while (0)
 #define UPDATABLE_WRITE_16BIT(immed)                                           \
   do {                                                                         \
-    *(word_t *)code = (word_t)immed;                                           \
-    code += sizeof(word_t);                                                    \
+    *(int16_t *)code = (int16_t)immed;                                           \
+    code += sizeof(int16_t);                                                    \
   } while (0)
 #define UPDATABLE_WRITE_32BIT(immed)                                           \
   do {                                                                         \
-    *(dword_t *)code = (dword_t)immed;                                         \
-    code += sizeof(dword_t);                                                   \
+    *(int32_t *)code = (int32_t)immed;                                         \
+    code += sizeof(int32_t);                                                   \
   } while (0)
 #define UPDATABLE_WRITE_64BIT(immed)                                           \
   do {                                                                         \
-    *(qword_t *)code = (qword_t)immed;                                         \
-    code += sizeof(qword_t);                                                   \
+    *(int64_t *)code = (int64_t)immed;                                         \
+    code += sizeof(int64_t);                                                   \
   } while (0)
 #define WRITE_1(b1)                                                            \
   do {                                                                         \
@@ -559,15 +559,15 @@ typedef enum {
     MOV_R_I(REG_TRANSIENT_1, i);                                               \
     MOV_O_R(rm, o, REG_TRANSIENT_1);                                           \
   } while (0)
-/* @asm: xchg {rg2}, {rg1} */
-#define XCHG_R_R(rg1, rg2)                                                     \
+/* @asm: xchg {reg2}, {reg1} */
+#define XCHG_R_R(reg1, reg2)                                                     \
   do {                                                                         \
-    if (rg1 == REG_X64_RAX) {                                                  \
-      BASE_ENCODING(true, 0, 0, 0, 0, 0x90, 0, rg2);                           \
-    } else if (rg2 == REG_X64_RAX) {                                           \
-      BASE_ENCODING(true, 0, 0, 0, 0, 0x90, 0, rg1);                           \
+    if (reg1 == REG_X64_RAX) {                                                  \
+      BASE_ENCODING(true, 0, 0, 0, 0, 0x90, 0, reg2);                           \
+    } else if (reg2 == REG_X64_RAX) {                                           \
+      BASE_ENCODING(true, 0, 0, 0, 0, 0x90, 0, reg1);                           \
     } else {                                                                   \
-      DIRECT_ENCODING(true, 1, 0x87, 0, 0, 0, rg1, rg2);                       \
+      DIRECT_ENCODING(true, 1, 0x87, 0, 0, 0, reg1, reg2);                       \
     }                                                                          \
   } while (0)
 /* @asm: xchg qword ptr [{rm}{o:offset}], {r} */
@@ -629,32 +629,32 @@ typedef enum {
 /* @asm: jmp {r} */
 #define JMP_R(r)                                                               \
   do {                                                                         \
-    le_trace_jump_reg((code_t *)(code), (int)(r));                             \
+    le_trace_jump_reg((MachineCode *)(code), (int)(r));                             \
     DIRECT_ENCODING(false, 1, 0xFF, 0, 0, 0xE0, 0, r);                         \
   } while (0)
 #if LE_TRACE
-#define CAPTURE_CODE_LOCATION code_t *location = code;
+#define CAPTURE_CODE_LOCATION MachineCode *location = code;
 #else
 #define CAPTURE_CODE_LOCATION /* Nothing */
 #endif
-#define JMP_CC_UI32(cc, address)                                               \
+#define JMP_CC_UI32(condition, address)                                               \
   do {                                                                         \
     CAPTURE_CODE_LOCATION                                                      \
-    BASE_ENCODING(false, 1, 0x0F, 0, 0, 0x80 | (cc), 0, 0);                    \
-    le_trace_jump_cond((code_t *)(location), (code_t *)(code),                 \
-                       (code_t *)(address));                                   \
+    BASE_ENCODING(false, 1, 0x0F, 0, 0, 0x80 | (condition), 0, 0);                    \
+    le_trace_jump_cond((MachineCode *)(location), (MachineCode *)(code),                 \
+                       (MachineCode *)(address));                                   \
     UPDATABLE_WRITE_32BIT((address) - ((long)code + 4));                       \
   } while (0)
 /* @asm: call {r} */
 #define CALL_R(r)                                                              \
   do {                                                                         \
-    le_trace_call_reg((code_t *)(code), r);                                    \
+    le_trace_call_reg((MachineCode *)(code), r);                                    \
     DIRECT_ENCODING(false, 1, 0xFF, 0, 0, 0xD0, 0, r);                         \
   } while (0)
 #define CALL_I(i)                                                              \
   do {                                                                         \
     long jump_amount;                                                          \
-    le_trace_call((code_t *)(code), (code_t *)(i));                            \
+    le_trace_call((MachineCode *)(code), (MachineCode *)(i));                            \
     jump_amount = (long)(i) - ((long)code + 5);                                \
     if (FITS_IN_32BITS(jump_amount)) {                                         \
       WRITE_1(0xE8);                                                           \
@@ -696,9 +696,9 @@ typedef enum {
 /* @asm: imul {r1}, {r2} */
 #define IMUL_R_R(r1, r2)                                                       \
   WRITE_4(REX_64_REG_RM(r1, r2), 0x0F, 0xAF, MODRM_REG_RM(r1, r2))
-/* @asm: set{cc:cc} {r:r8} */
-#define SET_R_CC(r, cc)                                                        \
-  DIRECT_ENCODING2((r > 3), false, 2, 0x0F, 0x90 | cc, 0, 0, 0, r)
+/* @asm: set{condition:condition} {r:r8} */
+#define SET_R_CC(r, condition)                                                        \
+  DIRECT_ENCODING2((r > 3), false, 2, 0x0F, 0x90 | condition, 0, 0, 0, r)
 /* @asm: push qword ptr [{rm}] */
 #define PUSH_A(rm) INDIRECT_ENCODING(false, 1, 0xFF, 0, 0, 0x30, 0, rm)
 /* @asm: push {r} */
@@ -720,7 +720,7 @@ typedef enum {
 /* @asm: ret */
 #define RET()                                                                  \
   do {                                                                         \
-    le_trace_return((code_t *)(code), 0);                                      \
+    le_trace_return((MachineCode *)(code), 0);                                      \
     WRITE_1(0xC3);                                                             \
   } while (0)
 /* @asm: ret {n:u16} */
@@ -729,7 +729,7 @@ typedef enum {
     if (n == 0) {                                                              \
       RET();                                                                   \
     } else {                                                                   \
-      le_trace_return((code_t *)(code), n);                                    \
+      le_trace_return((MachineCode *)(code), n);                                    \
       WRITE_1(0xC2);                                                           \
       WRITE_16BIT(n);                                                          \
     }                                                                          \
@@ -764,21 +764,21 @@ typedef enum {
 #define SHIFT_BY_RCX_ENCODING(r, mod)                                          \
   DIRECT_ENCODING(true, 1, 0xD3, 0, 0, mod, 0, r)
 
-/* @asm: shl {rg}, {cnt:shift} */
-#define SHIFT_LEFT_BY(rg, cnt) SHIFT_BY_COUNT_ENCODING(rg, 0x20, cnt)
-/* @asm: shl {rg}, cl */
-#define SHIFT_LEFT_CL(rg) SHIFT_BY_RCX_ENCODING(rg, 0x20)
-/* @asm: shr {rg}, {cnt:shift} */
-#define SHIFT_RIGHT_BY(rg, cnt) SHIFT_BY_COUNT_ENCODING(rg, 0x28, cnt)
-/* @asm: shr {rg}, cl */
-#define SHIFT_RIGHT_CL(rg) SHIFT_BY_RCX_ENCODING(rg, 0x28)
-/* @asm: sar {rg}, {cnt:shift} */
-#define SHIFT_SIGNED_RIGHT_BY(rg, cnt) SHIFT_BY_COUNT_ENCODING(rg, 0x38, cnt)
-/* @asm: sar {rg}, cl */
-#define SHIFT_SIGNED_RIGHT_CL(rg) SHIFT_BY_RCX_ENCODING(rg, 0x38)
+/* @asm: shl {reg}, {cnt:shift} */
+#define SHIFT_LEFT_BY(reg, cnt) SHIFT_BY_COUNT_ENCODING(reg, 0x20, cnt)
+/* @asm: shl {reg}, cl */
+#define SHIFT_LEFT_CL(reg) SHIFT_BY_RCX_ENCODING(reg, 0x20)
+/* @asm: shr {reg}, {cnt:shift} */
+#define SHIFT_RIGHT_BY(reg, cnt) SHIFT_BY_COUNT_ENCODING(reg, 0x28, cnt)
+/* @asm: shr {reg}, cl */
+#define SHIFT_RIGHT_CL(reg) SHIFT_BY_RCX_ENCODING(reg, 0x28)
+/* @asm: sar {reg}, {cnt:shift} */
+#define SHIFT_SIGNED_RIGHT_BY(reg, cnt) SHIFT_BY_COUNT_ENCODING(reg, 0x38, cnt)
+/* @asm: sar {reg}, cl */
+#define SHIFT_SIGNED_RIGHT_CL(reg) SHIFT_BY_RCX_ENCODING(reg, 0x38)
 
 /* XXX get rid of this ?? */
-#define SHIFT_GENERICCL(rg, group) SHIFT_BY_RCX_ENCODING(rg, (group << 3))
+#define SHIFT_GENERICCL(reg, group) SHIFT_BY_RCX_ENCODING(reg, (group << 3))
 
 #define STACK_POS_OFFSET(stack_pos) (state->stack_depth - (stack_pos))
 
@@ -859,12 +859,12 @@ typedef enum {
   } while (0)
 
 /* Encodes  "INSTR register, source"  for a run-time or compile-time Value */
-#define COMMON_INSTR_FROM(group, rg, source)                                   \
+#define COMMON_INSTR_FROM(group, reg, source)                                   \
   do {                                                                         \
     if (((source)&TimeMask) == RunTime)                                        \
-      COMMON_INSTR_FROM_RT(group, rg, source);                                 \
+      COMMON_INSTR_FROM_RT(group, reg, source);                                 \
     else                                                                       \
-      COMMON_INSTR_IMMED(group, rg, KSOURCE_SOURCE(source)->value);            \
+      COMMON_INSTR_IMMED(group, reg, KSOURCE_SOURCE(source)->value);            \
   } while (0)
 
 /* Encodes "INSTR reg" for the following instructions:
@@ -880,12 +880,12 @@ typedef enum {
   DIRECT_OR_RSP_OFFSET_ENCODING(true, 1, 0xF7, 0, 0,                           \
                                 _ENCODE_COMMON_INSTR(instr), 0, source)
 
-/* Encodes "INC rg" and "DEC rg" */
-#define INCREASE_REG(rg) ADD_R_I8(rg, 1)
-#define DECREASE_REG(rg) SUB_R_I8(rg, 1)
+/* Encodes "INC reg" and "DEC reg" */
+#define INCREASE_REG(reg) ADD_R_I8(reg, 1)
+#define DECREASE_REG(reg) SUB_R_I8(reg, 1)
 
 /* Encodes a check (zero/non-zero) on the given 'source' */
-#define CHECK_NONZERO_FROM_RT(source, rcc)                                     \
+#define CHECK_NONZERO_FROM_RT(source, result_condition)                                     \
   do {                                                                         \
     NEED_CC_SRC(source);                                                       \
     if (RSOURCE_REG_IS_NONE(source)) {                                         \
@@ -893,29 +893,29 @@ typedef enum {
     } else {                                                                   \
       CHECK_NONZERO_REG(RSOURCE_REG(source));                                  \
     }                                                                          \
-    rcc = CC_NE; /* a.k.a. NZ flag */                                          \
+    result_condition = CC_NE; /* a.k.a. NZ flag */                                          \
   } while (0)
-#define CHECK_NONZERO_REG(rg) TEST_R_R(rg, rg)
+#define CHECK_NONZERO_REG(reg) TEST_R_R(reg, reg)
 
 #define COMPARE_IMMED_FROM_RT(source, immed)                                   \
   COMMON_INSTR_IMMED_FROM_RT(CMP, source, immed)
 
 /* Signed integer multiplications */
-#define IMUL_REG_FROM_RT(source, rg)                                           \
-  DIRECT_OR_RSP_OFFSET_ENCODING(true, 2, 0x0F, 0xAF, 0, 0, rg, source)
+#define IMUL_REG_FROM_RT(source, reg)                                           \
+  DIRECT_OR_RSP_OFFSET_ENCODING(true, 2, 0x0F, 0xAF, 0, 0, reg, source)
 
-#define IMUL_IMMED_FROM_RT(source, immed, dstrg)                               \
+#define IMUL_IMMED_FROM_RT(source, immed, dst_reg)                               \
   do {                                                                         \
     if (FITS_IN_8BITS(immed)) {                                                \
-      DIRECT_OR_RSP_OFFSET_ENCODING(true, 1, 0x6B, 0, 0, 0, dstrg, source);    \
+      DIRECT_OR_RSP_OFFSET_ENCODING(true, 1, 0x6B, 0, 0, 0, dst_reg, source);    \
       WRITE_8BIT(immed);                                                       \
     } else if (FITS_IN_32BITS(immed)) {                                        \
-      DIRECT_OR_RSP_OFFSET_ENCODING(true, 1, 0x69, 0, 0, 0, dstrg, source);    \
+      DIRECT_OR_RSP_OFFSET_ENCODING(true, 1, 0x69, 0, 0, 0, dst_reg, source);    \
       WRITE_32BIT(immed);                                                      \
     } else {                                                                   \
       MOV_R_I(REG_TRANSIENT_1, immed);                                         \
       IMUL_REG_FROM_RT(source, REG_TRANSIENT_1);                               \
-      MOV_R_R(dstrg, REG_TRANSIENT_1);                                         \
+      MOV_R_R(dst_reg, REG_TRANSIENT_1);                                         \
     }                                                                          \
   } while (0)
 
@@ -925,9 +925,9 @@ EXTERNFN Value *bininstrmul(CompilerState *state, bool ovf, bool nonneg,
                               Value *v1, Value *v2);
 EXTERNFN Value *bininstrshift(CompilerState *state, int group, bool nonneg,
                                 Value *v1, Value *v2);
-EXTERNFN condition_code_t bininstrcmp(CompilerState *state, int base_py_op,
+EXTERNFN Condition bininstrcmp(CompilerState *state, int base_py_op,
                                       Value *v1, Value *v2);
-EXTERNFN Value *bininstrcond(CompilerState *state, condition_code_t cc,
+EXTERNFN Value *bininstrcond(CompilerState *state, Condition condition,
                                long immed_true, long immed_false);
 EXTERNFN Value *unaryinstrgrp(CompilerState *state, int group, bool ovf,
                                 bool nonneg, Value *v1);
@@ -943,7 +943,7 @@ EXTERNFN Value *unaryinstrabs(CompilerState *state, bool ovf, bool nonneg,
 #define BINARY_INSTR_LSHIFT(nonneg) bininstrshift(state, 4, nonneg, v1, v2)
 #define BINARY_INSTR_RSHIFT(nonneg) bininstrshift(state, 7, nonneg, v1, v2)
 #define BINARY_INSTR_CMP(base_py_op) bininstrcmp(state, base_py_op, v1, v2)
-#define BINARY_INSTR_COND(cc, i1, i2) bininstrcond(state, cc, i1, i2)
+#define BINARY_INSTR_COND(condition, i1, i2) bininstrcond(state, condition, i1, i2)
 #define UNARY_INSTR_INV(ovf, nonneg) unaryinstrgrp(state, 2, ovf, nonneg, v1)
 #define UNARY_INSTR_NEG(ovf, nonneg) unaryinstrgrp(state, 3, ovf, nonneg, v1)
 #define UNARY_INSTR_ABS(ovf, nonneg) unaryinstrabs(state, ovf, nonneg, v1)
@@ -955,7 +955,7 @@ EXTERNFN Value *bint_mul_i(CompilerState *state, Value *v1, long value2,
 EXTERNFN Value *bint_lshift_i(CompilerState *state, Value *v1, int counter);
 EXTERNFN Value *bint_rshift_i(CompilerState *state, Value *v1, int counter);
 EXTERNFN Value *bint_urshift_i(CompilerState *state, Value *v1, int counter);
-EXTERNFN condition_code_t bint_cmp_i(CompilerState *state, int base_py_op,
+EXTERNFN Condition bint_cmp_i(CompilerState *state, int base_py_op,
                                      Value *rt1, long immed2);
 EXTERNFN Value *bfunction_result(CompilerState *state, bool ref);
 
@@ -1053,7 +1053,7 @@ EXTERNFN Value *bfunction_result(CompilerState *state, bool ref);
  * then END_CALL_R(r) or END_CALL_I(immediate)
  *******************************************************************/
 static const int argument_reg_table_len = 6;
-static const reg_t argument_reg_table[] = {
+static const Register argument_reg_table[] = {
     REG_X64_RDI, /* First ARG in RDI etc. */
     REG_X64_RSI, REG_X64_RDX, REG_X64_RCX, REG_X64_R8, REG_X64_R9};
 
@@ -1153,7 +1153,7 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
   do {                                                                         \
     _CHECK_IS_NEXT_ARG(arg_index);                                             \
     if (arg_index < argument_reg_table_len) {                                  \
-      reg_t dst_reg = argument_reg_table[arg_index];                           \
+      Register dst_reg = argument_reg_table[arg_index];                           \
       CHECK_AND_UPDATE_TARGET_REG(dst_reg);                                    \
       MOV_R_I(dst_reg, immed);                                                 \
     } else {                                                                   \
@@ -1176,7 +1176,7 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
   do {                                                                         \
     _CHECK_IS_NEXT_ARG(arg_index);                                             \
     if (arg_index < argument_reg_table_len) {                                  \
-      reg_t dst_reg = argument_reg_table[arg_index];                           \
+      Register dst_reg = argument_reg_table[arg_index];                           \
       if (dst_reg != src_reg) {                                                \
         CHECK_AND_UPDATE_TARGET_REG(dst_reg);                                  \
         MOV_R_R(dst_reg, src_reg);                                             \
@@ -1193,7 +1193,7 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
       _CHECK_IS_NEXT_ARG(arg_index);                                           \
       extra_assert(RSOURCE_STACK(source) != RUNTIME_STACK_NONE);               \
       if (arg_index < argument_reg_table_len) {                                \
-        reg_t dst_reg = argument_reg_table[arg_index];                         \
+        Register dst_reg = argument_reg_table[arg_index];                         \
         CHECK_AND_UPDATE_TARGET_REG(dst_reg);                                  \
         MOV_R_O(dst_reg, REG_X64_RSP,                                          \
                 STACK_POS_OFFSET(RSOURCE_STACK(source)));                      \
@@ -1228,7 +1228,7 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
     extra_assert(RSOURCE_REG_IS_NONE(source));                                 \
     extra_assert(RSOURCE_STACK(source) != RUNTIME_STACK_NONE);                 \
     if (arg_index < argument_reg_table_len) {                                  \
-      reg_t dst_reg = argument_reg_table[arg_index];                           \
+      Register dst_reg = argument_reg_table[arg_index];                           \
       CHECK_AND_UPDATE_TARGET_REG(dst_reg);                                    \
       LEA_R_O(dst_reg, REG_X64_RSP, STACK_POS_OFFSET(RSOURCE_STACK(source)));  \
     } else {                                                                   \
@@ -1241,28 +1241,28 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
 
 /***************************************************************/
 /***************************************************************/
-#define LOAD_REG_FROM_REG_PLUS_IMMED(dst, rg1, immed) LEA_R_O(dst, rg1, immed)
+#define LOAD_REG_FROM_REG_PLUS_IMMED(dst, reg1, immed) LEA_R_O(dst, reg1, immed)
 
 /*****************************************************************/
 /***   Value saving                                          ***/
 
-/* save 'value', which is currently in register 'rg'. */
-#define SAVE_REG_VALUE(value, rg)                                                 \
+/* save 'value', which is currently in register 'reg'. */
+#define SAVE_REG_VALUE(value, reg)                                                 \
   do {                                                                         \
-    PUSH_R(rg);                                                                \
+    PUSH_R(reg);                                                                \
     psyco_inc_stackdepth(state);                                                  \
     SET_RUNTIME_STACK_TO(value, state->stack_depth);                                 \
   } while (0)
 
-/* ensure that the register 'rg' is free */
-#define NEED_REGISTER(rg)                                                      \
+/* ensure that the register 'reg' is free */
+#define NEED_REGISTER(reg)                                                      \
   do {                                                                         \
-    Value *_content = REG_NUMBER(state, (rg));                                  \
+    Value *_content = REG_NUMBER(state, (reg));                                  \
     if (_content != NULL) {                                                    \
       if (RUNTIME_STACK(_content) == RUNTIME_STACK_NONE)                       \
-        SAVE_REG_VALUE(_content, rg);                                          \
+        SAVE_REG_VALUE(_content, reg);                                          \
       SET_RUNTIME_REG_TO_NONE(_content);                                       \
-      REG_NUMBER(state, (rg)) = NULL;                                             \
+      REG_NUMBER(state, (reg)) = NULL;                                             \
     }                                                                          \
   } while (0)
 
@@ -1270,20 +1270,20 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
    longer contain any useful information */
 
 #define NEED_CC() NEED_CC_REG(REG_NONE)
-/* same as NEED_CC() but don't overwrite rg */
-#define NEED_CC_REG(rg)                                                        \
+/* same as NEED_CC() but don't overwrite reg */
+#define NEED_CC_REG(reg)                                                        \
   do {                                                                         \
     if (HAS_CCREG(state))                                                         \
-      code = psyco_compute_cc(state, code, (rg));                                 \
+      code = psyco_compute_cc(state, code, (reg));                                 \
   } while (0)
 /* same as NEED_CC() but don't overwrite the given source */
 #define NEED_CC_SRC(src)                                                       \
   NEED_CC_REG(is_runtime(src) ? RSOURCE_REG(src) : REG_NONE)
 /* internal */
-EXTERNFN code_t *psyco_compute_cc(CompilerState *state, code_t *code,
-                                  reg_t reserved);
+EXTERNFN MachineCode *psyco_compute_cc(CompilerState *state, MachineCode *code,
+                                  Register reserved);
 
-#define LOAD_REG_FROM_CONDITION(rg, cc) SET_R_CC(rg, cc)
+#define LOAD_REG_FROM_CONDITION(reg, condition) SET_R_CC(reg, condition)
 
 #define NEED_FREE_REG_COND(targ, cond)                                         \
   do {                                                                         \
@@ -1299,7 +1299,7 @@ EXTERNFN code_t *psyco_compute_cc(CompilerState *state, code_t *code,
 /* like NEED_REGISTER but 'targ' is an output argument which will
    receive the number of a now-free register */
 #define NEED_FREE_REG(targ) NEED_FREE_REG_COND(targ, 1)
-#define IS_BYTE_REG(rg) (1) /* all registers are byte registers */
+#define IS_BYTE_REG(reg) (1) /* all registers are byte registers */
 #define NEED_FREE_BYTE_REG(targ, resrv1, resrv2)                               \
   do {                                                                         \
     NEED_FREE_REG_COND(targ, targ != (resrv1) && targ != (resrv2));            \
@@ -1319,11 +1319,11 @@ EXTERNFN code_t *psyco_compute_cc(CompilerState *state, code_t *code,
   } while (0)
 
 /* the same for two registers */
-#define DELAY_USE_OF_2(rg1, rg2)                                               \
+#define DELAY_USE_OF_2(reg1, reg2)                                               \
   do {                                                                         \
-    DELAY_USE_OF(rg1);                                                         \
-    DELAY_USE_OF(rg2);                                                         \
-    DELAY_USE_OF(rg1);                                                         \
+    DELAY_USE_OF(reg1);                                                         \
+    DELAY_USE_OF(reg2);                                                         \
+    DELAY_USE_OF(reg1);                                                         \
   } while (0)
 
 /* the same if the given source is run-time and in a register */
@@ -1348,27 +1348,27 @@ EXTERNFN code_t *psyco_compute_cc(CompilerState *state, code_t *code,
   do {                                                                         \
     if (RUNTIME_REG_IS_NONE(value)) {                                             \
       /* reload the value from the stack */                                    \
-      reg_t _rg;                                                               \
+      Register _reg;                                                               \
       long _stack;                                                             \
-      NEED_FREE_REG(_rg);                                                      \
-      REG_NUMBER(state, _rg) = (value);                                              \
+      NEED_FREE_REG(_reg);                                                      \
+      REG_NUMBER(state, _reg) = (value);                                              \
       _stack = RUNTIME_STACK(value);                                              \
-      SET_RUNTIME_REG_TO(value, _rg);                                             \
-      LOAD_REG_FROM_EBP_BASE(_rg, _stack);                                     \
+      SET_RUNTIME_REG_TO(value, _reg);                                             \
+      LOAD_REG_FROM_EBP_BASE(_reg, _stack);                                     \
     }                                                                          \
   } while (0)
 
 #define RUNTIME_VALUE_IN_BYTE_REG(value, resrv1, resrv2)                                \
   do {                                                                         \
-    reg_t _currg = RUNTIME_REG(value);                                            \
-    if (!IS_BYTE_REG(_currg)) {                                                \
-      reg_t _rg;                                                               \
-      NEED_FREE_BYTE_REG(_rg, resrv1, resrv2);                                 \
-      if (_currg != REG_NONE)                                                  \
-        REG_NUMBER(state, _currg) = NULL;                                         \
-      REG_NUMBER(state, _rg) = (value);                                              \
-      LOAD_REG_FROM_RT((value)->source, _rg);                                     \
-      SET_RUNTIME_REG_TO(value, _rg);                                             \
+    Register _current_reg = RUNTIME_REG(value);                                            \
+    if (!IS_BYTE_REG(_current_reg)) {                                                \
+      Register _reg;                                                               \
+      NEED_FREE_BYTE_REG(_reg, resrv1, resrv2);                                 \
+      if (_current_reg != REG_NONE)                                                  \
+        REG_NUMBER(state, _current_reg) = NULL;                                         \
+      REG_NUMBER(state, _reg) = (value);                                              \
+      LOAD_REG_FROM_RT((value)->source, _reg);                                     \
+      SET_RUNTIME_REG_TO(value, _reg);                                             \
     }                                                                          \
   } while (0)
 
@@ -1387,15 +1387,15 @@ EXTERNFN code_t *psyco_compute_cc(CompilerState *state, code_t *code,
 
 #define JUMP_TO(addr)                                                          \
   do {                                                                         \
-    le_trace_jump((code_t *)(code), (code_t *)(addr));                         \
+    le_trace_jump((MachineCode *)(code), (MachineCode *)(addr));                         \
     *code++ = 0xE9; /* JMP rel32 */                                            \
-    *(dword_t *)(code) = (addr) - (code + 4);                                  \
+    *(int32_t *)(code) = (addr) - (code + 4);                                  \
     code += 4;                                                                 \
   } while (0)
 
 #define IS_A_JUMP(code, targetaddr)                                            \
-  (code[0] == (code_t)0xE9 &&                                                  \
-   (targetaddr = code + 5 + *(dword_t *)(code + 1), 1))
+  (code[0] == (MachineCode)0xE9 &&                                                  \
+   (targetaddr = code + 5 + *(int32_t *)(code + 1), 1))
 
 #define IS_A_SINGLE_JUMP(code, codeend, targetaddr)                            \
   ((codeend) - (code) == SIZE_OF_FAR_JUMP && IS_A_JUMP(code, targetaddr))
@@ -1404,18 +1404,18 @@ EXTERNFN code_t *psyco_compute_cc(CompilerState *state, code_t *code,
   do {                                                                         \
     CAPTURE_CODE_LOCATION                                                      \
     *code++ = 0x0F;                                                            \
-    *code++ = 0x80 | (code_t)(condition);                                      \
-    *(dword_t *)(code) = (addr) - (code + 4);                                  \
+    *code++ = 0x80 | (MachineCode)(condition);                                      \
+    *(int32_t *)(code) = (addr) - (code + 4);                                  \
     code += 4;                                                                 \
-    le_trace_jump_cond((code_t *)(location), (code_t *)(code),                 \
-                       (code_t *)(addr));                                      \
+    le_trace_jump_cond((MachineCode *)(location), (MachineCode *)(code),                 \
+                       (MachineCode *)(addr));                                      \
   } while (0)
 
 #define CHANGE_JUMP_TO(addr)                                                   \
   do {                                                                         \
-    le_trace_jump_cond_update((code_t *)(code - 6), (code_t *)(code),          \
-                              (code_t *)(addr));                               \
-    *(dword_t *)(code - 4) = (addr)-code;                                      \
+    le_trace_jump_cond_update((MachineCode *)(code - 6), (MachineCode *)(code),          \
+                              (MachineCode *)(addr));                               \
+    *(int32_t *)(code - 4) = (addr)-code;                                      \
   } while (0)
 
 #define SIZE_OF_FAR_JUMP 5
@@ -1426,14 +1426,14 @@ EXTERNFN code_t *psyco_compute_cc(CompilerState *state, code_t *code,
 #define BEGIN_SHORT_JUMP(id)                                                   \
   code[0] = 0xEB;                                                              \
   code += 2;                                                                   \
-  code_t *_short_jump_op_end_##id = code;                                      \
+  MachineCode *_short_jump_op_end_##id = code;                                      \
   int _conditional_##id = 0;                                                   \
   do {                                                                         \
   } while (0)
 #define BEGIN_SHORT_COND_JUMP(id, condition)                                   \
   code[0] = 0x70 | (condition);                                                \
   code += SIZE_OF_SHORT_CONDITIONAL_JUMP;                                      \
-  code_t *_short_jump_op_end_##id = code;                                      \
+  MachineCode *_short_jump_op_end_##id = code;                                      \
   int _conditional_##id = 1;                                                   \
   do {                                                                         \
   } while (0)
@@ -1442,18 +1442,18 @@ EXTERNFN code_t *psyco_compute_cc(CompilerState *state, code_t *code,
     long _jump_amount = (long)code - (long)_short_jump_op_end_##id;            \
     extra_assert(-128 <= _jump_amount && _jump_amount < 128);                  \
     if (_conditional_##id) {                                                   \
-      le_trace_jump_cond((code_t *)(_short_jump_op_end_##id - 2),              \
-                         (code_t *)(_short_jump_op_end_##id),                  \
-                         (code_t *)(code));                                    \
+      le_trace_jump_cond((MachineCode *)(_short_jump_op_end_##id - 2),              \
+                         (MachineCode *)(_short_jump_op_end_##id),                  \
+                         (MachineCode *)(code));                                    \
     } else {                                                                   \
-      le_trace_jump((code_t *)(_short_jump_op_end_##id - 2),                   \
-                    (code_t *)(code));                                         \
+      le_trace_jump((MachineCode *)(_short_jump_op_end_##id - 2),                   \
+                    (MachineCode *)(code));                                         \
     }                                                                          \
-    *(_short_jump_op_end_##id - 1) = (code_t)_jump_amount;                     \
+    *(_short_jump_op_end_##id - 1) = (MachineCode)_jump_amount;                     \
   } while (0)
 
 #define BEGIN_REVERSE_SHORT_JUMP(id)                                           \
-  code_t *_reverse_short_jump_target_##id = code;
+  MachineCode *_reverse_short_jump_target_##id = code;
 #define END_REVERSE_SHORT_COND_JUMP(id, cond)                                  \
   do {                                                                         \
     long _jump_amount =                                                        \
@@ -1461,8 +1461,8 @@ EXTERNFN code_t *psyco_compute_cc(CompilerState *state, code_t *code,
     extra_assert(-128 <= _jump_amount && _jump_amount < 128);                  \
     code[0] = 0x70 | (cond);                                                   \
     code[1] = _jump_amount;                                                    \
-    le_trace_jump_cond((code_t *)(code), (code_t *)(code + 2),                 \
-                       (code_t *)(_reverse_short_jump_target_##id));           \
+    le_trace_jump_cond((MachineCode *)(code), (MachineCode *)(code + 2),                 \
+                       (MachineCode *)(_reverse_short_jump_target_##id));           \
     code += 2;                                                                 \
   } while (0)
 
@@ -1470,10 +1470,10 @@ EXTERNFN code_t *psyco_compute_cc(CompilerState *state, code_t *code,
   do {                                                                         \
     long _ofs = (addr) - (code + 2);                                           \
     extra_assert(-128 <= _ofs && _ofs < 128);                                  \
-    code[0] = 0x70 | (code_t)(condition);                                      \
-    code[1] = (code_t)_ofs;                                                    \
-    le_trace_jump_cond((code_t *)(code), (code_t *)(code + 2),                 \
-                       (code_t *)(addr));                                      \
+    code[0] = 0x70 | (MachineCode)(condition);                                      \
+    code[1] = (MachineCode)_ofs;                                                    \
+    le_trace_jump_cond((MachineCode *)(code), (MachineCode *)(code + 2),                 \
+                       (MachineCode *)(addr));                                      \
     code += 2;                                                                 \
   } while (0)
 
@@ -1490,27 +1490,27 @@ EXTERNFN code_t *psyco_compute_cc(CompilerState *state, code_t *code,
   } while (0)
 
 /* convenience macros */
-#define COPY_IN_REG(value, rg)                                                    \
+#define COPY_IN_REG(value, reg)                                                    \
   do {                                                                         \
-    NEED_FREE_REG(rg);                                                         \
+    NEED_FREE_REG(reg);                                                         \
     if (((value)->source & (TimeMask | RunTime_StackMask)) ==                     \
         (RunTime | RunTime_StackNone)) {                                       \
-      reg_t _rg2 = rg;                                                         \
-      rg = RUNTIME_REG(value);                                                    \
-      extra_assert(rg != _rg2);                                                \
-      MOV_R_R(_rg2, rg);                                                       \
-      SET_RUNTIME_REG_TO(value, _rg2);                                            \
-      REG_NUMBER(state, _rg2) = value;                                               \
-      REG_NUMBER(state, rg) = NULL;                                               \
+      Register _reg2 = reg;                                                         \
+      reg = RUNTIME_REG(value);                                                    \
+      extra_assert(reg != _reg2);                                                \
+      MOV_R_R(_reg2, reg);                                                       \
+      SET_RUNTIME_REG_TO(value, _reg2);                                            \
+      REG_NUMBER(state, _reg2) = value;                                               \
+      REG_NUMBER(state, reg) = NULL;                                               \
     } else {                                                                   \
-      LOAD_REG_FROM(value->source, rg);                                           \
+      LOAD_REG_FROM(value->source, reg);                                           \
     }                                                                          \
   } while (0)
 
 #define ALIGN_PAD_CODE_PTR()                                                   \
   do {                                                                         \
     if ((((long)code) & 15) > 8) /* directive .p2align 4,,7 of 'as' */         \
-      code = (code_t *)((((long)code) & ~15) + 16);                            \
+      code = (MachineCode *)((((long)code) & ~15) + 16);                            \
   } while (0)
 
 #define ALIGN_WITH_BYTE(byte)                                                  \

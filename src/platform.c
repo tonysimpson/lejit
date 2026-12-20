@@ -17,7 +17,7 @@
 long psyco_allocate_executable_buffer(long basicsize, char **result)
 {
   DWORD old;
-  char *p = (char*) VirtualAlloc(NULL, basicsize, MEM_COMMIT|MEM_RESERVE, 
+  char *p = (char*) VirtualAlloc(NULL, basicsize, MEM_COMMIT|MEM_RESERVE,
                                  PAGE_EXECUTE_READWRITE);
   if (p == NULL)
     return 0;

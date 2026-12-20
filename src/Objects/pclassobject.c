@@ -59,7 +59,7 @@ static PyObject *direct_compute_method(Value *methobj, char *data) {
   return result;
 }
 
-DEFINEVAR source_virtual_t psyco_computed_method;
+DEFINEVAR VirtualSource psyco_computed_method;
 
 /***************************************************************/
 /*** instance method objects meta-implementation             ***/
@@ -70,18 +70,18 @@ Value *pinstancemethod_call(CompilerState *state, Value *methobj, Value *arg,
   Value *im_func;
   Value *im_self;
   Value *result;
-  condition_code_t cc;
+  Condition condition;
 
   /* get the 'im_self' field from the Python object 'methobj' */
   im_self = psyco_get_const(state, methobj, METHOD_im_self);
   if (im_self == NULL)
     return NULL;
 
-  cc = object_non_null(state, im_self);
-  if (cc == CC_ERROR) /* error or more likely promotion */
+  condition = object_non_null(state, im_self);
+  if (condition == CC_ERROR) /* error or more likely promotion */
     return NULL;
 
-  if (!runtime_condition_t(state, cc)) {
+  if (!runtime_condition_t(state, condition)) {
     /* Unbound methods, XXX implement me */
     goto fallback;
   } else {

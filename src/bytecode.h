@@ -24,7 +24,7 @@ typedef struct {
     int opcode;
     int oparg;
     int next; /* position of the next instruction */
-} instruction_t;
+} Instruction;
 
 /* The bytecode as it was compiled, not as the interpreter has specialised it.
    PyCode_GetCode() keeps it in the code object, so we don't need a reference */
@@ -46,10 +46,10 @@ get_bytecode_size(PyCodeObject *co)
 
 /* Read the instruction at 'pos', including any EXTENDED_ARG before it and
    the interpreter's cache space after it */
-PSY_INLINE instruction_t
+PSY_INLINE Instruction
 read_instruction(const unsigned char *bytecode, int pos)
 {
-    instruction_t instr;
+    Instruction instr;
     instr.opcode = bytecode[pos];
     instr.oparg = bytecode[pos + 1];
     while (instr.opcode == EXTENDED_ARG) {
@@ -63,7 +63,7 @@ read_instruction(const unsigned char *bytecode, int pos)
 
 /* The position a jump instruction jumps to */
 PSY_INLINE int
-jump_target(instruction_t instr)
+jump_target(Instruction instr)
 {
     int distance = instr.oparg * CODE_UNIT;
     if (instr.opcode == JUMP_BACKWARD)

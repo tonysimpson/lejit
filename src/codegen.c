@@ -7,10 +7,10 @@
 /*** The processor-independent part of the code generator. ***/
 
 DEFINEFN
-code_t *
+MachineCode *
 psyco_finish_return(CompilerState *state, Source retval)
 {
-    code_t *code;
+    MachineCode *code;
     int retpos = getstack(RETURN_ADDRESS()->source);
     extra_assert(retpos != RunTime_StackNone);
     function_return(state, retval, retpos);
@@ -23,14 +23,14 @@ psyco_finish_return(CompilerState *state, Source retval)
 /*** Condition Codes (a.k.a. the processor 'flags' register) ***/
 
 #if HAVE_CCREG
-static source_virtual_t cc_functions_table[CC_TOTAL];
+static VirtualSource cc_functions_table[CC_TOTAL];
 
 DEFINEFN
-condition_code_t
+Condition
 cc_from_vsource(Source source)
 {
-    source_virtual_t *sv = VirtualTime_Get(source);
-    return (condition_code_t)(sv - cc_functions_table);
+    VirtualSource *sv = VirtualTime_Get(source);
+    return (Condition)(sv - cc_functions_table);
 }
 
 static bool
@@ -53,18 +53,18 @@ generic_computed_cc(CompilerState *state, Value *v)
 
 DEFINEFN
 Value *
-Value_FromCondition(CompilerState *state, condition_code_t cc)
+Value_FromCondition(CompilerState *state, Condition condition)
 {
     Value *result;
-    if ((int)cc < CC_TOTAL) {
-        int index = INDEX_CC(cc);
+    if ((int)condition < CC_TOTAL) {
+        int index = INDEX_CC(condition);
         if (state->ccregs[index] != NULL) {
             /* there is already a value in the processor flags register */
-            condition_code_t prevcc =
+            Condition previous_condition =
                 psyco_vsource_cc(state->ccregs[index]->source);
-            extra_assert(prevcc != CC_ALWAYS_FALSE);
+            extra_assert(previous_condition != CC_ALWAYS_FALSE);
 
-            if (prevcc == cc) {
+            if (previous_condition == condition) {
                 /* it is the same condition, so reuse it */
                 result = state->ccregs[index];
                 Value_Incref(result);
@@ -79,30 +79,30 @@ Value_FromCondition(CompilerState *state, condition_code_t cc)
             }
         }
         extra_assert(state->ccregs[index] == NULL);
-        result = Value_New(VirtualTime_New(cc_functions_table + (int)cc));
+        result = Value_New(VirtualTime_New(cc_functions_table + (int)condition));
         state->ccregs[index] = result;
     }
     else
-        result = Value_New(CompileTime_New(cc == CC_ALWAYS_TRUE));
+        result = Value_New(CompileTime_New(condition == CC_ALWAYS_TRUE));
     return result;
 }
 
 DEFINEFN
 VirtualTimeSource
-psyco_source_condition(condition_code_t cc)
+psyco_source_condition(Condition condition)
 {
-    return VirtualTime_New(cc_functions_table + (int)cc);
+    return VirtualTime_New(cc_functions_table + (int)condition);
 }
 
 DEFINEFN
-condition_code_t
+Condition
 psyco_vsource_cc(Source source)
 {
     if (is_virtualtime(source)) {
-        source_virtual_t *sv = VirtualTime_Get(source);
+        VirtualSource *sv = VirtualTime_Get(source);
         if (cc_functions_table <= sv && sv < cc_functions_table + CC_TOTAL) {
             /* 'sv' points within the cc_functions_table */
-            return (condition_code_t)(sv - cc_functions_table);
+            return (Condition)(sv - cc_functions_table);
         }
     }
     return CC_ALWAYS_FALSE;
@@ -110,24 +110,24 @@ psyco_vsource_cc(Source source)
 
 DEFINEFN
 void
-psyco_resolved_cc(CompilerState *state, condition_code_t cc_known_true)
+psyco_resolved_cc(CompilerState *state, Condition known_true)
 {
-    if ((int)cc_known_true < CC_TOTAL) {
+    if ((int)known_true < CC_TOTAL) {
         Value *v;
         int index;
 
-        index = INDEX_CC(cc_known_true);
+        index = INDEX_CC(known_true);
         v = state->ccregs[index];
-        if (v != NULL && psyco_vsource_cc(v->source) == cc_known_true) {
+        if (v != NULL && psyco_vsource_cc(v->source) == known_true) {
             sk_incref(&psyco_skOne);
             v->source = CompileTime_NewSk(&psyco_skOne);
             state->ccregs[index] = NULL;
         }
 
-        index = INDEX_CC(INVERT_CC(cc_known_true));
+        index = INDEX_CC(INVERT_CC(known_true));
         v = state->ccregs[index];
         if (v != NULL &&
-            psyco_vsource_cc(v->source) == INVERT_CC(cc_known_true)) {
+            psyco_vsource_cc(v->source) == INVERT_CC(known_true)) {
             sk_incref(&psyco_skZero);
             v->source = CompileTime_NewSk(&psyco_skZero);
             state->ccregs[index] = NULL;
@@ -148,14 +148,14 @@ static bool
 computed_promotion(CompilerState *state, Value *v)
 {
     /* uncomputable, but still use the address of computed_promotion() as a
-       tag to figure out if a virtual source is a c_promotion_s structure. */
+       tag to figure out if a virtual source is a Promotion_s structure. */
     return psyco_vsource_not_important.compute_fn(state, v);
 }
 
-DEFINEVAR c_promotion_t psyco_nonfixed_promotion;
-DEFINEVAR c_promotion_t psyco_nonfixed_pyobj_promotion;
-/*DEFINEVAR c_promotion_t psyco_nonfixed_promotion_mega;*/
-DEFINEVAR c_promotion_t psyco_nonfixed_pyobj_promotion_mega;
+DEFINEVAR Promotion psyco_nonfixed_promotion;
+DEFINEVAR Promotion psyco_nonfixed_pyobj_promotion;
+/*DEFINEVAR Promotion psyco_nonfixed_promotion_mega;*/
+DEFINEVAR Promotion psyco_nonfixed_pyobj_promotion_mega;
 
 DEFINEFN
 bool
@@ -237,14 +237,14 @@ psyco_generic_call(CompilerState *state, void *c_function, int flags,
                 value = (Value *)arg;
                 extra_assert(is_runtime(value->source));
                 if (getstack(value->source) == RunTime_StackNone) {
-                    reg_t rg = getreg(value->source);
-                    if (rg == REG_NONE) {
+                    Register reg = getreg(value->source);
+                    if (reg == REG_NONE) {
                         /* for undefined sources, pushing
                            just any register will be fine */
-                        rg = REG_TRANSIENT_1;
+                        reg = REG_TRANSIENT_1;
                     }
                     BEGIN_CODE
-                    SAVE_REG_VALUE(value, rg);
+                    SAVE_REG_VALUE(value, reg);
                     END_CODE
                 }
                 arg = RunTime_NewStack(getstack(value->source), false, false);
@@ -329,14 +329,14 @@ psyco_generic_call(CompilerState *state, void *c_function, int flags,
 /***   Emit common instructions                                ***/
 
 /* forward */
-static condition_code_t
+static Condition
 int_cmp_i(CompilerState *state, Value *rt1, long immed2, int py_op);
 
 DEFINEFN
-condition_code_t
+Condition
 integer_non_null(CompilerState *state, Value *value)
 {
-    condition_code_t result;
+    Condition result;
 
     if (is_virtualtime(value->source)) {
         result = psyco_vsource_cc(value->source);
@@ -358,10 +358,10 @@ integer_non_null(CompilerState *state, Value *value)
 }
 
 DEFINEFN
-condition_code_t
+Condition
 integer_NON_NULL(CompilerState *state, Value *value)
 {
-    condition_code_t result;
+    Condition result;
 
     if (value == NULL)
         return CC_ERROR;
@@ -375,7 +375,7 @@ integer_NON_NULL(CompilerState *state, Value *value)
 #if ALL_CHECKS
     extra_assert(!has_rtref(value->source));
     {
-        code_t *code1 = state->code;
+        MachineCode *code1 = state->code;
 #endif
         Value_Decref(value, state);
 #if ALL_CHECKS
@@ -574,20 +574,20 @@ DEFINEFN
 Value *
 integer_lshift(CompilerState *state, Value *v1, Value *v2)
 {
-    condition_code_t cc;
+    Condition condition;
     GENERIC_BINARY_HEADER;
     if (is_compiletime(v2->source))
         return integer_lshift_i(state, v1, CompileTime_Get(v2->source)->value);
 
-    cc = int_cmp_i(state, v2, LONG_BIT, Py_GE | COMPARE_UNSIGNED);
-    if (cc == CC_ERROR)
+    condition = int_cmp_i(state, v2, LONG_BIT, Py_GE | COMPARE_UNSIGNED);
+    if (condition == CC_ERROR)
         return NULL;
 
-    if (runtime_condition_f(state, cc)) {
-        cc = int_cmp_i(state, v2, 0, Py_LT);
-        if (cc == CC_ERROR)
+    if (runtime_condition_f(state, condition)) {
+        condition = int_cmp_i(state, v2, 0, Py_LT);
+        if (condition == CC_ERROR)
             return NULL;
-        if (runtime_condition_f(state, cc)) {
+        if (runtime_condition_f(state, condition)) {
             PycException_SetString(state, PyExc_ValueError,
                                    "negative shift count");
             return NULL;
@@ -626,20 +626,20 @@ DEFINEFN /* signed */
     Value *
     integer_rshift(CompilerState *state, Value *v1, Value *v2)
 {
-    condition_code_t cc;
+    Condition condition;
     GENERIC_BINARY_HEADER;
     if (is_compiletime(v2->source))
         return integer_rshift_i(state, v1, CompileTime_Get(v2->source)->value);
 
-    cc = int_cmp_i(state, v2, LONG_BIT, Py_GE | COMPARE_UNSIGNED);
-    if (cc == CC_ERROR)
+    condition = int_cmp_i(state, v2, LONG_BIT, Py_GE | COMPARE_UNSIGNED);
+    if (condition == CC_ERROR)
         return NULL;
 
-    if (runtime_condition_f(state, cc)) {
-        cc = int_cmp_i(state, v2, 0, Py_LT);
-        if (cc == CC_ERROR)
+    if (runtime_condition_f(state, condition)) {
+        condition = int_cmp_i(state, v2, 0, Py_LT);
+        if (condition == CC_ERROR)
             return NULL;
-        if (runtime_condition_f(state, cc)) {
+        if (runtime_condition_f(state, condition)) {
             PycException_SetString(state, PyExc_ValueError,
                                    "negative shift count");
             return NULL;
@@ -762,7 +762,7 @@ integer_abs(CompilerState *state, Value *v1, bool ovf)
                                           which is false in case of overflow */
 }
 
-static condition_code_t
+static Condition
 immediate_compare(long a, long b, int base_py_op)
 {
     switch (base_py_op) {
@@ -799,7 +799,7 @@ immediate_compare(long a, long b, int base_py_op)
     }
 }
 
-static condition_code_t
+static Condition
 int_cmp_i(CompilerState *state, Value *rt1, long immed2, int py_op)
 {
     int base_py_op = py_op & COMPARE_OP_MASK;
@@ -913,7 +913,7 @@ static const int inverted_py_op[8] = {
     /* (7)    */ -1};
 
 DEFINEFN
-condition_code_t
+Condition
 integer_cmp(CompilerState *state, Value *v1, Value *v2, int py_op)
 {
     int base_py_op = py_op & COMPARE_OP_MASK;
@@ -959,7 +959,7 @@ integer_cmp(CompilerState *state, Value *v1, Value *v2, int py_op)
 }
 
 DEFINEFN
-condition_code_t
+Condition
 integer_cmp_i(CompilerState *state, Value *v1, long value2, int py_op)
 {
     if (!Value_Compute(v1, state))
@@ -975,10 +975,10 @@ integer_cmp_i(CompilerState *state, Value *v1, long value2, int py_op)
 
 DEFINEFN
 Value *
-integer_conditional(CompilerState *state, condition_code_t cc, long immed_true,
+integer_conditional(CompilerState *state, Condition condition, long immed_true,
                     long immed_false)
 {
-    switch ((int)cc) {
+    switch ((int)condition) {
         case (int)CC_ALWAYS_FALSE:
             return Value_New(CompileTime_New(immed_false));
 
@@ -986,7 +986,7 @@ integer_conditional(CompilerState *state, condition_code_t cc, long immed_true,
             return Value_New(CompileTime_New(immed_true));
 
         default:
-            return BINARY_INSTR_COND(cc, immed_true, immed_false);
+            return BINARY_INSTR_COND(condition, immed_true, immed_false);
     }
 }
 

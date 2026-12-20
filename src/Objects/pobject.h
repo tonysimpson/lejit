@@ -80,7 +80,7 @@ PSY_INLINE void Psyco_AssertType(CompilerState* state, Value* value, PyTypeObjec
    so that only compile-time NULLs or run-time pointers from which we have
    not read anything yet can be NULL. Virtual-time pointers are assumed never
    to be NULL. */
-PSY_INLINE condition_code_t object_non_null(CompilerState* state, Value* v) {
+PSY_INLINE Condition object_non_null(CompilerState* state, Value* v) {
 	if (is_virtualtime(v->source) || v->array != NullArray)
 		return CC_ALWAYS_TRUE;
 	else

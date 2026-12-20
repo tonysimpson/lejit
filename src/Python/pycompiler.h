@@ -17,7 +17,7 @@
 
 /* the following known values have the SkFlagFixed set */
 #define DEF_CONSTANT(name)                                                    \
-  EXTERNVAR source_known_t psyco_sk##name;                                     \
+  EXTERNVAR KnownSource psyco_sk##name;                                     \
   PSY_INLINE Value *Value_##name(void) {                                  \
     sk_incref(&psyco_sk##name);                                                \
     return Value_New(CompileTime_NewSk(&psyco_sk##name));                      \
@@ -52,9 +52,9 @@ DEF_CONSTANT(NotImplemented) /* 'Py_NotImplemented' */
  * currently set at run-time". Use PycException_Fetch() to emit the actual
  * call to PyErr_Fetch().
  */
-EXTERNVAR source_virtual_t ERtPython; /* Exception raised by Python */
-EXTERNVAR source_virtual_t EReturn;   /* 'return' statement */
-EXTERNVAR source_virtual_t EInline;   /* inline a frame inside a parent frame */
+EXTERNVAR VirtualSource ERtPython; /* Exception raised by Python */
+EXTERNVAR VirtualSource EReturn;   /* 'return' statement */
+EXTERNVAR VirtualSource EInline;   /* inline a frame inside a parent frame */
 
 /* Check whether a pseudo-exception is currently set */
 PSY_INLINE bool PycException_Occurred(CompilerState *state) {
@@ -84,7 +84,7 @@ EXTERNFN void PycException_SetValue(CompilerState *state, PyObject *e, Value *v)
 /* checking for the Python class of an exception */
 EXTERNFN Value *PycException_Matches(CompilerState *state, PyObject *e);
 
-PSY_INLINE bool PycException_Is(CompilerState *state, source_virtual_t *sv) {
+PSY_INLINE bool PycException_Is(CompilerState *state, VirtualSource *sv) {
   return state->frame.exc->source == VirtualTime_New(sv);
 }
 PSY_INLINE bool PycException_IsPython(CompilerState *state) {
@@ -108,7 +108,7 @@ EXTERNFN void psyco_virtualize_exception(CompilerState *state);
    run-time value turns out to be in the given set.
 */
 EXTERNFN void PycException_Promote(CompilerState *state, Value *value,
-                                   c_promotion_t *promotion);
+                                   Promotion *promotion);
 
 /* A powerful function: it appears to return the value of the
    variable 'value', even if it is a run-time variable. Implemented
@@ -122,7 +122,7 @@ PSY_INLINE long psyco_atcompiletime(CompilerState *state, Value *value) {
     PycException_Promote(state, value, &psyco_nonfixed_promotion);
     return -1;
   } else {
-    source_known_t *sk = CompileTime_Get(value->source);
+    KnownSource *sk = CompileTime_Get(value->source);
     sk->refcount1_flags |= SkFlagFixed;
     return sk->value;
   }
@@ -136,7 +136,7 @@ PSY_INLINE PyObject *psyco_pyobj_atcompiletime(CompilerState *state, Value *valu
     PycException_Promote(state, value, &psyco_nonfixed_pyobj_promotion);
     return NULL;
   } else {
-    source_known_t *sk = CompileTime_Get(value->source);
+    KnownSource *sk = CompileTime_Get(value->source);
     sk->refcount1_flags |= SkFlagFixed;
     return (PyObject *)sk->value;
   }
@@ -231,9 +231,9 @@ EXTERNFN PyCFunction Psyco_DefineModuleC(PyObject *module, char *meth_name,
   Psyco_Meta3x(state, c_function, flags, arguments, (long)(a1), (long)(a2),       \
                (long)(a3))
 
-#define Psyco_flag_META1 (condition_code_t) Psyco_META1
-#define Psyco_flag_META2 (condition_code_t) Psyco_META2
-#define Psyco_flag_META3 (condition_code_t) Psyco_META3
+#define Psyco_flag_META1 (Condition) Psyco_META1
+#define Psyco_flag_META2 (Condition) Psyco_META2
+#define Psyco_flag_META3 (Condition) Psyco_META3
 
 EXTERNFN Value *Psyco_Meta1x(CompilerState *state, void *c_function, int flags,
                                const char *arguments, long a1);

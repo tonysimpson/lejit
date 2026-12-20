@@ -3,8 +3,8 @@
 #include "../vcompiler.h"
 
 DEFINEFN Value* v_mem_mov(CompilerState *state, Value *v, Value *base, Value *index, long offset, unsigned char scale, bool signed_) {
-    reg_t v_reg, base_reg, index_reg;
-    reg_t r;
+    Register v_reg, base_reg, index_reg;
+    Register r;
     long value = 0;
     long offset_or_address = (offset);
     unsigned char op_len = 0, b1 = 0, b2 = 0, b3 = 0;
@@ -18,7 +18,7 @@ DEFINEFN Value* v_mem_mov(CompilerState *state, Value *v, Value *base, Value *in
             return NULL;
         }
     }
-    
+
     BEGIN_CODE
     if (v == NULL) {
         NEED_FREE_REG_COND(v_reg, (v_reg != V_GET_REG(base) && v_reg != V_GET_REG(index)));
@@ -35,10 +35,10 @@ DEFINEFN Value* v_mem_mov(CompilerState *state, Value *v, Value *base, Value *in
         } else {
             v_reg = REG_NONE;
             value = V_CT_GET_VALUE(v);
-            /* 
-             * If the value is too big we need to load it into a 
+            /*
+             * If the value is too big we need to load it into a
              * register first, as x86_64 only allows 32bit signed
-             *  extended immediates 
+             *  extended immediates
              */
             if(((signed_) && ((value < 0) || (value >= 2147483648))) || (!(signed_) && !FITS_IN_32BITS(value))) {
                 v_reg = REG_TRANSIENT_1;

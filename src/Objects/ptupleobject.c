@@ -4,7 +4,7 @@
  /***************************************************************/
   /***   Virtual tuples                                        ***/
 
-static source_virtual_t psyco_computed_tuple;
+static VirtualSource psyco_computed_tuple;
 
 #if ALL_CHECKS
 static void check_ituple(Value* v)
@@ -22,7 +22,7 @@ static bool compute_tuple(CompilerState* state, Value* v)
 	int i, tuple_end;
 	check_ituple(v);
 	tuple_end = v->array->count;
-	
+
 	/* check whether all tuple objects are constant */
 	for (i=iTUPLE_OB_ITEM; i<tuple_end; i++) {
 		Value* item = v->array->items[i];
@@ -31,7 +31,7 @@ static bool compute_tuple(CompilerState* state, Value* v)
 	}
 	if (i == tuple_end) {
 		/* yes -- let's build a constant compile-time tuple */
-		source_known_t* sk;
+		KnownSource* sk;
 		PyObject* constant = PyTuple_New(tuple_end - iTUPLE_OB_ITEM);
 		if (constant == NULL)
 			OUT_OF_MEMORY();
@@ -42,7 +42,7 @@ static bool compute_tuple(CompilerState* state, Value* v)
 			Py_INCREF(obj);
 			PyTuple_SET_ITEM(constant, i-iTUPLE_OB_ITEM, obj);
 		}
-		
+
 		/* move the resulting non-virtual Python object back into 'v' */
 		sk = sk_new((long) constant, SkFlagPyObj);
 		v->source = CompileTime_NewSk(sk);
@@ -84,7 +84,7 @@ static PyObject* direct_compute_tuple(Value* v, char* data)
 	result = PyTuple_New(tuple_end - iTUPLE_OB_ITEM);
 	if (result == NULL)
 		return NULL;
-	
+
 	for (i=iTUPLE_OB_ITEM; i<tuple_end; i++) {
 		PyObject* obj = direct_xobj_value(v->array->items[i], data);
 		if (obj == NULL) {
@@ -140,7 +140,7 @@ int PsycoTuple_Load(Value* tuple)
 		for (i=0; i<size; i++) {
 			if (PsycoTuple_GET_ITEM(tuple, i) == NULL) {
 				PyObject* item = PyTuple_GET_ITEM(o, i);
-				source_known_t* sk = sk_new((long) item,
+				KnownSource* sk = sk_new((long) item,
 							    SkFlagPyObj);
 				Py_INCREF(item);
 				PsycoTuple_GET_ITEM(tuple, i) =
@@ -158,7 +158,7 @@ Value* PsycoTuple_Concat(CompilerState* state, Value* v1, Value* v2)
 {
 	Value* result;
 	int len1, len2;
-	
+
 	if (Psyco_VerifyType(state, v1, &PyTuple_Type) != true)
 		return NULL;
 	switch (Psyco_VerifyType(state, v2, &PyTuple_Type)) {
@@ -172,7 +172,7 @@ Value* PsycoTuple_Concat(CompilerState* state, Value* v1, Value* v2)
 	default:
 		return NULL;
 	}
-	
+
 	/* XXX a "virtual tuple concatenation" would be cool */
 	len1 = PsycoTuple_Load(v1);  /* -1 if unknown */
 	if (len1 == 0) {
@@ -220,18 +220,18 @@ Value* PsycoTuple_Concat(CompilerState* state, Value* v1, Value* v2)
 
 static Value* ptuple_item(CompilerState* state, Value* a, Value* i)
 {
-	condition_code_t cc;
+	Condition condition;
 	Value* vlen;
 
 	vlen = psyco_get_const(state, a, FIX_size);
 	if (vlen == NULL)
 		return NULL;
-	
-	cc = integer_cmp(state, i, vlen, Py_GE|COMPARE_UNSIGNED);
-	if (cc == CC_ERROR)
+
+	condition = integer_cmp(state, i, vlen, Py_GE|COMPARE_UNSIGNED);
+	if (condition == CC_ERROR)
 		return NULL;
 
-	if (runtime_condition_f(state, cc)) {
+	if (runtime_condition_f(state, condition)) {
 		PycException_SetString(state, PyExc_IndexError,
 				       "tuple index out of range");
 		return NULL;

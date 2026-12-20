@@ -3,13 +3,13 @@
 #include "../processor.h"
 #include "iencoding.h"
 
-typedef PyObject *(*glue_run_code_fn)(code_t *code_target, long *stack_end,
+typedef PyObject *(*glue_run_code_func)(MachineCode *code_target, long *stack_end,
                                       long *initial_stack,
                                       PyThreadState *tstate);
 
-static glue_run_code_fn glue_run_code_aligned;
+static glue_run_code_func glue_run_code_aligned;
 
-static glue_run_code_fn glue_run_code_unaligned;
+static glue_run_code_func glue_run_code_unaligned;
 
 static void write_glue_run_code_fn(CompilerState *state, bool aligned) {
   BEGIN_CODE
@@ -82,14 +82,14 @@ void write_psyco_int_mul_ovf(CompilerState *state) {
 
 INITIALIZATIONFN
 void psyco_processor_init(void) {
-  code_t *limit;
+  MachineCode *limit;
   CodeBufferObject *codebuf = psyco_new_code_buffer(NULL, NULL, &limit);
   CompilerState *state = CompilerState_New(0);
   state->code = codebuf->codestart;
   state->codelimit = limit;
-  glue_run_code_aligned = (glue_run_code_fn)state->code;
+  glue_run_code_aligned = (glue_run_code_func)state->code;
   write_glue_run_code_fn(state, true);
-  glue_run_code_unaligned = (glue_run_code_fn)state->code;
+  glue_run_code_unaligned = (glue_run_code_func)state->code;
   write_glue_run_code_fn(state, false);
   psyco_int_mul_ovf = (psyco_int_mul_ovf_fn)state->code;
   write_psyco_int_mul_ovf(state);

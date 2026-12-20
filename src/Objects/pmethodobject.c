@@ -40,7 +40,7 @@ static PyObject *direct_compute_cfunction(Value *methobj, char *data) {
   return result;
 }
 
-DEFINEVAR source_virtual_t psyco_computed_cfunction;
+DEFINEVAR VirtualSource psyco_computed_cfunction;
 
 /***************************************************************/
 /*** C method objects meta-implementation                    ***/

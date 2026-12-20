@@ -26,7 +26,7 @@
 struct CompilerSnapshot_s {
   union {
     int stack_depth;
-    struct respawn_s* respawning;
+    struct Respawn_s* respawning;
   };
   Source* values;     /* compact pseudo-code copy */
   PROCESSOR_SNAPSHOT_FIELDS
@@ -57,31 +57,31 @@ PSY_INLINE int get_stack_depth(CompilerSnapshot* snapshot) {
 }
 
 /* psyco_compatible():
-   search in the given global_entries_t for a match to the live CompilerState.
-   Return NULL if no match is found, or a vcompatible_t structure otherwise.
+   search in the given CompiledVersions for a match to the live CompilerState.
+   Return NULL if no match is found, or a Match structure otherwise.
    The returned 'diff' is an array of the 'Value*' of 'state' which are
    compile-time but should be un-promoted to run-time. In particular, the
    array is empty (==NullArray) if an exact match is found.
 
-   The current implementation is not re-entrent. The returned vcompatible_t
+   The current implementation is not re-entrent. The returned Match
    structure must be released by psyco_stabilize() or one of the psyco_unify
    functions below, before another call to psyco_compatible() can be made.
 */
 typedef struct {
   CodeBufferObject* matching;   /* best match */
   ValueArray* diff;          /* array of differences */
-} vcompatible_t;
-EXTERNFN vcompatible_t* psyco_compatible(CompilerState* state,
-                                         global_entries_t* pattern);
+} Match;
+EXTERNFN Match* psyco_compatible(CompilerState* state,
+                                         CompiledVersions* pattern);
 
-EXTERNFN void psyco_stabilize(vcompatible_t* lastmatch);
+EXTERNFN void psyco_stabilize(Match* lastmatch);
 
 
 /*****************************************************************/
- /***   "Global Entries"                                        ***/
+ /***   Compiled versions                                       ***/
 
-/* global entry points for the compiler. One global entry point holds a list
-   of already-compiled code buffers corresponding to the various states
+/* The compiled versions of one place in the bytecode: a list of
+   already-compiled code buffers corresponding to the various states
    in which the compiler has already be seen at this point. See
    psyco_compatible().
 
@@ -90,7 +90,7 @@ EXTERNFN void psyco_stabilize(vcompatible_t* lastmatch);
    (the main entry point is spec_main_loop, the start of the main loop).
    When coming back to this entry point later, the list let us determine
    whether we already encountered the same state.
-   
+
    The details of this structure are private.
    XXX implemented as a list object holding CodeBufferObjects in no
    XXX particular order. Must be optimized for reasonably fast searches
@@ -99,32 +99,32 @@ EXTERNFN void psyco_stabilize(vcompatible_t* lastmatch);
    The list starts with PyLongObjects whose numbers tell which local variables
    may safely be deleted at that point.
 */
-struct global_entries_s {
+struct CompiledVersions_s {
 	PyObject* fatlist;      /* list of PyLongObjects then CodeBufferObjects */
 };
 
-/* initialize a global_entries_t structure */
-PSY_INLINE void psyco_ge_init(global_entries_t* ge) {
-	ge->fatlist = PyList_New(0);
-	if (ge->fatlist == NULL)
+/* initialize a CompiledVersions structure */
+PSY_INLINE void CompiledVersions_Init(CompiledVersions* versions) {
+	versions->fatlist = PyList_New(0);
+	if (versions->fatlist == NULL)
 		OUT_OF_MEMORY();
 }
 
 /* register the code buffer; it will be found by future calls to
    psyco_compatible(). */
-PSY_INLINE int register_codebuf(global_entries_t* ge, CodeBufferObject* codebuf) {
-	return PyList_Append(ge->fatlist, (PyObject*) codebuf);
+PSY_INLINE int CompiledVersions_Add(CompiledVersions* versions, CodeBufferObject* codebuf) {
+	return PyList_Append(versions->fatlist, (PyObject*) codebuf);
 }
 
 /* for mergepoints.c */
-PSY_INLINE void psyco_ge_unused_var(global_entries_t* ge, int num)
+PSY_INLINE void CompiledVersions_AddUnusedVar(CompiledVersions* versions, int num)
 {
 	PyObject* o = PyLong_FromLong(num);
-	if (o == NULL || PyList_Append(ge->fatlist, o))
+	if (o == NULL || PyList_Append(versions->fatlist, o))
 		OUT_OF_MEMORY();
 }
 
-EXTERNFN void psyco_delete_unused_vars(CompilerState* state, global_entries_t* ge);
+EXTERNFN void psyco_delete_unused_vars(CompilerState* state, CompiledVersions* versions);
 
 
 /*****************************************************************/
@@ -140,7 +140,7 @@ EXTERNFN void psyco_delete_unused_vars(CompilerState* state, global_entries_t* g
    undefined (but not NULL).
    'state' and 'lastmatch' are released.
 */
-EXTERNFN code_t* psyco_unify(CompilerState* state, vcompatible_t* lastmatch,
+EXTERNFN MachineCode* psyco_unify(CompilerState* state, Match* lastmatch,
                              CodeBufferObject** target);
 
 /* Simplified interface to psyco_unify() without using a previously
@@ -150,7 +150,7 @@ EXTERNFN code_t* psyco_unify(CompilerState* state, vcompatible_t* lastmatch,
    'lastmatch->matching'.
 */
 EXTERNFN CodeBufferObject* psyco_unify_code(CompilerState* state,
-                                            vcompatible_t* lastmatch);
+                                            Match* lastmatch);
 
 /* To "simplify" recursively a ValueArray. The simplification done
    is to replace run-time values inside a sub-array of a non-virtual
@@ -183,7 +183,7 @@ PSY_INLINE bool psyco_forking(CompilerState* state, ValueArray* array) {
    given entry point.
    Note: Releases 'state'.
 */
-EXTERNFN code_t* psyco_finish_promotion(CompilerState* state, Value* fix,
+EXTERNFN MachineCode* psyco_finish_promotion(CompilerState* state, Value* fix,
                                         int pflags);
 
 
@@ -199,12 +199,12 @@ EXTERNFN void psyco_unfix(CompilerState* state, Value* value);
 
 /* internal use */
 EXTERNFN void* psyco_prepare_respawn_ex(CompilerState* state,
-                                        condition_code_t jmpcondition,
+                                        Condition jmpcondition,
                                         void* fn, size_t extrasize);
 EXTERNFN bool psyco_prepare_respawn(CompilerState* state,
-                                    condition_code_t jmpcondition);
-EXTERNFN code_t* psyco_do_respawn(void* arg, int extrasize);
-EXTERNFN code_t* psyco_dont_respawn(void* arg, int extrasize);
+                                    Condition jmpcondition);
+EXTERNFN MachineCode* psyco_do_respawn(void* arg, int extrasize);
+EXTERNFN MachineCode* psyco_dont_respawn(void* arg, int extrasize);
 EXTERNFN void psyco_respawn_detected(CompilerState* state);
 #define detect_respawn_ex(state)  (!++(state)->respawn_cnt)
 PSY_INLINE bool detect_respawn(CompilerState* state) {
@@ -223,13 +223,13 @@ PSY_INLINE bool is_respawning(CompilerState* state) { return state->respawn_cnt 
    respawns if needed. 'cond' may be CC_ALWAYS_xxx or a real processor flag.
    runtime_condition_f() assumes the outcome is generally false,
    runtime_condition_t() assumes the outcome is generally true. */
-PSY_INLINE bool runtime_condition_f(CompilerState* state, condition_code_t cond) {
+PSY_INLINE bool runtime_condition_f(CompilerState* state, Condition cond) {
 	extra_assert(cond != CC_ERROR);
 	if (cond == CC_ALWAYS_FALSE) return false;
 	if (cond == CC_ALWAYS_TRUE) return true;
         return psyco_prepare_respawn(state, cond);
 }
-PSY_INLINE bool runtime_condition_t(CompilerState* state, condition_code_t cond) {
+PSY_INLINE bool runtime_condition_t(CompilerState* state, Condition cond) {
 	extra_assert(cond != CC_ERROR);
 	if (cond == CC_ALWAYS_TRUE) return true;
 	if (cond == CC_ALWAYS_FALSE) return false;

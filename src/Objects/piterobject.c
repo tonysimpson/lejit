@@ -119,7 +119,7 @@ static bool compute_seqiter(CompilerState* state, Value* v)
 	return true;
 }
 
-DEFINEVAR source_virtual_t psyco_computed_seqiter;
+DEFINEVAR VirtualSource psyco_computed_seqiter;
 
 
 INITIALIZATIONFN

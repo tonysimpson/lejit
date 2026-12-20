@@ -117,7 +117,7 @@ static PyObject *direct_compute_float(Value *floatobj, char *data) {
   return PyFloat_FromDouble(value);
 }
 
-DEFINEVAR source_virtual_t psyco_computed_float;
+DEFINEVAR VirtualSource psyco_computed_float;
 
 /***************************************************************/
 /*** float objects meta-implementation                       ***/

@@ -21,7 +21,7 @@ PSY_INLINE bool psyco_incref_v(CompilerState* state, Value* v)
 PSY_INLINE void psyco_decref_v(CompilerState* state, Value* v)
 {
   switch (gettime(v->source)) {
-    
+
   case RunTime:
     psyco_decref_rt(state, v);
     break;

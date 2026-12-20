@@ -18,10 +18,10 @@
    whose header is given in dispatcher.h.
    Conversely, dispatcher.c implements the following function
    which is declared here because it is really internal: */
-typedef void (*find_runtime_fn) (Value* a, RunTimeSource bsource, void* extra);
+typedef void (*find_runtime_func) (Value* a, RunTimeSource bsource, void* extra);
 EXTERNFN void CompilerSnapshot_FindRuntimes(CompilerSnapshot* snapshot,
                                             ValueArray* aa,
-                                            find_runtime_fn callback,
+                                            find_runtime_func callback,
                                             void* extra);
 
 
@@ -35,7 +35,7 @@ EXTERNFN void CompilerSnapshot_FindRuntimes(CompilerSnapshot* snapshot,
 
 #if PROMOTION_FAST_COMMON_CASE
                                        /* for FIX_JUMP_IF_EQUAL() */
-#  define INTERNAL_PROMOTION_FIELDS    code_t* jump_if_equal_code;
+#  define INTERNAL_PROMOTION_FIELDS    MachineCode* jump_if_equal_code;
 #else
 #  define INTERNAL_PROMOTION_FIELDS    /* nothing */
 #endif
@@ -43,24 +43,24 @@ EXTERNFN void CompilerSnapshot_FindRuntimes(CompilerSnapshot* snapshot,
 struct ipromotion_s {
   INTERNAL_PROMOTION_FIELDS
   /* more stuff follows, this structure is only the head of what
-     dispatch.c defines as rt_promotion_t */
+     dispatch.c defines as RuntimePromotion */
 };
 
 
-#define UPDATABLE_JUMP_IF_EQUALS(rg, value, target) do {\
+#define UPDATABLE_JUMP_IF_EQUALS(reg, value, target) do {\
     MOV_R_UI(REG_TRANSIENT_1, value);\
-    CMP_R_R(rg, REG_TRANSIENT_1);\
+    CMP_R_R(reg, REG_TRANSIENT_1);\
     JMP_CC_UI32(CC_E, (long)(target));\
 } while (0)
 
 
-PSY_INLINE code_t* fix_fast_common_case(void* fs, long value,
-                                    code_t* codeptr)
+PSY_INLINE MachineCode* fix_fast_common_case(void* fs, long value,
+                                    MachineCode* codeptr)
 {
 #if PROMOTION_FAST_COMMON_CASE
 #undef ONLY_UPDATING
 #define ONLY_UPDATING 1
-  code_t *code = ((struct ipromotion_s*)fs)->jump_if_equal_code;
+  MachineCode *code = ((struct ipromotion_s*)fs)->jump_if_equal_code;
   UPDATABLE_JUMP_IF_EQUALS(0, value, codeptr);
 #undef ONLY_UPDATING
 #define ONLY_UPDATING 0
@@ -75,7 +75,7 @@ PSY_INLINE void* ipromotion_finish(CompilerState* state, Value* fix, void* do_pr
   struct ipromotion_s* fs;
 
 #if PROMOTION_FAST_COMMON_CASE
-  code_t *start_jump, *end_jump;
+  MachineCode *start_jump, *end_jump;
   BEGIN_CODE
   NEED_CC();
   RUNTIME_VALUE_IN_REG(fix);
@@ -106,8 +106,8 @@ PSY_INLINE void* ipromotion_finish(CompilerState* state, Value* fix, void* do_pr
 /***************************************************************/
  /***   Misc.                                                 ***/
 
-PSY_INLINE void* conditional_jump_to(CompilerState* state, code_t* target,
-                                 condition_code_t condition)
+PSY_INLINE void* conditional_jump_to(CompilerState* state, MachineCode* target,
+                                 Condition condition)
 {
   BEGIN_CODE
   switch (condition) {
@@ -123,26 +123,26 @@ PSY_INLINE void* conditional_jump_to(CompilerState* state, code_t* target,
   return state->code;
 }
 
-PSY_INLINE void change_cond_jump_target(void* tag, code_t* newtarget)
+PSY_INLINE void change_cond_jump_target(void* tag, MachineCode* newtarget)
 {
-  code_t* code = (code_t*) tag;
+  MachineCode* code = (MachineCode*) tag;
   /* safety check: do not write a JMP whose target is itself...
      would make an endless loop */
   psyco_assert(newtarget != code-5 && newtarget != code-6);
   CHANGE_JUMP_TO(newtarget);
 }
 
-PSY_INLINE code_t* resume_after_cond_jump(void* tag)
+PSY_INLINE MachineCode* resume_after_cond_jump(void* tag)
 {
-  return (code_t*) tag;
+  return (MachineCode*) tag;
 }
 
 /* reserve a small buffer of code behind state->code in which conditional
    code can be stored.  See make_code_conditional(). */
 PSY_INLINE void* setup_conditional_code_bounds(CompilerState* state, CompilerState* branch_state,
-                                           condition_code_t condition)
+                                           Condition condition)
 {
-  code_t* code2 = state->code + SIZE_OF_SHORT_CONDITIONAL_JUMP;
+  MachineCode* code2 = state->code + SIZE_OF_SHORT_CONDITIONAL_JUMP;
   branch_state->code = code2;
   branch_state->codelimit = code2 + RANGE_OF_SHORT_CONDITIONAL_JUMP;
   return NULL;
@@ -150,11 +150,11 @@ PSY_INLINE void* setup_conditional_code_bounds(CompilerState* state, CompilerSta
 
 /* mark a small buffer reserved by setup_conditional_code_bounds() to be
    only executed if 'condition' holds. */
-PSY_INLINE void make_code_conditional(CompilerState* state, code_t* codeend,
-                                  condition_code_t condition, void* extra)
+PSY_INLINE void make_code_conditional(CompilerState* state, MachineCode* codeend,
+                                  Condition condition, void* extra)
 {
-  code_t* target;
-  code_t* code2 = state->code + SIZE_OF_SHORT_CONDITIONAL_JUMP;
+  MachineCode* target;
+  MachineCode* code2 = state->code + SIZE_OF_SHORT_CONDITIONAL_JUMP;
   extra_assert(code2 <= codeend &&
                codeend <= code2 + RANGE_OF_SHORT_CONDITIONAL_JUMP);
   BEGIN_CODE

@@ -14,16 +14,16 @@ typedef struct {
   enum { NO_VALUE, KNOWN_WHEN_COMPILING, IN_REGISTER } place;
   int reg;
   long value;
-} test_value_t;
+} TestValue;
 
 typedef struct {
   CompilerState *state;
   CodeBufferObject *codebuf;
-} test_code_t;
+} TestCode;
 
-static test_code_t begin_code(void) {
-  test_code_t test;
-  code_t *limit;
+static TestCode begin_code(void) {
+  TestCode test;
+  MachineCode *limit;
   test.state = CompilerState_New(0);
   INIT_PROCESSOR_STATE(test.state);
   test.state->stack_depth = sizeof(long); /* the return address */
@@ -33,7 +33,7 @@ static test_code_t begin_code(void) {
   return test;
 }
 
-static Value *new_value(CompilerState *state, test_value_t value) {
+static Value *new_value(CompilerState *state, TestValue value) {
   Value *result;
   if (value.place == NO_VALUE)
     return NULL;
@@ -47,7 +47,7 @@ static Value *new_value(CompilerState *state, test_value_t value) {
   return result;
 }
 
-static long run_code(test_code_t test, Value *result) {
+static long run_code(TestCode test, Value *result) {
   long returned;
   function_return(test.state, result ? result->source : SOURCE_DUMMY,
                   sizeof(long));
@@ -64,19 +64,19 @@ Py_EXPORTED_SYMBOL void test_init(void) {
   initialize_processor_files();
 }
 
-Py_EXPORTED_SYMBOL long test_load(test_value_t base, test_value_t index,
+Py_EXPORTED_SYMBOL long test_load(TestValue base, TestValue index,
                                   long offset, int scale, bool is_signed) {
-  test_code_t test = begin_code();
+  TestCode test = begin_code();
   Value *vbase = new_value(test.state, base);
   Value *vindex = new_value(test.state, index);
   return run_code(test, v_mem_mov(test.state, NULL, vbase, vindex, offset, scale,
                                   is_signed));
 }
 
-Py_EXPORTED_SYMBOL void test_store(test_value_t value, test_value_t base,
-                                   test_value_t index, long offset, int scale,
+Py_EXPORTED_SYMBOL void test_store(TestValue value, TestValue base,
+                                   TestValue index, long offset, int scale,
                                    bool is_signed) {
-  test_code_t test = begin_code();
+  TestCode test = begin_code();
   Value *vvalue = new_value(test.state, value);
   Value *vbase = new_value(test.state, base);
   Value *vindex = new_value(test.state, index);
@@ -87,17 +87,17 @@ Py_EXPORTED_SYMBOL void test_store(test_value_t value, test_value_t base,
 /* Returns whether 'value' is zero, by jumping back over 'distance' bytes if it
    is. The jump is written first and made conditional afterwards. */
 Py_EXPORTED_SYMBOL bool test_make_code_conditional(long value, int distance) {
-  test_code_t test = begin_code();
+  TestCode test = begin_code();
   CompilerState *state = test.state;
   CompilerState jump = *state;
   Value *vvalue;
-  code_t *is_zero = state->code;
-  condition_code_t condition;
+  MachineCode *is_zero = state->code;
+  Condition condition;
   function_return(state, CompileTime_New(true), sizeof(long));
 
   test.codebuf->codestart = state->code = is_zero + distance;
   state->stack_depth = sizeof(long);
-  vvalue = new_value(state, (test_value_t){IN_REGISTER, 0, value});
+  vvalue = new_value(state, (TestValue){IN_REGISTER, 0, value});
   condition = integer_cmp_i(state, vvalue, 0, Py_EQ);
   setup_conditional_code_bounds(state, &jump, condition);
   conditional_jump_to(&jump, is_zero, CC_ALWAYS_TRUE);

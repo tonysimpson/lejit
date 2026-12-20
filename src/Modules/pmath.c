@@ -1,7 +1,7 @@
-/* 
- * Psyco version of python math module, mathmodule.c 
+/*
+ * Psyco version of python math module, mathmodule.c
  *
- * TODO: 
+ * TODO:
  * - raise python exceptions on math errors (domain error etc)
  * - implement:
  *   - frexp()
@@ -19,9 +19,9 @@
                            in the back-end */
 
 #include <math.h>
-/* 
- * This is almost but not quite the same as the 
- * version in pfloatobject.c. The error handling 
+/*
+ * This is almost but not quite the same as the
+ * version in pfloatobject.c. The error handling
  * on invalid args is different
  */
 #define PMATH_CONVERT_TO_DOUBLE(vobj, v)			\

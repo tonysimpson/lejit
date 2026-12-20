@@ -36,7 +36,7 @@ Value *PsycoLong_FromLong(CompilerState *state, Value *v) {
   return result;
 }
 
-DEFINEFN 
+DEFINEFN
 Value *PsycoLong_FROM_LONG(CompilerState *state, Value *v) {
   Value *result = PsycoLong_FromLong(state, v);
   if(result != NULL) {

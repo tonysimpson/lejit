@@ -153,7 +153,7 @@ int psyco_pyobj_atcompiletime_mega(CompilerState *state, Value *value,
     PycException_Promote(state, value, &psyco_nonfixed_pyobj_promotion_mega);
     return -1;
   } else {
-    source_known_t *sk = CompileTime_Get(value->source);
+    KnownSource *sk = CompileTime_Get(value->source);
     sk->refcount1_flags |= SkFlagFixed;
     *out = (PyObject *)sk->value;
     return 1;
@@ -180,9 +180,9 @@ void CompilerFrame_Build(CompilerState *state, PyObject *merge_points) {
 /*****************************************************************/
 /***   Compile-time Pseudo exceptions                          ***/
 
-DEFINEVAR source_virtual_t ERtPython; /* Exception raised by Python */
-DEFINEVAR source_virtual_t EReturn;   /* 'return' statement */
-DEFINEVAR source_virtual_t EInline;   /* request to inline a function */
+DEFINEVAR VirtualSource ERtPython; /* Exception raised by Python */
+DEFINEVAR VirtualSource EReturn;   /* 'return' statement */
+DEFINEVAR VirtualSource EInline;   /* request to inline a function */
 
 DEFINEFN
 void PycException_SetString(CompilerState *state, PyObject *e, const char *text) {
@@ -206,7 +206,7 @@ void PycException_SetValue(CompilerState *state, PyObject *e, Value *v) {
 
 DEFINEFN
 void PycException_Promote(CompilerState *state, Value *value,
-                          c_promotion_t *promotion) {
+                          Promotion *promotion) {
   Value_Incref(value);
   PycException_Raise(state, Value_New(VirtualTime_New(&promotion->header)), value);
 }
@@ -319,12 +319,12 @@ PSY_INLINE void PsycoTraceBack_Here(CompilerState *state, int lasti) {
 /***                      Initialization                       ***/
 /***************************************************************/
 
-DEFINEVAR source_known_t psyco_skZero;     /* known value 0 */
-DEFINEVAR source_known_t psyco_skOne;      /* known value 1 */
-DEFINEVAR source_known_t psyco_skNone;     /* known value 'Py_None' */
-DEFINEVAR source_known_t psyco_skFalse; /* known value 'Py_False' */
-DEFINEVAR source_known_t psyco_skTrue;  /* known value 'Py_True' */
-DEFINEVAR source_known_t psyco_skNotImplemented;
+DEFINEVAR KnownSource psyco_skZero;     /* known value 0 */
+DEFINEVAR KnownSource psyco_skOne;      /* known value 1 */
+DEFINEVAR KnownSource psyco_skNone;     /* known value 'Py_None' */
+DEFINEVAR KnownSource psyco_skFalse; /* known value 'Py_False' */
+DEFINEVAR KnownSource psyco_skTrue;  /* known value 'Py_True' */
+DEFINEVAR KnownSource psyco_skNotImplemented;
 
 static PyObject *s_builtin_object; /* intern string '__builtins__' */
 
@@ -596,7 +596,7 @@ static Value *(*const binary_ops[])(CompilerState *, Value *, Value *) = {
 /***                         Main loop                         ***/
 /***************************************************************/
 
-static code_t *exit_function(CompilerState *state) {
+static MachineCode *exit_function(CompilerState *state) {
   Value **locals_plus;
   Value **pp;
   Source retsource;
@@ -642,7 +642,7 @@ static code_t *exit_function(CompilerState *state) {
    it is done */
 /* When a conditional jump jumps. True and False are tested by pointer, as the
    value is always a bool. */
-static condition_code_t jump_condition(CompilerState *state, int opcode,
+static Condition jump_condition(CompilerState *state, int opcode,
                                        Value *value) {
   switch (opcode) {
   case POP_JUMP_IF_FALSE:
@@ -657,11 +657,11 @@ static condition_code_t jump_condition(CompilerState *state, int opcode,
 }
 
 DEFINEFN
-code_t *psyco_pycompiler_mainloop(CompilerState *state) {
+MachineCode *psyco_pycompiler_mainloop(CompilerState *state) {
   /* 'stack_a' is the Python stack base pointer */
   Value **stack_a = state->values.items + state->frame.stack_base;
-  instruction_t instr;
-  code_t *code1;
+  Instruction instr;
+  MachineCode *code1;
   int saved_rec_limit;
 
   /* save and restore the current Python exception throughout compilation */
@@ -682,10 +682,10 @@ code_t *psyco_pycompiler_mainloop(CompilerState *state) {
     /* 'co' is the code object we are interpreting/compiling */
     PyCodeObject *co = state->frame.co;
     const unsigned char *bytecode = get_bytecode(co);
-    condition_code_t cc;
+    Condition condition;
     /* 'next_instr' is the position in the byte-code of the next instr */
     int next_instr = state->frame.next_instr;
-    mergepoint_t *mp =
+    MergePoint *mp =
         psyco_next_merge_point(state->frame.merge_points, next_instr + 1);
 
     /* main loop */
@@ -767,10 +767,10 @@ code_t *psyco_pycompiler_mainloop(CompilerState *state) {
 
       case UNARY_NOT: {
         /* the value is always a bool */
-        cc = integer_cmp_i(state, TOP(), (long)Py_False, Py_EQ);
-        if (cc == CC_ERROR)
+        condition = integer_cmp_i(state, TOP(), (long)Py_False, Py_EQ);
+        if (condition == CC_ERROR)
           break;
-        Value *result = PsycoBool_FromCondition(state, cc);
+        Value *result = PsycoBool_FromCondition(state, condition);
         POP_DECREF();
         PUSH(result);
         goto fine;
@@ -884,10 +884,10 @@ code_t *psyco_pycompiler_mainloop(CompilerState *state) {
               break;
 
             /* check the size */
-            cc = integer_cmp_i(state, size, instr.oparg, Py_NE);
-            if (cc == CC_ERROR)
+            condition = integer_cmp_i(state, size, instr.oparg, Py_NE);
+            if (condition == CC_ERROR)
               break;
-            if (runtime_condition_f(state, cc))
+            if (runtime_condition_f(state, condition))
               goto unpack; /* raises the error */
 
             /* make sure the tuple data is loaded */
@@ -1197,10 +1197,10 @@ code_t *psyco_pycompiler_mainloop(CompilerState *state) {
 
       case IS_OP: {
         int op = instr.oparg ? Py_NE : Py_EQ;
-        cc = integer_cmp(state, NTOP(2), NTOP(1), op);
-        if (cc == CC_ERROR)
+        condition = integer_cmp(state, NTOP(2), NTOP(1), op);
+        if (condition == CC_ERROR)
           break;
-        Value *result = PsycoBool_FromCondition(state, cc);
+        Value *result = PsycoBool_FromCondition(state, condition);
         POP_DECREF();
         POP_DECREF();
         PUSH(result);
@@ -1208,13 +1208,13 @@ code_t *psyco_pycompiler_mainloop(CompilerState *state) {
       }
 
       case CONTAINS_OP: {
-        cc = integer_NON_NULL(state,
+        condition = integer_NON_NULL(state,
                               PsycoSequence_Contains(state, NTOP(1), NTOP(2)));
-        if (cc == CC_ERROR)
+        if (condition == CC_ERROR)
           break;
         if (instr.oparg) /* not in */
-          cc = INVERT_CC(cc);
-        Value *result = PsycoBool_FromCondition(state, cc);
+          condition = INVERT_CC(condition);
+        Value *result = PsycoBool_FromCondition(state, condition);
         POP_DECREF();
         POP_DECREF();
         PUSH(result);
@@ -1277,10 +1277,10 @@ code_t *psyco_pycompiler_mainloop(CompilerState *state) {
            interpreter's, because we generally do not know the
            value being tested. So we must be prepared to
            have to compile the two possible paths. */
-        cc = jump_condition(state, instr.opcode, TOP());
-        if (cc == CC_ERROR)
+        condition = jump_condition(state, instr.opcode, TOP());
+        if (condition == CC_ERROR)
           break;
-        if ((int)cc < CC_TOTAL) {
+        if ((int)condition < CC_TOTAL) {
           /* compile the beginning of the "if true" path */
           int current_instr = next_instr;
           next_instr = jump_target(instr);
@@ -1288,9 +1288,9 @@ code_t *psyco_pycompiler_mainloop(CompilerState *state) {
           next_instr |= NEXT_INSTR_POP;
           SAVE_NEXT_INSTR(next_instr);
           psyco_compile_cond(
-              state, psyco_exact_merge_point(state->frame.merge_points, next_instr), cc);
+              state, psyco_exact_merge_point(state->frame.merge_points, next_instr), condition);
           next_instr = current_instr;
-        } else if (cc == CC_ALWAYS_TRUE) {
+        } else if (condition == CC_ALWAYS_TRUE) {
           next_instr = jump_target(instr); /* always jump */
           /* this is the case where we jump */
           POP_DECREF();
@@ -1472,7 +1472,7 @@ code_t *psyco_pycompiler_mainloop(CompilerState *state) {
         if (!psyco_limit_nested_weight(state, &state->values, NWI_NORMAL,
                                        NESTED_WEIGHT_END))
           break;
-        psyco_delete_unused_vars(state, &mp->entries);
+        psyco_delete_unused_vars(state, &mp->versions);
         code1 = psyco_compile(state, mp, true);
         if (code1 != NULL)
           goto finished;
@@ -1487,8 +1487,8 @@ code_t *psyco_pycompiler_mainloop(CompilerState *state) {
        causing the exception is restarted. */
     if (is_virtualtime(state->frame.exc->source) &&
         psyco_vsource_is_promotion(state->frame.exc->source)) {
-      c_promotion_t *promotion =
-          (c_promotion_t *)VirtualTime_Get(state->frame.exc->source);
+      Promotion *promotion =
+          (Promotion *)VirtualTime_Get(state->frame.exc->source);
       Value *promote_me = state->frame.val;
       /* NOTE: we assume that 'promote_me' is a member of the
          'state->values' arrays, so that we can safely DECREF it
