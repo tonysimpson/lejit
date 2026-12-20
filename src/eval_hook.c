@@ -4,8 +4,19 @@
 
 static _PyFrameEvalFunction original_eval_frame = NULL;
 
-static PyObject *LeCode_Run(PyObject *codebuf, _PyInterpreterFrame *frame) {
-  Py_FatalError("LeJIT can't run compiled code on Python 3.15 yet");
+static PyObject *LeCode_Run(PyThreadState *tstate, CodeBufferObject *codebuf,
+                            _PyInterpreterFrame *frame) {
+  int argc = RUN_ARGC(codebuf);
+  PyObject *args[argc];
+  PyObject *result;
+  /* the frame keeps its references, the compiled code borrows them */
+  for (int i = 0; i < argc; i++)
+    args[i] = PyStackRef_AsPyObjectBorrow(frame->localsplus[i]);
+  result = psyco_processor_run(codebuf, (long *)args);
+  psyco_trash_object(NULL); /* free any trashed object now */
+  /* Python expects us to clean up the frame, as its own eval function does */
+  _PyEval_FrameClearAndPop(tstate, frame);
+  return result;
 }
 
 #define DEFAULT_RECURSION 10
@@ -35,7 +46,9 @@ static PyObject *LeEval_EvalFrame(PyThreadState *tstate,
       }
       if (entry_point != Py_None &&
           PyTuple_GET_ITEM(entry_point, 1) == frame->f_globals) {
-        return LeCode_Run(PyTuple_GET_ITEM(entry_point, 0), frame);
+        return LeCode_Run(
+            tstate, (CodeBufferObject *)PyTuple_GET_ITEM(entry_point, 0),
+            frame);
       }
     }
   }
