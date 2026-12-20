@@ -56,4 +56,14 @@ read_instruction(const unsigned char *bytecode, int pos)
     return instr;
 }
 
+/* The position a jump instruction jumps to */
+PSY_INLINE int
+jump_target(instruction_t instr)
+{
+    int distance = instr.oparg * CODE_UNIT;
+    if (instr.opcode == JUMP_BACKWARD)
+        return instr.next - distance;
+    return instr.next + distance;
+}
+
 #endif /* _BYTECODE_H */

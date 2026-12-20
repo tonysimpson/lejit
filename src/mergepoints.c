@@ -47,11 +47,11 @@ _find_merge_points(PyCodeObject *co)
         switch (instr.opcode) {
             case RETURN_VALUE:
                 break;
-            case JUMP_ABSOLUTE:
-                add_entry(entry_count, instr.oparg);
+            case JUMP_BACKWARD:
+                add_entry(entry_count, jump_target(instr));
                 break;
             case POP_JUMP_IF_FALSE:
-                add_entry(entry_count, instr.oparg);
+                add_entry(entry_count, jump_target(instr));
                 add_entry(entry_count, instr.next);
                 break;
             default:
@@ -113,9 +113,8 @@ _build_merge_points(PyCodeObject *co, int module)
         instr = read_instruction(bytecode, pos);
         switch (instr.opcode) {
             case POP_TOP:
-            case ROT_TWO:
-            case ROT_THREE:
-            case DUP_TOP:
+            case COPY:
+            case SWAP:
             case UNARY_NEGATIVE:
             case UNARY_NOT:
             case UNARY_INVERT:
@@ -151,9 +150,9 @@ _build_merge_points(PyCodeObject *co, int module)
             case IMPORT_NAME:
             case IMPORT_FROM:
             case JUMP_FORWARD:
+            case JUMP_BACKWARD:
             case POP_JUMP_IF_FALSE:
             case POP_JUMP_IF_TRUE:
-            case JUMP_ABSOLUTE:
             case GET_ITER:
             case FOR_ITER:
             case CALL_FUNCTION:

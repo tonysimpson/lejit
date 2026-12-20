@@ -389,8 +389,6 @@ void psyco_pycompiler_init(void) {
 #define STACK_POINTER() (stack_a + po->pr.stack_level)
 #define INSTR_OFFSET() (next_instr)
 #define STACK_LEVEL() (po->pr.stack_level)
-#define JUMPBY(offset) (next_instr += (offset))
-#define JUMPTO(target) (next_instr = (target))
 
 #define SAVE_NEXT_INSTR(nextinstr1) (po->pr.next_instr = (nextinstr1))
 
@@ -895,30 +893,19 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
         POP_DECREF();
         goto fine;
 
-      case ROT_TWO: {
-        vinfo_t *first, *second;
-        POP(first);
-        POP(second);
-        PUSH(first);
-        PUSH(second);
-        goto fine;
-      }
-
-      case ROT_THREE: {
-        vinfo_t *first, *second, *third;
-        POP(first);
-        POP(second);
-        POP(third);
-        PUSH(first);
-        PUSH(third);
-        PUSH(second);
-        goto fine;
-      }
-
-      case DUP_TOP: {
-        vinfo_t *value = TOP();
+      case COPY: {
+        vinfo_t *value = NTOP(instr.oparg);
         vinfo_incref(value);
         PUSH(value);
+        goto fine;
+      }
+
+      case SWAP: {
+        vinfo_t **top = STACK_POINTER() - 1;
+        vinfo_t **other = STACK_POINTER() - instr.oparg;
+        vinfo_t *value = *top;
+        *top = *other;
+        *other = value;
         goto fine;
       }
 
@@ -1380,7 +1367,8 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
       }
 
       case JUMP_FORWARD:
-        JUMPBY(instr.oparg);
+      case JUMP_BACKWARD:
+        next_instr = jump_target(instr);
         mp = psyco_next_merge_point(po->pr.merge_points, next_instr);
         goto fine;
 
@@ -1398,7 +1386,7 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
         if ((int)cc < CC_TOTAL) {
           /* compile the beginning of the "if true" path */
           int current_instr = next_instr;
-          JUMPTO(instr.oparg);
+          next_instr = jump_target(instr);
           /* this is the case where we jump */
           next_instr |= NEXT_INSTR_POP;
           SAVE_NEXT_INSTR(next_instr);
@@ -1406,7 +1394,7 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
               po, psyco_exact_merge_point(po->pr.merge_points, next_instr), cc);
           next_instr = current_instr;
         } else if (cc == CC_ALWAYS_TRUE) {
-          JUMPTO(instr.oparg); /* always jump */
+          next_instr = jump_target(instr); /* always jump */
           /* this is the case where we jump */
           POP_DECREF();
           mp = psyco_next_merge_point(po->pr.merge_points, next_instr);
@@ -1415,11 +1403,6 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
           ; /* never jump */
         /* this is the case where we don't jump */
         POP_DECREF();
-        goto fine;
-
-      case JUMP_ABSOLUTE:
-        JUMPTO(instr.oparg);
-        mp = psyco_next_merge_point(po->pr.merge_points, next_instr);
         goto fine;
 
       case GET_ITER: {
@@ -1446,7 +1429,7 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
             /* iterator ended normally */
             PycException_Clear(po);
             POP_DECREF();
-            JUMPBY(instr.oparg);
+            next_instr = jump_target(instr);
             mp = psyco_next_merge_point(po->pr.merge_points, next_instr);
           } else
             break; /* any other exception, or error in
