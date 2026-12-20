@@ -28,24 +28,49 @@ psyco_out_of_memory(char *filename, int lineno)
 /**************************************************************
  * LeJIT Debug Trace hooks
  *************************************************************/
+static MachineCode *code_begin;
+
+/* tools/show_code.py stops here to read the arguments, so they are simple
+   values. 'position' is the bytecode instruction the code is for. The names
+   are NULL if the code isn't for one instruction. */
+static void
+le_trace_code(MachineCode *begin, MachineCode *end, const char *filename,
+              const char *function, int line, int position)
+{
+}
+
 void
 le_trace_begin_simple_code(MachineCode *code)
 {
+    code_begin = code;
 }
 
 void
 le_trace_end_simple_code(MachineCode *code)
 {
+    le_trace_code(code_begin, code, NULL, NULL, 0, 0);
 }
 
 void
 le_trace_begin_code(CompilerState *state)
 {
+    code_begin = state->code;
 }
 
 void
 le_trace_end_code(CompilerState *state)
 {
+    PyCodeObject *co = state->frame.co;
+    if (co == NULL) {
+        le_trace_end_simple_code(state->code);
+    }
+    else {
+        int position = state->frame.next_instr & ~NEXT_INSTR_POP;
+        le_trace_code(code_begin, state->code,
+                      PyUnicode_AsUTF8(co->co_filename),
+                      PyUnicode_AsUTF8(co->co_name),
+                      PyCode_Addr2Line(co, position), position);
+    }
 }
 
 void

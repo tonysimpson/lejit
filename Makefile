@@ -42,12 +42,12 @@ test-trace: .venv/.done
 .PHONY: format
 format: .venv/.done
 	$(CLANG_FORMAT) -i $(C_FILES)
-	$(PY) -m black tests
+	$(PY) -m black tests tools
 
 .PHONY: format-check
 format-check: .venv/.done
 	$(CLANG_FORMAT) --dry-run --Werror $(C_FILES)
-	$(PY) -m black --check --diff tests
+	$(PY) -m black --check --diff tests tools
 
 .PHONY: clean
 clean:

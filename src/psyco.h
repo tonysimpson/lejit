@@ -129,7 +129,7 @@ void psyco_out_of_memory(char *filename, int lineno);
 void CompilerState_EmergencyCodeRoom(CompilerState *state);
 
 #if LE_TRACE
-/* Calls hooked by tools/analyser to collect compiler behaviour */
+/* Calls for a debugger to stop at, see tools/show_code.py */
 void le_trace_begin_simple_code(MachineCode *code);
 void le_trace_end_simple_code(MachineCode *code);
 void le_trace_begin_code(CompilerState *state);
