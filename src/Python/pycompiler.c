@@ -360,13 +360,69 @@ cimpl_add_traceback(PyCodeObject *code, PyObject *globals, int lasti)
     Py_DECREF(f);
 }
 
+/* stands for an unbound local in the tuple of locals, which can't hold NULL */
+static PyObject *unbound_local;
+
+/* Adds the frame of the compiled code to the traceback, after storing its
+   locals in the frame, as ceval keeps them. 'locals' has one item for each
+   local. */
+static void
+cimpl_add_frame_traceback(PyObject *locals, int lasti)
+{
+    PyObject *raised = PyErr_GetRaisedException();
+    _PyInterpreterFrame *frame = PyThreadState_Get()->current_frame;
+    Py_ssize_t count = PyTuple_GET_SIZE(locals);
+    _PyStackRef old[count];
+    PyFrameObject *f;
+    /* the tuple keeps the new values alive while the old ones are released,
+       which can run any code */
+    for (Py_ssize_t i = 0; i < count; i++) {
+        PyObject *value = PyTuple_GET_ITEM(locals, i);
+        old[i] = frame->localsplus[i];
+        frame->localsplus[i] = value == unbound_local
+                                   ? PyStackRef_NULL
+                                   : PyStackRef_FromPyObjectNew(value);
+    }
+    for (Py_ssize_t i = 0; i < count; i++) {
+        PyStackRef_XCLOSE(old[i]);
+    }
+    frame->instr_ptr = _PyFrame_GetBytecode(frame) + lasti / CODE_UNIT;
+    f = _PyFrame_GetFrameObject(frame);
+    if (f == NULL) {
+        /* the new error replaces the exception */
+        Py_DECREF(raised);
+        return;
+    }
+    PyErr_SetRaisedException(raised);
+    PyTraceBack_Here(f);
+}
+
 /* record a traceback entry for the current Python exception */
 static inline void
 PsycoTraceBack_Here(CompilerState *state, int lasti)
 {
-    if (raise_virtual_exception(state)) {
+    if (!raise_virtual_exception(state)) {
+        return;
+    }
+    if (state->frame.is_inlining) {
+        /* inlined code has no frame of its own */
         psyco_generic_call(state, cimpl_add_traceback, CfNoReturnValue, "lvl",
                            (long)state->frame.co, GLOBALS(), (long)lasti);
+    }
+    else {
+        int count = state->frame.co->co_nlocals;
+        Value *values[count];
+        Value *unbound = Value_New(CompileTime_New((long)unbound_local));
+        Value *locals;
+        for (int i = 0; i < count; i++) {
+            values[i] = psyco_knowntobe(LOCALS_ARRAY[i], 0) ? unbound
+                                                            : LOCALS_ARRAY[i];
+        }
+        locals = PsycoTuple_New(count, values);
+        Value_Decref(unbound, state);
+        psyco_generic_call(state, cimpl_add_frame_traceback, CfNoReturnValue,
+                           "vl", locals, (long)lasti);
+        Value_Decref(locals, state);
     }
 }
 
@@ -387,6 +443,7 @@ void
 psyco_pycompiler_init(void)
 {
     s_builtin_object = PyUnicode_InternFromString("__builtins__");
+    unbound_local = PyObject_CallNoArgs((PyObject *)&PyBaseObject_Type);
 
     psyco_skZero.refcount1_flags = SkFlagFixed;
     psyco_skZero.value = (long)0;

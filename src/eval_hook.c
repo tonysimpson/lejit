@@ -16,7 +16,12 @@ LeCode_Run(PyThreadState *tstate, CodeBufferObject *codebuf,
     for (int i = 0; i < argc; i++) {
         args[i] = PyStackRef_AsPyObjectBorrow(frame->localsplus[i]);
     }
+    /* the frame is the current one while it runs, as in ceval, for
+       tracebacks and for the functions it calls */
+    frame->previous = tstate->current_frame;
+    tstate->current_frame = frame;
     result = psyco_processor_run(tstate, codebuf, (long *)args);
+    tstate->current_frame = frame->previous;
     psyco_trash_object(NULL); /* free any trashed object now */
     /* Python expects us to clean up the frame, as its own eval function
        does */
