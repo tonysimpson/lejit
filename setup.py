@@ -22,11 +22,16 @@ compile_args = [
     "-Werror=implicit-function-declaration",
     "-Werror=incompatible-pointer-types",
     "-Werror=int-conversion",
+    # only export what we mark with Py_EXPORTED_SYMBOL
+    "-fvisibility=hidden",
 ]
+link_args = []
 if TRACE:
     compile_args += ["-O0", "-g3", "-fno-stack-protector"]
 else:
-    compile_args += ["-O3"]
+    # link-time optimisation can inline functions from other files
+    compile_args += ["-O3", "-flto=auto"]
+    link_args += ["-flto=auto"]
 
 setup(
     ext_modules=[
@@ -38,6 +43,7 @@ setup(
             define_macros=[("LE_TRACE", int(TRACE)), ("ALL_CHECKS", int(TRACE))],
             libraries=["ffi"],
             extra_compile_args=compile_args,
+            extra_link_args=link_args,
         )
     ],
 )

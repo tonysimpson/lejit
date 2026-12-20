@@ -19,23 +19,10 @@ typedef struct {
   PyObject *globals;       /* the globals it was compiled for, borrowed */
 } entry_points_t;
 
-EXTERNVAR PyTypeObject EntryPoints_Type;
+/* Returns NULL if there aren't any */
+EXTERNFN entry_points_t *find_entry_points(PyCodeObject *co);
 
-EXTERNFN entry_points_t *new_entry_points(PyCodeObject *co);
-
-/* Returns NULL if there isn't one */
-PSY_INLINE entry_points_t *find_entry_points(PyCodeObject *co) {
-  PyWeakReference *weakref = (PyWeakReference *)co->co_weakreflist;
-  while (weakref != NULL && !Py_IS_TYPE(weakref, &EntryPoints_Type))
-    weakref = weakref->wr_next;
-  return (entry_points_t *)weakref;
-}
-
-PSY_INLINE entry_points_t *get_entry_points(PyCodeObject *co) {
-  entry_points_t *entry_points = find_entry_points(co);
-  if (entry_points == NULL)
-    entry_points = new_entry_points(co);
-  return entry_points;
-}
+/* Makes them if there aren't any */
+EXTERNFN entry_points_t *get_entry_points(PyCodeObject *co);
 
 #endif /* _ENTRYPOINTS_H */
