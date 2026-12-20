@@ -19,17 +19,17 @@
    FrameObject in normal interpretation. The usual fields of
    FrameObjects are split into two groups:
 
-   1) in the 'vlocals' array, as 'Value' structures. This makes
+   1) in the 'values' array, as 'Value' structures. This makes
       dynamically-staged variables, that is, whose value may be known
       at compile-time, run-time or virtual-time only. Use the LOC_xxx
       macros to access these variables.
 
-   2) in the 'pr' field whose structure is defined below. For
+   2) in the 'frame' field whose structure is defined below. For
       compile-time-only data.
 
    IMPORTANT: the dispatcher only looks at LOC_xxx variables to
    determine if the needed code has already be compiled. If two
-   CompilerStates differ only by their 'pr' field, the code that
+   CompilerStates differ only by their 'frame' field, the code that
    the compiler would emit in each case must be interchangeable
    (but not necessary identical, as different optimizations
    could be done).
@@ -40,10 +40,10 @@
 #define INDEX_LOC_INLINING      2   /* for function inlining */
 #define INDEX_LOC_LOCALS_PLUS   3   /* start of local variables + stack */
 
-#define LOC_CONTINUATION    (state->vlocals.items[INDEX_LOC_CONTINUATION])
-#define LOC_GLOBALS         (state->vlocals.items[INDEX_LOC_GLOBALS])
-#define LOC_INLINING        (state->vlocals.items[INDEX_LOC_INLINING])
-#define LOC_LOCALS_PLUS     (state->vlocals.items + INDEX_LOC_LOCALS_PLUS)
+#define LOC_CONTINUATION    (state->values.items[INDEX_LOC_CONTINUATION])
+#define LOC_GLOBALS         (state->values.items[INDEX_LOC_GLOBALS])
+#define LOC_INLINING        (state->values.items[INDEX_LOC_INLINING])
+#define LOC_LOCALS_PLUS     (state->values.items + INDEX_LOC_LOCALS_PLUS)
 
 /* set in next_instr when a value must be popped before that instruction */
 #define NEXT_INSTR_POP (-INT_MAX - 1)
@@ -63,13 +63,13 @@ typedef struct {
   PyObject* f_builtins;
   PyObject* changing_globals;  /* dict of names of globals that are detected to
                                   change */
-} pyc_data_t;
+} CompilerFrame;
 
 #define AUTO_RECURSION_MAX 200
 #define AUTO_RECURSION(r)  ((r)>AUTO_RECURSION_MAX ? AUTO_RECURSION_MAX : (r))
 
 /* Note.
-   'stack_level' is stored in 'pr'. To do so we must assume that the level
+   'stack_level' is stored in 'frame'. To do so we must assume that the level
    of the interpreter value stack is always the same when execution reaches
    the same position in the bytecode. This is normally the case in Python,
    with a few exceptions that need to be worked around ('finally:' clauses
@@ -79,7 +79,7 @@ typedef struct {
    abstracted to virtual-time, so this doesn't mean we loose time building
    and deconstructing Python tuples)).
 
-   The same assumption holds for the other fields of pyc_data_t but only
+   The same assumption holds for the other fields of CompilerFrame but only
    'stack_level' needs special care.
 */
 

@@ -20,7 +20,7 @@
    psyco_prepare_respawn(). Be careful, there are a lot of such
    snapshots around in memory; keep them as small as possible.
 
-   The CompilerState vlocals are compressed into a very compact
+   The CompilerState values are compressed into a very compact
    pseudo-code. */
 
 struct CompilerSnapshot_s {
@@ -28,11 +28,11 @@ struct CompilerSnapshot_s {
     int stack_depth;
     struct respawn_s* respawning;
   };
-  Source* vlocals;     /* compact pseudo-code copy */
+  Source* values;     /* compact pseudo-code copy */
   PROCESSOR_SNAPSHOT_FIELDS
   short respawned_cnt;
   CodeBufferObject* respawned_from;
-  pyc_data_t* pyc_data;  /* only partially allocated */
+  CompilerFrame* frame;  /* only partially allocated */
 };
 
 
@@ -42,8 +42,8 @@ PSY_INLINE void CompilerSnapshot_MarkNew(CompilerSnapshot* snapshot) {
 	snapshot->respawned_from = NULL;
 }
 PSY_INLINE void CompilerSnapshot_MarkUnused(CompilerSnapshot* snapshot) {
-	snapshot->vlocals = NULL;
-	snapshot->pyc_data = NULL;
+	snapshot->values = NULL;
+	snapshot->frame = NULL;
 }
 EXTERNFN void CompilerSnapshot_Build(CompilerSnapshot* snapshot, CompilerState* state);
 EXTERNFN void CompilerSnapshot_Release(CompilerSnapshot* snapshot);

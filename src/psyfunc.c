@@ -86,7 +86,7 @@ static bool fncall_collect_arguments(struct fncall_arg_s *fncall,
   }
 
   /* Collect all input Value's (globals, arguments, needed default values)
-     into a new array that mimics the CompilerState's vlocals. */
+     into a new array that mimics the CompilerState's values. */
   input_values = ValueArray_New(INDEX_LOC_LOCALS_PLUS + inputargs);
   input_values->items[INDEX_LOC_GLOBALS] = vglobals;
   for (i = 0; i < argcount; i++)
@@ -105,30 +105,30 @@ PSY_INLINE void fncall_finish_store(struct fncall_arg_s *fncall,
   ValueArray_Release(fncall->input_values);
 
   /* store the code object */
-  state->pr.co = fncall->co;
+  state->frame.co = fncall->co;
   Py_INCREF(fncall->co); /* XXX never freed */
-  pyc_data_build(state, fncall->merge_points);
+  CompilerFrame_Build(state, fncall->merge_points);
 }
 
 static void fncall_store_arguments(struct fncall_arg_s *fncall,
-                                   Value **vlocals) {
+                                   Value **values) {
   PyCodeObject *co = fncall->co;
   ValueArray *arraycopy = fncall->input_values;
   Value **pp;
   int i;
   int inputargs = arraycopy->count - INDEX_LOC_LOCALS_PLUS;
 
-  /* initialize state->vlocals */
-  vlocals[INDEX_LOC_GLOBALS] = arraycopy->items[INDEX_LOC_GLOBALS];
+  /* initialize state->values */
+  values[INDEX_LOC_GLOBALS] = arraycopy->items[INDEX_LOC_GLOBALS];
 
   /* move the arguments into their target place,
      excluding the ones that map to the '*' parameter */
   pp = arraycopy->items + INDEX_LOC_LOCALS_PLUS;
   for (i = 0; i < co->co_argcount; i++)
-    vlocals[INDEX_LOC_LOCALS_PLUS + i] = *pp++;
+    values[INDEX_LOC_LOCALS_PLUS + i] = *pp++;
   if (co->co_flags & CO_VARARGS) {
     /* store the extra args in a virtual-time tuple */
-    vlocals[INDEX_LOC_LOCALS_PLUS + i] = PsycoTuple_New(inputargs - i, pp);
+    values[INDEX_LOC_LOCALS_PLUS + i] = PsycoTuple_New(inputargs - i, pp);
     for (; inputargs > i; inputargs--)
       Value_Decref(*pp++, NULL);
     i++;
@@ -137,7 +137,7 @@ static void fncall_store_arguments(struct fncall_arg_s *fncall,
 
   /* the rest of locals is uninitialized */
   for (; i < co->co_nlocals; i++)
-    vlocals[INDEX_LOC_LOCALS_PLUS + i] = Value_Zero();
+    values[INDEX_LOC_LOCALS_PLUS + i] = Value_Zero();
   /* the rest of the array is the currently empty stack,
      set to NULL by ValueArray_New(). */
 }
@@ -154,9 +154,9 @@ static CompilerState *psyco_build_frame(struct fncall_arg_s *fncall,
   RunTimeSource *source1;
 
   state = CompilerState_New(fncall->state_size);
-  state->vlocals.count = fncall->state_size;
+  state->values.count = fncall->state_size;
   INIT_PROCESSOR_STATE(state);
-  state->pr.auto_recursion = AUTO_RECURSION(recursion);
+  state->frame.auto_recursion = AUTO_RECURSION(recursion);
 
   /* duplicate the input_values. If two arguments share some common part, they
      will also share it in the copy. */
@@ -182,8 +182,8 @@ static CompilerState *psyco_build_frame(struct fncall_arg_s *fncall,
   ValueArray_Release(fncall->input_values);
   fncall->input_values = arraycopy;
 
-  /* initialize state->vlocals */
-  fncall_store_arguments(fncall, state->vlocals.items);
+  /* initialize state->values */
+  fncall_store_arguments(fncall, state->values.items);
   fncall_finish_store(fncall, state);
 
   /* set up the CALL return address */
@@ -231,13 +231,13 @@ static Value *call_with_inline_frame(CompilerState *state,
 
 DEFINEFN
 Value *psyco_save_inline_state(CompilerState *state) {
-  int i = state->vlocals.count;
-  Value **pp = state->vlocals.items;
+  int i = state->values.count;
+  Value **pp = state->values.items;
   Value *v = Value_New(VirtualTime_New(&EInline));
   v->array = ValueArray_New(TOTAL_LOC_INLINE + i);
-  v->array->items[LOC_INLINE_CO] = Value_New(CompileTime_New((long)state->pr.co));
+  v->array->items[LOC_INLINE_CO] = Value_New(CompileTime_New((long)state->frame.co));
   v->array->items[LOC_INLINE_NEXT_INSTR] =
-      Value_New(CompileTime_New(state->pr.next_instr));
+      Value_New(CompileTime_New(state->frame.next_instr));
   while (i--) {
     v->array->items[TOTAL_LOC_INLINE + i] = pp[i];
     pp[i] = NULL;
@@ -252,25 +252,25 @@ CompilerState *psyco_restore_inline_state(CompilerState *state, ValueArray **a) 
   ValueArray *array = *a;
   *a = NullArray;
 
-  for (i = state->vlocals.count; i--;)
-    Value_XDecref(state->vlocals.items[i], state);
+  for (i = state->values.count; i--;)
+    Value_XDecref(state->values.items[i], state);
   i = array->count - TOTAL_LOC_INLINE;
   state = CompilerState_Resize(state, i);
-  state->vlocals.count = i; /* attention, vlocals.count cannot be larger than i
+  state->values.count = i; /* attention, values.count cannot be larger than i
                             even if there is enough memory already allocated */
   while (i--)
-    state->vlocals.items[i] = array->items[TOTAL_LOC_INLINE + i];
+    state->values.items[i] = array->items[TOTAL_LOC_INLINE + i];
 
   v = array->items[LOC_INLINE_CO];
-  state->pr.co = (PyCodeObject *)CompileTime_Get(v->source)->value;
+  state->frame.co = (PyCodeObject *)CompileTime_Get(v->source)->value;
   Value_Decref(v, NULL);
   v = array->items[LOC_INLINE_NEXT_INSTR];
-  state->pr.next_instr = v ? CompileTime_Get(v->source)->value : 0;
+  state->frame.next_instr = v ? CompileTime_Get(v->source)->value : 0;
   Value_XDecref(v, NULL);
   ValueArray_Release(array);
 
-  pyc_data_build(state, psyco_get_merge_points(state->pr.co, -1));
-  state->pr.f_builtins = NULL; /* because the globals might have changed */
+  CompilerFrame_Build(state, psyco_get_merge_points(state->frame.co, -1));
+  state->frame.f_builtins = NULL; /* because the globals might have changed */
   return state;
 }
 
@@ -346,7 +346,7 @@ Value *psyco_call_pyfunc(CompilerState *state, PyCodeObject *co, Value *vglobals
     goto pyerr; /* Python exception (wrong # of arguments) */
 
   /* try to inline the call */
-  if (!state->pr.is_inlining &&
+  if (!state->frame.is_inlining &&
       (psyco_mp_flags(fncall.merge_points) & MP_FLAGS_INLINABLE)) {
     /* inlining call */
     result = call_with_inline_frame(state, &fncall, recursion);
@@ -355,7 +355,7 @@ Value *psyco_call_pyfunc(CompilerState *state, PyCodeObject *co, Value *vglobals
     callee_state = psyco_build_frame(&fncall, recursion, &sources);
     if (callee_state == NULL)
       goto pyerr;
-    argcount = get_arguments_count(&callee_state->vlocals);
+    argcount = get_arguments_count(&callee_state->values);
 
     /* compile the function (this frees callee_state) */
     codebuf = psyco_compile_code(callee_state, CompilerState_Ready(callee_state));

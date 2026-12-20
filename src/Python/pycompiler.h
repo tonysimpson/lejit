@@ -40,7 +40,7 @@ DEF_CONSTANT(NotImplemented) /* 'Py_NotImplemented' */
 
 /*****
  * A pseudo-exception is the compile-time equivalent of a Python exception.
- * They are encoded in the fields 'exc' and 'val' of pyc_data_t. For real
+ * They are encoded in the fields 'exc' and 'val' of CompilerFrame. For real
  * Python the translation is immediate: 'exc' describes the PyObject*
  * pointing to the Python exception class, and 'val' is the associated value.
  *
@@ -58,7 +58,7 @@ EXTERNVAR source_virtual_t EInline;   /* inline a frame inside a parent frame */
 
 /* Check whether a pseudo-exception is currently set */
 PSY_INLINE bool PycException_Occurred(CompilerState *state) {
-  return state->pr.exc != NULL;
+  return state->frame.exc != NULL;
 }
 
 /* raise an arbitrary pseudo-exception (consumes the references) */
@@ -67,8 +67,8 @@ PSY_INLINE void PycException_Raise(CompilerState *state, Value *exc,
                                    Value *val) {
   if (PycException_Occurred(state))
     PycException_Clear(state);
-  state->pr.exc = exc;
-  state->pr.val = val;
+  state->frame.exc = exc;
+  state->frame.val = val;
 }
 
 /* for Python exceptions detected at compile-time */
@@ -85,10 +85,10 @@ EXTERNFN void PycException_SetValue(CompilerState *state, PyObject *e, Value *v)
 EXTERNFN Value *PycException_Matches(CompilerState *state, PyObject *e);
 
 PSY_INLINE bool PycException_Is(CompilerState *state, source_virtual_t *sv) {
-  return state->pr.exc->source == VirtualTime_New(sv);
+  return state->frame.exc->source == VirtualTime_New(sv);
 }
 PSY_INLINE bool PycException_IsPython(CompilerState *state) {
-  Source src = state->pr.exc->source;
+  Source src = state->frame.exc->source;
   if (is_virtualtime(src)) {
     return !(src == VirtualTime_New(&EReturn) ||
              psyco_vsource_is_promotion(src));
@@ -243,35 +243,35 @@ EXTERNFN Value *Psyco_Meta3x(CompilerState *state, void *c_function, int flags,
                                const char *arguments, long a1, long a2,
                                long a3);
 
-/******************************************************************/
-/*** pyc_data_t implementation and snapshots for the dispatcher ***/
+/*****************************************************************/
+/***   CompilerFrame                                           ***/
 
-/* construction for non-frozen snapshots */
-EXTERNFN void pyc_data_build(CompilerState *state, PyObject *merge_points);
-PSY_INLINE void pyc_data_release(pyc_data_t *pyc) {
-  Value_XDecref(pyc->val, NULL);
-  Value_XDecref(pyc->exc, NULL);
-  Py_XDECREF(pyc->changing_globals);
+/* the frame of a CompilerState */
+EXTERNFN void CompilerFrame_Build(CompilerState *state, PyObject *merge_points);
+PSY_INLINE void CompilerFrame_Release(CompilerFrame *frame) {
+  Value_XDecref(frame->val, NULL);
+  Value_XDecref(frame->exc, NULL);
+  Py_XDECREF(frame->changing_globals);
 }
-PSY_INLINE void pyc_data_duplicate(pyc_data_t *target, pyc_data_t *source) {
-  memcpy(target, source, sizeof(pyc_data_t));
+PSY_INLINE void CompilerFrame_Duplicate(CompilerFrame *target, CompilerFrame *source) {
+  memcpy(target, source, sizeof(CompilerFrame));
   target->exc = NULL;
   target->val = NULL;
   Py_XINCREF(target->changing_globals);
 }
 
-/* construction for frozen snapshots */
-#define FROZEN_SIZE offsetof(pyc_data_t, stack_base)
-PSY_INLINE void frozen_copy(pyc_data_t *target, pyc_data_t *source) {
-  memcpy(target, source, FROZEN_SIZE);
+/* the frame of a CompilerSnapshot, which is only partly allocated */
+#define SNAPSHOT_SIZE offsetof(CompilerFrame, stack_base)
+PSY_INLINE void copy_snapshot_fields(CompilerFrame *target, CompilerFrame *source) {
+  memcpy(target, source, SNAPSHOT_SIZE);
 }
-PSY_INLINE pyc_data_t *pyc_data_new(pyc_data_t *original) {
-  pyc_data_t *pyc = (pyc_data_t *)PyMem_MALLOC(FROZEN_SIZE);
-  if (pyc == NULL)
+PSY_INLINE CompilerFrame *CompilerFrame_NewSnapshot(CompilerFrame *original) {
+  CompilerFrame *frame = (CompilerFrame *)PyMem_MALLOC(SNAPSHOT_SIZE);
+  if (frame == NULL)
     OUT_OF_MEMORY();
-  frozen_copy(pyc, original);
-  return pyc;
+  copy_snapshot_fields(frame, original);
+  return frame;
 }
-PSY_INLINE void pyc_data_delete(pyc_data_t *pyc) { PyMem_FREE(pyc); }
+PSY_INLINE void CompilerFrame_DeleteSnapshot(CompilerFrame *frame) { PyMem_FREE(frame); }
 
 #endif /* _PYCOMPILER_H */

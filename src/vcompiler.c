@@ -308,9 +308,9 @@ void psyco_assert_coherent1(CompilerState *state, bool full) {
   Value *err;
   for (i = 0; i < REG_TOTAL + HAVE_CCREG; i++)
     found[i] = 0;
-  debug_extra_refs->items[0] = state->pr.exc; /* normally private to pycompiler.c,*/
-  debug_extra_refs->items[1] = state->pr.val; /* but this is for debugging only */
-  coherent_array(&state->vlocals, state, found, true);
+  debug_extra_refs->items[0] = state->frame.exc; /* normally private to pycompiler.c,*/
+  debug_extra_refs->items[1] = state->frame.val; /* but this is for debugging only */
+  coherent_array(&state->values, state, found, true);
   coherent_array(debug_extra_refs, state, found, true);
   if (full) {
     RUNTIME_VALUE_CHECKED(state, found);
@@ -319,11 +319,11 @@ void psyco_assert_coherent1(CompilerState *state, bool full) {
       if (!found[REG_TOTAL + i])
         extra_assert(state->ccregs[i] == NULL);
 #endif
-    hack_refcounts(&state->vlocals, -1, 0);
+    hack_refcounts(&state->values, -1, 0);
     hack_refcounts(debug_extra_refs, -1, 0);
-    err = nonnull_refcount(&state->vlocals);
+    err = nonnull_refcount(&state->values);
     hack_refcounts(debug_extra_refs, +1, 0x10000);
-    hack_refcounts(&state->vlocals, +1, 0x10000);
+    hack_refcounts(&state->values, +1, 0x10000);
     extra_assert(!err); /* see nonnull_refcounts() */
   }
   ValueArray_Release(debug_extra_refs);
@@ -368,10 +368,10 @@ CompilerState *psyco_duplicate(CompilerState *state) {
   /* Requires that all 'tmp' marks in 'state' are cleared.
      In the new copy all 'tmp' marks will be cleared. */
 
-  CompilerState *result = CompilerState_New(state->vlocals.count);
+  CompilerState *result = CompilerState_New(state->values.count);
   psyco_assert_coherent(state);
-  assert_cleared_tmp_marks(&state->vlocals);
-  ValueArray_Duplicate(&result->vlocals, &state->vlocals);
+  assert_cleared_tmp_marks(&state->values);
+  ValueArray_Duplicate(&result->values, &state->values);
 
   /* set the register pointers of 'result' to the new Value's */
   DUPLICATE_PROCESSOR(result, state);
@@ -381,16 +381,16 @@ CompilerState *psyco_duplicate(CompilerState *state) {
   result->respawn_proxy = state->respawn_proxy;
   result->code = state->code;
   result->codelimit = state->codelimit;
-  pyc_data_duplicate(&result->pr, &state->pr);
+  CompilerFrame_Duplicate(&result->frame, &state->frame);
 
-  assert_cleared_tmp_marks(&result->vlocals);
+  assert_cleared_tmp_marks(&result->values);
   psyco_assert_coherent(result);
   return result;
 }
 
 DEFINEFN void CompilerState_Delete(CompilerState *state) {
-  pyc_data_release(&state->pr);
-  ValueArray_Deallocate(&state->vlocals, NULL);
+  CompilerFrame_Release(&state->frame);
+  ValueArray_Deallocate(&state->values, NULL);
   PyMem_FREE(state);
 }
 
@@ -739,7 +739,7 @@ void psyco_coding_pause(CompilerState *state, condition_code_t jmpcondition,
  */
 static code_t *psyco_resume_compile(CompilerState *state, void *extra) {
   mergepoint_t *mp =
-      psyco_exact_merge_point(state->pr.merge_points, state->pr.next_instr);
+      psyco_exact_merge_point(state->frame.merge_points, state->frame.next_instr);
   /* check that we are not compiling recursively, or at least not too deeply */
   extra_assert(psyco_locked_buffers() < WARN_TOO_MANY_BUFFERS - 1);
   return (code_t *)psyco_compile_code(state, mp)->codestart;
@@ -755,7 +755,7 @@ code_t *psyco_compile(CompilerState *state, mergepoint_t *mp,
                       bool continue_compilation) {
   vcompatible_t *cmp = mp == NULL ? NULL : psyco_compatible(state, &mp->entries);
 
-  /*psyco_assert_cleared_tmp_marks(&state->vlocals);  -- not needed -- */
+  /*psyco_assert_cleared_tmp_marks(&state->values);  -- not needed -- */
 
   if (cmp != NULL && cmp->diff == NullArray) /* exact match, jump there */
   {
@@ -854,7 +854,7 @@ CodeBufferObject *psyco_compile_code(CompilerState *state, mergepoint_t *mp) {
   bool compile_now;
   vcompatible_t *cmp = mp == NULL ? NULL : psyco_compatible(state, &mp->entries);
 
-  /*psyco_assert_cleared_tmp_marks(&state->vlocals);  -- not needed -- */
+  /*psyco_assert_cleared_tmp_marks(&state->values);  -- not needed -- */
 
   if (cmp != NULL && cmp->diff == NullArray) /* exact match */
     return psyco_unify_code(state, cmp);
@@ -925,7 +925,7 @@ DEFINEFN
 mergepoint_t *CompilerState_Ready(CompilerState *state) {
   mergepoint_t *mp;
   psyco_assert_coherent(state);
-  mp = psyco_first_merge_point(state->pr.merge_points);
+  mp = psyco_first_merge_point(state->frame.merge_points);
   psyco_delete_unused_vars(state, &mp->entries);
   return mp;
 }
@@ -941,9 +941,9 @@ CompilerState *CompilerState_FromCode(PyCodeObject *co, PyObject *globals,
   extras = co->co_stacksize + co->co_nlocalsplus;
 
   state = CompilerState_New(INDEX_LOC_LOCALS_PLUS + extras);
-  state->vlocals.count = INDEX_LOC_LOCALS_PLUS + extras;
+  state->values.count = INDEX_LOC_LOCALS_PLUS + extras;
   INIT_PROCESSOR_STATE(state);
-  state->pr.auto_recursion = AUTO_RECURSION(recursion);
+  state->frame.auto_recursion = AUTO_RECURSION(recursion);
 
   /* We borrow 'globals' and 'co'. The compiled code only runs in a frame of
      its function, which keeps both alive. */
@@ -1010,8 +1010,8 @@ CompilerState *CompilerState_FromCode(PyCodeObject *co, PyObject *globals,
      initialized to NULL by CompilerState_New() */
 
   /* store the code object */
-  state->pr.co = co;
-  pyc_data_build(state, merge_points);
+  state->frame.co = co;
+  CompilerFrame_Build(state, merge_points);
 
   /* set up the CALL return address */
   state->stack_depth += sizeof(long);

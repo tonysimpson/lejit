@@ -130,7 +130,7 @@ PyTryBlock = types.struct_type(
     ('b_level', types.int32),
 )
 CO_MAXBLOCKS = 20
-pyc_data_t = types.struct_type(
+CompilerFrame = types.struct_type(
     ('co', types.pointer_type(PyCodeObject)),
     ('next_instr', types.int32),
     ('auto_recursion', types.int16),
@@ -156,17 +156,17 @@ CompilerState = types.struct_type(
     ('last_used_reg', reg_t),
     ('respawn_cnt', types.int32),
     ('respawn_proxy', types.uint64),
-    ('pr', pyc_data_t),
-    ('vlocals', ValueArray)
+    ('frame', CompilerFrame),
+    ('values', ValueArray)
 )
 
 
 def get_python_location(state_ptr):
-    pr = state_ptr.value.pr
-    if not pr.co:
+    frame = state_ptr.value.frame
+    if not frame.co:
         return None
-    inst = pr.next_instr
-    co = pr.co.value
+    inst = frame.next_instr
+    co = frame.co.value
     filename = pyunicodeobject_to_str(co.co_filename.value)
     name = pyunicodeobject_to_str(co.co_name.value)
     if inst < 0:

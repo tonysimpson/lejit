@@ -662,16 +662,16 @@ struct CompilerState_s {
   PROCESSOR_STATE_FIELDS     /* processor state                       */
       int respawn_cnt;             /* see psyco_prepare_respawn()           */
   CodeBufferObject *respawn_proxy; /* see psyco_prepare_respawn()           */
-  pyc_data_t pr;                   /* private language-dependent data       */
+  CompilerFrame frame;                   /* private language-dependent data       */
 
   /* finally, the description of variable stages. This is the data against
      which state matches and synchronizations are performed. */
-  ValueArray vlocals; /* all the 'Value' variables             */
+  ValueArray values; /* all the 'Value' variables             */
   /* variable-sized array! */
 };
 
 #define COMPILER_STATE_SIZE(arraycnt)                                             \
-  offsetof(CompilerState, vlocals) + offsetof(ValueArray, items) +            \
+  offsetof(CompilerState, values) + offsetof(ValueArray, items) +            \
       (arraycnt) * sizeof(Value *)
 
 /* move 'vsource->source' into 'vtarget->source'. Must be the last reference
@@ -690,7 +690,7 @@ EXTERNFN void Value_Move(CompilerState *state, Value *vtarget, Value *vsource);
    the end of the written code. 'state' is freed. 'mp' is the current mergepoint
    position or NULL if there is no mergepoint here.
 
-   Be sure to call clear_tmp_marks(&state->vlocals) before this function.
+   Be sure to call clear_tmp_marks(&state->values) before this function.
 
    'continue_compilation' is normally false. When compile() is called
    during the compilation of 'state', 'continue_compilation' is true and
@@ -740,8 +740,8 @@ EXTERNFN void psyco_assert_coherent1(CompilerState *state, bool full);
 #define psyco_assert_coherent(state) psyco_assert_coherent1(state, true)
 
 /* construction */
-PSY_INLINE CompilerState *CompilerState_New(int vlocalscnt) {
-  int psize = COMPILER_STATE_SIZE(vlocalscnt);
+PSY_INLINE CompilerState *CompilerState_New(int value_count) {
+  int psize = COMPILER_STATE_SIZE(value_count);
   CompilerState *state = (CompilerState *)PyMem_MALLOC(psize);
   if (state == NULL)
     OUT_OF_MEMORY();
@@ -750,12 +750,12 @@ PSY_INLINE CompilerState *CompilerState_New(int vlocalscnt) {
 }
 EXTERNFN CompilerState *psyco_duplicate(CompilerState *state); /* internal */
 PSY_INLINE CompilerState *CompilerState_Duplicate(CompilerState *state) {
-  clear_tmp_marks(&state->vlocals);
+  clear_tmp_marks(&state->values);
   return psyco_duplicate(state);
 }
 EXTERNFN void CompilerState_Delete(CompilerState *state);
-PSY_INLINE CompilerState *CompilerState_Resize(CompilerState *state, int nvlocalscnt) {
-  int psize = COMPILER_STATE_SIZE(nvlocalscnt);
+PSY_INLINE CompilerState *CompilerState_Resize(CompilerState *state, int value_count) {
+  int psize = COMPILER_STATE_SIZE(value_count);
   return (CompilerState *)PyMem_REALLOC(state, psize);
 }
 /* end of CompilerState construction */

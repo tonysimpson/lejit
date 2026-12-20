@@ -114,12 +114,12 @@ pfunction_simple_call(CompilerState *state, PyObject *f, Value *arg,
             Value_New(CompileTime_NewSk(sk_new((long)defl, SkFlagPyObj)));
     }
 
-    saved_inlining = state->pr.is_inlining;
+    saved_inlining = state->frame.is_inlining;
     if (!allow_inline)
-        state->pr.is_inlining = true;
+        state->frame.is_inlining = true;
     result = psyco_call_pyfunc(state, co, fglobals, fdefaults, arg,
-                               state->pr.auto_recursion);
-    state->pr.is_inlining = saved_inlining;
+                               state->frame.auto_recursion);
+    state->frame.is_inlining = saved_inlining;
     Value_Decref(fdefaults, state);
     Value_Decref(fglobals, state);
     return result;
@@ -174,7 +174,7 @@ pfunction_call(CompilerState *state, Value *func, Value *arg, Value *kw)
             return NULL;
 
         return psyco_call_pyfunc(state, co, fglobals, fdefaults, arg,
-                                 state->pr.auto_recursion);
+                                 state->frame.auto_recursion);
     }
 
 fallback:

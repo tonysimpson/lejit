@@ -1,6 +1,6 @@
 #include "dispatcher.h"
 #include "Objects/pobject.h"   /* for Psyco_SafelyDeleteVar() */
-#include "Python/pycompiler.h" /* for pyc_data_xxx() */
+#include "Python/pycompiler.h" /* for CompilerFrame_xxx() */
 #include "blockalloc.h"
 #include "codegen.h"
 #include "codemanager.h"
@@ -228,8 +228,8 @@ static void find_runtimes_in_array(ValueArray *aa, int length, find_runtime_fn c
 }
 
 PSY_INLINE void load_snapshot(CompilerSnapshot *snapshot) {
-  cmpinternal.buf_opc = (signed char *)snapshot->vlocals;
-  cmpinternal.buf_args = snapshot->vlocals;
+  cmpinternal.buf_opc = (signed char *)snapshot->values;
+  cmpinternal.buf_args = snapshot->values;
 }
 
 DEFINEFN void CompilerSnapshot_FindRuntimes(CompilerSnapshot *snapshot,
@@ -240,7 +240,7 @@ DEFINEFN void CompilerSnapshot_FindRuntimes(CompilerSnapshot *snapshot,
   find_runtimes_in_array(aa, get_opc(), callback, extra);
 }
 
-PSY_INLINE void compress_vlocals(CompilerSnapshot *snapshot, ValueArray *aa) {
+PSY_INLINE void compress_values(CompilerSnapshot *snapshot, ValueArray *aa) {
   int opc_size, arg_size;
   signed char *nbuf;
   cmpinternal.buf_opc = cmpinternal.buf_end;
@@ -252,7 +252,7 @@ PSY_INLINE void compress_vlocals(CompilerSnapshot *snapshot, ValueArray *aa) {
   opc_size = cmpinternal.buf_end - cmpinternal.buf_opc;
   arg_size = ((signed char *)cmpinternal.buf_args) - cmpinternal.buf_begin;
   nbuf = copy_buffer(&cmpinternal, arg_size + opc_size);
-  snapshot->vlocals = (Source *)(nbuf + arg_size);
+  snapshot->values = (Source *)(nbuf + arg_size);
 }
 
 PSY_INLINE void load_snapshot_and_links(CompilerSnapshot *snapshot) {
@@ -262,9 +262,9 @@ PSY_INLINE void load_snapshot_and_links(CompilerSnapshot *snapshot) {
   cmpinternal.sentinel.time = INT_MAX; /* sentinel */
 }
 
-PSY_INLINE int vlocals_count(CompilerSnapshot *snapshot) {
+PSY_INLINE int values_count(CompilerSnapshot *snapshot) {
   int result;
-  if (snapshot->vlocals == NULL)
+  if (snapshot->values == NULL)
     return 0;
   load_snapshot(snapshot);
   result = get_opc();
@@ -272,7 +272,7 @@ PSY_INLINE int vlocals_count(CompilerSnapshot *snapshot) {
   return result;
 }
 
-PSY_INLINE void uncompress_vlocals(ValueArray *aa, CompilerSnapshot *snapshot) {
+PSY_INLINE void uncompress_values(ValueArray *aa, CompilerSnapshot *snapshot) {
   load_snapshot_and_links(snapshot);
   aa->count = get_opc();
   uncompress_array(aa);
@@ -280,8 +280,8 @@ PSY_INLINE void uncompress_vlocals(ValueArray *aa, CompilerSnapshot *snapshot) {
   extra_assert(cmpinternal.vcilink == &cmpinternal.sentinel);
 }
 
-PSY_INLINE void release_vlocals(CompilerSnapshot *snapshot) {
-  if (snapshot->vlocals != NULL) {
+PSY_INLINE void release_values(CompilerSnapshot *snapshot) {
+  if (snapshot->values != NULL) {
     load_snapshot(snapshot);
     parse_array(get_opc(), true); /* find the beginning of the pseudo-code */
     PyMem_FREE(cmpinternal.buf_args);
@@ -294,18 +294,18 @@ PSY_INLINE void release_vlocals(CompilerSnapshot *snapshot) {
 DEFINEFN
 void CompilerSnapshot_Build(CompilerSnapshot *snapshot, CompilerState *state) {
   psyco_assert_coherent1(state, false);
-  clear_tmp_marks(&state->vlocals);
-  compress_vlocals(snapshot, &state->vlocals);
+  clear_tmp_marks(&state->values);
+  compress_values(snapshot, &state->values);
   snapshot->stack_depth = state->stack_depth;
   SAVE_PROCESSOR_SNAPSHOT(snapshot, state);
-  snapshot->pyc_data = pyc_data_new(&state->pr);
+  snapshot->frame = CompilerFrame_NewSnapshot(&state->frame);
 }
 
 DEFINEFN
 void CompilerSnapshot_Release(CompilerSnapshot *snapshot) {
-  if (snapshot->pyc_data != NULL)
-    pyc_data_delete(snapshot->pyc_data);
-  release_vlocals(snapshot);
+  if (snapshot->frame != NULL)
+    CompilerFrame_DeleteSnapshot(snapshot->frame);
+  release_values(snapshot);
 }
 
 static void find_regs_array(ValueArray *source, CompilerState *state) {
@@ -337,13 +337,13 @@ static void find_regs_array(ValueArray *source, CompilerState *state) {
 DEFINEFN
 CompilerState *CompilerSnapshot_Unfreeze(CompilerSnapshot *snapshot) {
   /* rebuild a CompilerState from 'this' */
-  CompilerState *state = CompilerState_New(vlocals_count(snapshot));
+  CompilerState *state = CompilerState_New(values_count(snapshot));
   state->stack_depth = get_stack_depth(snapshot);
   RESTORE_PROCESSOR_SNAPSHOT(snapshot, state);
-  uncompress_vlocals(&state->vlocals, snapshot);
-  find_regs_array(&state->vlocals, state);
-  frozen_copy(&state->pr, snapshot->pyc_data);
-  pyc_data_build(state, psyco_get_merge_points(state->pr.co, -1));
+  uncompress_values(&state->values, snapshot);
+  find_regs_array(&state->values, state);
+  copy_snapshot_fields(&state->frame, snapshot->frame);
+  CompilerFrame_Build(state, psyco_get_merge_points(state->frame.co, -1));
   psyco_assert_coherent(state);
   return state;
 }
@@ -453,7 +453,7 @@ void psyco_respawn_detected(CompilerState *state) {
         do_respawn(). */
   if (current == rs->respawn_from) {
     /* respawn finished */
-    extra_assert(vlocals_count(&codebuf->snapshot) == 0);
+    extra_assert(values_count(&codebuf->snapshot) == 0);
     CompilerSnapshot_Build(&codebuf->snapshot, state);
   } else {
     /* proceed to the next block */
@@ -968,10 +968,10 @@ vcompatible_t *psyco_compatible(CompilerState *state, global_entries_t *patterns
     codebuf = (CodeBufferObject *)o1;
     result.matching = codebuf;
     result.diff = NullArray;
-    if (compatible_snapshot(&state->vlocals, &codebuf->snapshot, &result)) {
+    if (compatible_snapshot(&state->values, &codebuf->snapshot, &result)) {
       int alignment_match = -1;
       CompilerSnapshot_FindRuntimes(
-          &codebuf->snapshot, &state->vlocals,
+          &codebuf->snapshot, &state->values,
           (find_runtime_fn)&compare_return_address_in_a_stupid_way,
           &alignment_match);
       if (alignment_match != 1)
@@ -1283,7 +1283,7 @@ static code_t *do_promotion_internal(rt_promotion_t *fs, long key,
   v->source = CompileTime_NewSk(sk);
   /* compile from this new state, in which 'v' has been promoted to
      compile-time. */
-  mp = psyco_exact_merge_point(state->pr.merge_points, state->pr.next_instr);
+  mp = psyco_exact_merge_point(state->frame.merge_points, state->frame.next_instr);
 
   codebuf = psyco_new_code_buffer(NULL, NULL, &state->codelimit);
   {
@@ -1330,7 +1330,7 @@ static code_t *detected_megamorphic_pyobj_site(rt_promotion_t *fs) {
   CHKTIME(v->source, RunTime);
   v->source |= RunTime_Megamorphic;
   /* compile from this new state, in which 'v' has been flagged */
-  mp = psyco_exact_merge_point(state->pr.merge_points, state->pr.next_instr);
+  mp = psyco_exact_merge_point(state->frame.merge_points, state->frame.next_instr);
 
   codebuf = psyco_new_code_buffer(NULL, NULL, &state->codelimit);
   {
@@ -1441,7 +1441,7 @@ code_t *psyco_finish_promotion(CompilerState *state, Value *fix, int pflags) {
                                            sizeof(rt_promotion_t));
 
   /* fill in the constant structure that 'do_promotion' will get as parameter */
-  clear_tmp_marks(&state->vlocals);
+  clear_tmp_marks(&state->values);
   psyco_assert_coherent(state);
   fs->state = state; /* don't release 'state' */
   fs->fix = fix;
@@ -1496,14 +1496,14 @@ void psyco_unfix(CompilerState *state, Value *value) {
   /* A particular case that *does* occur:
      'value' was always selected as a compile-time Value not within
      another compile-time Value's subarray; but it could
-     actually appear more than once in state->vlocals, and another
+     actually appear more than once in state->values, and another
      occurrence could be inside another compile-time Value.
      As compile-time Values are not allowed to contain anything
      but compile-time Values, unfixing 'value' would break it.
      In this situation we remove the faulty occurrences. */
   if (value->refcount > 1)
-    array_remove_inside_ct(&state->vlocals, value);
-  assert_array_contains_nonct(&state->vlocals, value);
+    array_remove_inside_ct(&state->values, value);
+  assert_array_contains_nonct(&state->values, value);
 
   new_value = make_runtime_copy(state, value);
   /* make_runtime_copy() never fails for compile-time sources */
