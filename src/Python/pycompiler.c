@@ -360,40 +360,35 @@ cimpl_add_traceback(PyCodeObject *code, PyObject *globals, int lasti)
     Py_DECREF(f);
 }
 
-/* stands for an unbound local in the tuple of locals, which can't hold NULL */
-static PyObject *unbound_local;
-
 /* Puts the locals of compiled code in its frame, for whatever reads them
-   there: a traceback, locals(), eval(), frame.f_locals */
+   there: a traceback, locals(), eval(), frame.f_locals. 'locals' has one
+   item for each local, NULL if it is unbound. */
 static void
-store_locals(_PyInterpreterFrame *frame, PyObject *locals)
+store_locals(_PyInterpreterFrame *frame, PyObject **locals, int count)
 {
-    Py_ssize_t count = PyTuple_GET_SIZE(locals);
     _PyStackRef old[count];
-    /* the tuple keeps the new values alive while the old ones are released,
-       which can run any code */
-    for (Py_ssize_t i = 0; i < count; i++) {
-        PyObject *value = PyTuple_GET_ITEM(locals, i);
+    /* all the new values are taken before the old ones are released, which
+       can run any code */
+    for (int i = 0; i < count; i++) {
         old[i] = frame->localsplus[i];
-        frame->localsplus[i] = value == unbound_local
+        frame->localsplus[i] = locals[i] == NULL
                                    ? PyStackRef_NULL
-                                   : PyStackRef_FromPyObjectNew(value);
+                                   : PyStackRef_FromPyObjectNew(locals[i]);
     }
-    for (Py_ssize_t i = 0; i < count; i++) {
+    for (int i = 0; i < count; i++) {
         PyStackRef_XCLOSE(old[i]);
     }
 }
 
 /* Adds the frame of the compiled code to the traceback, after storing its
-   locals in the frame, as ceval keeps them. 'locals' has one item for each
-   local. */
+   locals in the frame, as ceval keeps them */
 static void
-cimpl_add_frame_traceback(PyObject *locals, int lasti)
+cimpl_add_frame_traceback(PyObject **locals, int count, int lasti)
 {
     PyObject *raised = PyErr_GetRaisedException();
     _PyInterpreterFrame *frame = PyThreadState_Get()->current_frame;
     PyFrameObject *f;
-    store_locals(frame, locals);
+    store_locals(frame, locals, count);
     frame->instr_ptr = _PyFrame_GetBytecode(frame) + lasti / CODE_UNIT;
     f = _PyFrame_GetFrameObject(frame);
     if (f == NULL) {
@@ -405,21 +400,16 @@ cimpl_add_frame_traceback(PyObject *locals, int lasti)
     PyTraceBack_Here(f);
 }
 
-/* A tuple of the locals, for store_locals; a local known to be unbound is
-   unbound_local */
-static Value *
+/* The locals, for store_locals: an array to pass as 'i'. A local known to
+   be unbound is known to be 0, which is NULL. */
+static ValueArray *
 frame_locals(CompilerState *state)
 {
     int count = state->frame.co->co_nlocals;
-    Value *values[count];
-    Value *unbound = Value_New(CompileTime_New((long)unbound_local));
-    Value *locals;
+    ValueArray *locals = ValueArray_New(count);
     for (int i = 0; i < count; i++) {
-        values[i] =
-            psyco_knowntobe(LOCALS_ARRAY[i], 0) ? unbound : LOCALS_ARRAY[i];
+        locals->items[i] = LOCALS_ARRAY[i];
     }
-    locals = PsycoTuple_New(count, values);
-    Value_Decref(unbound, state);
     return locals;
 }
 
@@ -436,10 +426,10 @@ PsycoTraceBack_Here(CompilerState *state, int lasti)
                            (long)state->frame.co, GLOBALS(), (long)lasti);
     }
     else {
-        Value *locals = frame_locals(state);
+        ValueArray *locals = frame_locals(state);
         psyco_generic_call(state, cimpl_add_frame_traceback, CfNoReturnValue,
-                           "vl", locals, (long)lasti);
-        Value_Decref(locals, state);
+                           "ill", locals, (long)locals->count, (long)lasti);
+        ValueArray_Release(locals);
     }
 }
 
@@ -460,7 +450,6 @@ void
 psyco_pycompiler_init(void)
 {
     s_builtin_object = PyUnicode_InternFromString("__builtins__");
-    unbound_local = PyObject_CallNoArgs((PyObject *)&PyBaseObject_Type);
 
     psyco_skZero.refcount1_flags = SkFlagFixed;
     psyco_skZero.value = (long)0;
@@ -626,10 +615,11 @@ cimpl_handle_pending(void)
    the CALL with its locals, as in ceval, for whatever the call reads there:
    the line that warnings and tracebacks show, locals(), eval(). */
 static PyObject *
-cimpl_call(PyObject *callable, PyObject *args, PyObject *locals, int position)
+cimpl_call(PyObject *callable, PyObject *args, PyObject **locals, int count,
+           int position)
 {
     _PyInterpreterFrame *frame = PyThreadState_Get()->current_frame;
-    store_locals(frame, locals);
+    store_locals(frame, locals, count);
     frame->instr_ptr = _PyFrame_GetBytecode(frame) + position / CODE_UNIT;
     return PyObject_Call(callable, args, NULL);
 }
@@ -1640,12 +1630,12 @@ psyco_pycompiler_mainloop(CompilerState *state)
                                                 callable, args_tuple);
                 }
                 else {
-                    Value *locals = frame_locals(state);
-                    result = psyco_generic_call(state, cimpl_call,
-                                                CfCommonNewRefPyObject, "vvvl",
-                                                callable, args_tuple, locals,
-                                                (long)state->frame.next_instr);
-                    Value_Decref(locals, state);
+                    ValueArray *locals = frame_locals(state);
+                    result = psyco_generic_call(
+                        state, cimpl_call, CfCommonNewRefPyObject, "vvill",
+                        callable, args_tuple, locals, (long)locals->count,
+                        (long)state->frame.next_instr);
+                    ValueArray_Release(locals);
                 }
                 Value_Decref(args_tuple, state);
                 if (result == NULL) {
