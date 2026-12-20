@@ -44,6 +44,9 @@ vinfo_t *PsycoObject_GetItem(PsycoObject *po, vinfo_t *o, vinfo_t *key) {
   PyTypeObject *tp = Psyco_NeedType(po, o);
   if (tp == NULL)
     return NULL;
+  if (Psyco_TypeCanChange(tp))
+    return psyco_generic_call(po, PyObject_GetItem, CfCommonNewRefPyObject,
+                              "vv", o, key);
 
   m = tp->tp_as_mapping;
   if (m && m->mp_subscript)
@@ -65,24 +68,10 @@ vinfo_t *PsycoObject_GetItem(PsycoObject *po, vinfo_t *o, vinfo_t *key) {
       vinfo_decref(key_value, po);
       return result;
     }
-    if (PsycoIndex_Check(ktp)) {
-      vinfo_t *result;
-      vinfo_t *key_value;
-      key_value =
-          psyco_generic_call(po, PyNumber_AsSsize_t, CfCommonPySSizeTResult,
-                             "vl", key, (long)PyExc_IndexError);
-      if (key_value == NULL)
-        return NULL;
-      result = PsycoSequence_GetItem(po, o, key_value);
-      vinfo_decref(key_value, po);
-      return result;
-    }
-    type_error(po, "sequence index must be integer");
-    return false;
   }
 
-  type_error(po, "unsubscriptable object");
-  return false;
+  return psyco_generic_call(po, PyObject_GetItem, CfCommonNewRefPyObject, "vv",
+                            o, key);
 }
 
 DEFINEFN
@@ -92,6 +81,8 @@ bool PsycoObject_SetItem(PsycoObject *po, vinfo_t *o, vinfo_t *key,
   PyTypeObject *tp = Psyco_NeedType(po, o);
   if (tp == NULL)
     return false;
+  if (Psyco_TypeCanChange(tp))
+    goto generic;
 
   m = tp->tp_as_mapping;
   if (m && m->mp_ass_subscript) {
@@ -115,27 +106,14 @@ bool PsycoObject_SetItem(PsycoObject *po, vinfo_t *o, vinfo_t *key,
       vinfo_decref(key_value, po);
       return result;
     }
-    if (PsycoIndex_Check(ktp)) {
-      bool result;
-      vinfo_t *key_value;
-      key_value =
-          psyco_generic_call(po, PyNumber_AsSsize_t, CfCommonPySSizeTResult,
-                             "vl", key, (long)PyExc_IndexError);
-      if (key_value == NULL)
-        return false;
-      result = PsycoSequence_SetItem(po, o, key_value, value);
-      vinfo_decref(key_value, po);
-      return result;
-    }
-    if (tp->tp_as_sequence->sq_ass_item) {
-      type_error(po, "sequence index must be integer");
-      return false;
-    }
   }
 
-  type_error(po, (value != NULL) ? "object does not support item assignment"
-                                 : "object does not support item deletion");
-  return false;
+generic:
+  if (value == NULL)
+    return psyco_generic_call(po, PyObject_DelItem, CfCommonIntZeroOk, "vv", o,
+                              key) != NULL;
+  return psyco_generic_call(po, PyObject_SetItem, CfCommonIntZeroOk, "vvv", o,
+                            key, value) != NULL;
 }
 
 DEFINEFN
@@ -276,69 +254,41 @@ vinfo_t *PsycoSequence_Tuple(PsycoObject *po, vinfo_t *seq) {
   return v;
 }
 
-DEFINEFN
-vinfo_t *PsycoNumber_Positive(PsycoObject *po, vinfo_t *vi) {
-  PyNumberMethods *m;
-  PyTypeObject *tp = Psyco_NeedType(po, vi);
-  if (tp == NULL)
-    return NULL;
-
-  m = tp->tp_as_number;
-  if (m && m->nb_positive)
-    return Psyco_META1(po, m->nb_positive, CfCommonNewRefPyObject, "v", vi);
-
-  return type_error(po, "bad operand type for unary +");
-}
-
-DEFINEFN
-vinfo_t *PsycoNumber_Negative(PsycoObject *po, vinfo_t *vi) {
-  PyNumberMethods *m;
-  PyTypeObject *tp = Psyco_NeedType(po, vi);
-  if (tp == NULL)
-    return NULL;
-
-  m = tp->tp_as_number;
-  if (m && m->nb_negative)
-    return Psyco_META1(po, m->nb_negative, CfCommonNewRefPyObject, "v", vi);
-
-  return type_error(po, "bad operand type for unary -");
-}
-
-DEFINEFN
-vinfo_t *PsycoNumber_Invert(PsycoObject *po, vinfo_t *vi) {
-  PyNumberMethods *m;
-  PyTypeObject *tp = Psyco_NeedType(po, vi);
-  if (tp == NULL)
-    return NULL;
-
-  m = tp->tp_as_number;
-  if (m && m->nb_invert)
-    return Psyco_META1(po, m->nb_invert, CfCommonNewRefPyObject, "v", vi);
-
-  return type_error(po, "bad operand type for unary ~");
-}
-
-DEFINEFN
-vinfo_t *PsycoNumber_Absolute(PsycoObject *po, vinfo_t *vi) {
-  PyNumberMethods *m;
-  PyTypeObject *tp = Psyco_NeedType(po, vi);
-  if (tp == NULL)
-    return NULL;
-
-  m = tp->tp_as_number;
-  if (m && m->nb_absolute)
-    return Psyco_META1(po, m->nb_absolute, CfCommonNewRefPyObject, "v", vi);
-
-  return type_error(po, "bad operand type for abs()");
-}
-
 #define NB_SLOT(x) offsetof(PyNumberMethods, x)
+#define NB_UNARYOP(nb_methods, slot) ((unaryfunc *)(&((char *)nb_methods)[slot]))
 #define NB_BINOP(nb_methods, slot) ((binaryfunc *)(&((char *)nb_methods)[slot]))
 #define NB_TERNOP(nb_methods, slot)                                            \
   ((ternaryfunc *)(&((char *)nb_methods)[slot]))
 
+/* In the functions below, 'python_op' is Python's own function for the
+   operation. We call it if a class could be given new methods later. */
+
+static vinfo_t *unary_op(PsycoObject *po, vinfo_t *vi, const int op_slot,
+                         unaryfunc python_op) {
+  PyTypeObject *tp = Psyco_NeedType(po, vi);
+  if (tp == NULL)
+    return NULL;
+
+  if (!Psyco_TypeCanChange(tp) && tp->tp_as_number != NULL) {
+    unaryfunc slot = *NB_UNARYOP(tp->tp_as_number, op_slot);
+    if (slot != NULL)
+      return Psyco_META1(po, slot, CfCommonNewRefPyObject, "v", vi);
+  }
+  return psyco_generic_call(po, python_op, CfCommonNewRefPyObject, "v", vi);
+}
+
+#define UNARY_FUNC(name, op)                                                   \
+  DEFINEFN vinfo_t *PsycoNumber_##name(PsycoObject *po, vinfo_t *vi) {         \
+    return unary_op(po, vi, NB_SLOT(op), PyNumber_##name);                     \
+  }
+
+UNARY_FUNC(Positive, nb_positive)
+UNARY_FUNC(Negative, nb_negative)
+UNARY_FUNC(Invert, nb_invert)
+UNARY_FUNC(Absolute, nb_absolute)
+
 static vinfo_t *binary_op1(PsycoObject *po, vinfo_t *v, vinfo_t *w,
-                           const int op_slot) {
+                           const int op_slot, binaryfunc python_op) {
   vinfo_t *x;
   binaryfunc slotv = NULL;
   binaryfunc slotw = NULL;
@@ -351,6 +301,9 @@ static vinfo_t *binary_op1(PsycoObject *po, vinfo_t *v, vinfo_t *w,
   wtp = Psyco_NeedType(po, w);
   if (wtp == NULL)
     return NULL;
+  if (Psyco_TypeCanChange(vtp) || Psyco_TypeCanChange(wtp))
+    return psyco_generic_call(po, python_op, CfCommonNewRefPyObject, "vv", v,
+                              w);
 
   if (vtp->tp_as_number != NULL)
     slotv = *NB_BINOP(vtp->tp_as_number, op_slot);
@@ -390,8 +343,9 @@ static vinfo_t *binop_type_error(PsycoObject *po, vinfo_t *v, vinfo_t *w,
 }
 
 static vinfo_t *binary_op(PsycoObject *po, vinfo_t *v, vinfo_t *w,
-                          const int op_slot, const char *op_name) {
-  vinfo_t *result = binary_op1(po, v, w, op_slot);
+                          const int op_slot, binaryfunc python_op,
+                          const char *op_name) {
+  vinfo_t *result = binary_op1(po, v, w, op_slot, python_op);
   if (!IS_IMPLEMENTED(result)) {
     vinfo_decref(result, po);
     return binop_type_error(po, v, w, op_name);
@@ -399,26 +353,28 @@ static vinfo_t *binary_op(PsycoObject *po, vinfo_t *v, vinfo_t *w,
   return result;
 }
 
-#define BINARY_FUNC(func, op, op_name)                                         \
-  DEFINEFN vinfo_t *func(PsycoObject *po, vinfo_t *v, vinfo_t *w) {            \
-    return binary_op(po, v, w, NB_SLOT(op), op_name);                          \
+#define BINARY_FUNC(name, op, op_name)                                         \
+  DEFINEFN vinfo_t *PsycoNumber_##name(PsycoObject *po, vinfo_t *v,            \
+                                       vinfo_t *w) {                           \
+    return binary_op(po, v, w, NB_SLOT(op), PyNumber_##name, op_name);         \
   }
 
-BINARY_FUNC(PsycoNumber_Or, nb_or, "|")
-BINARY_FUNC(PsycoNumber_Xor, nb_xor, "^")
-BINARY_FUNC(PsycoNumber_And, nb_and, "&")
-BINARY_FUNC(PsycoNumber_Lshift, nb_lshift, "<<")
-BINARY_FUNC(PsycoNumber_Rshift, nb_rshift, ">>")
-BINARY_FUNC(PsycoNumber_Subtract, nb_subtract, "-")
-BINARY_FUNC(PsycoNumber_Divmod, nb_divmod, "divmod()")
+BINARY_FUNC(Or, nb_or, "|")
+BINARY_FUNC(Xor, nb_xor, "^")
+BINARY_FUNC(And, nb_and, "&")
+BINARY_FUNC(Lshift, nb_lshift, "<<")
+BINARY_FUNC(Rshift, nb_rshift, ">>")
+BINARY_FUNC(Subtract, nb_subtract, "-")
+BINARY_FUNC(Divmod, nb_divmod, "divmod()")
 
 /* XXX tp_flags test -- not done in Python either, check future releases */
-BINARY_FUNC(PsycoNumber_FloorDivide, nb_floor_divide, "//")
-BINARY_FUNC(PsycoNumber_TrueDivide, nb_true_divide, "/")
+BINARY_FUNC(FloorDivide, nb_floor_divide, "//")
+BINARY_FUNC(TrueDivide, nb_true_divide, "/")
+BINARY_FUNC(Remainder, nb_remainder, "%")
 
 DEFINEFN
 vinfo_t *PsycoNumber_Add(PsycoObject *po, vinfo_t *v, vinfo_t *w) {
-  vinfo_t *result = binary_op1(po, v, w, NB_SLOT(nb_add));
+  vinfo_t *result = binary_op1(po, v, w, NB_SLOT(nb_add), PyNumber_Add);
   if (!IS_IMPLEMENTED(result)) {
     PySequenceMethods *m;
     vinfo_decref(result, po);
@@ -458,7 +414,8 @@ static vinfo_t *psequence_repeat(PsycoObject *po, void *repeatfunc,
 
 DEFINEFN
 vinfo_t *PsycoNumber_Multiply(PsycoObject *po, vinfo_t *v, vinfo_t *w) {
-  vinfo_t *result = binary_op1(po, v, w, NB_SLOT(nb_multiply));
+  vinfo_t *result =
+      binary_op1(po, v, w, NB_SLOT(nb_multiply), PyNumber_Multiply);
   if (!IS_IMPLEMENTED(result)) {
     PySequenceMethods *mv = Psyco_FastType(v)->tp_as_sequence;
     PySequenceMethods *mw = Psyco_FastType(w)->tp_as_sequence;
@@ -471,11 +428,6 @@ vinfo_t *PsycoNumber_Multiply(PsycoObject *po, vinfo_t *v, vinfo_t *w) {
     result = binop_type_error(po, v, w, "*");
   }
   return result;
-}
-
-DEFINEFN
-vinfo_t *PsycoNumber_Remainder(PsycoObject *po, vinfo_t *v, vinfo_t *w) {
-  return binary_op(po, v, w, NB_SLOT(nb_remainder), "%");
 }
 
 DEFINEFN
@@ -523,11 +475,15 @@ vinfo_t *PsycoNumber_PowerNoMod(PsycoObject *po, vinfo_t *v, vinfo_t *w) {
 }
 
 static vinfo_t *binary_iop1(PsycoObject *po, vinfo_t *v, vinfo_t *w,
-                            const int iop_slot, const int op_slot) {
+                            const int iop_slot, const int op_slot,
+                            binaryfunc python_op) {
   PyNumberMethods *mv;
   PyTypeObject *vtp = Psyco_NeedType(po, v);
   if (vtp == NULL)
     return NULL;
+  if (Psyco_TypeCanChange(vtp))
+    return psyco_generic_call(po, python_op, CfCommonNewRefPyObject, "vv", v,
+                              w);
 
   mv = vtp->tp_as_number;
   if (mv != NULL) {
@@ -540,13 +496,13 @@ static vinfo_t *binary_iop1(PsycoObject *po, vinfo_t *v, vinfo_t *w,
       vinfo_decref(x, po);
     }
   }
-  return binary_op1(po, v, w, op_slot);
+  return binary_op1(po, v, w, op_slot, python_op);
 }
 
 static vinfo_t *binary_iop(PsycoObject *po, vinfo_t *v, vinfo_t *w,
                            const int iop_slot, const int op_slot,
-                           const char *op_name) {
-  vinfo_t *result = binary_iop1(po, v, w, iop_slot, op_slot);
+                           binaryfunc python_op, const char *op_name) {
+  vinfo_t *result = binary_iop1(po, v, w, iop_slot, op_slot, python_op);
   if (!IS_IMPLEMENTED(result)) {
     vinfo_decref(result, po);
     return binop_type_error(po, v, w, op_name);
@@ -554,27 +510,29 @@ static vinfo_t *binary_iop(PsycoObject *po, vinfo_t *v, vinfo_t *w,
   return result;
 }
 
-#define INPLACE_BINOP(func, iop, op, op_name)                                  \
-  DEFINEFN vinfo_t *func(PsycoObject *po, vinfo_t *v, vinfo_t *w) {            \
-    return binary_iop(po, v, w, NB_SLOT(iop), NB_SLOT(op), op_name);           \
+#define INPLACE_BINOP(name, iop, op, op_name)                                  \
+  DEFINEFN vinfo_t *PsycoNumber_##name(PsycoObject *po, vinfo_t *v,            \
+                                       vinfo_t *w) {                           \
+    return binary_iop(po, v, w, NB_SLOT(iop), NB_SLOT(op), PyNumber_##name,    \
+                      op_name);                                                \
   }
 
-INPLACE_BINOP(PsycoNumber_InPlaceOr, nb_inplace_or, nb_or, "|=")
-INPLACE_BINOP(PsycoNumber_InPlaceXor, nb_inplace_xor, nb_xor, "^=")
-INPLACE_BINOP(PsycoNumber_InPlaceAnd, nb_inplace_and, nb_and, "&=")
-INPLACE_BINOP(PsycoNumber_InPlaceLshift, nb_inplace_lshift, nb_lshift, "<<=")
-INPLACE_BINOP(PsycoNumber_InPlaceRshift, nb_inplace_rshift, nb_rshift, ">>=")
-INPLACE_BINOP(PsycoNumber_InPlaceSubtract, nb_inplace_subtract, nb_subtract,
-              "-=")
-INPLACE_BINOP(PsycoNumber_InPlaceFloorDivide, nb_inplace_floor_divide,
-              nb_floor_divide, "//=")
-INPLACE_BINOP(PsycoNumber_InPlaceTrueDivide, nb_inplace_true_divide,
-              nb_true_divide, "/=")
+INPLACE_BINOP(InPlaceOr, nb_inplace_or, nb_or, "|=")
+INPLACE_BINOP(InPlaceXor, nb_inplace_xor, nb_xor, "^=")
+INPLACE_BINOP(InPlaceAnd, nb_inplace_and, nb_and, "&=")
+INPLACE_BINOP(InPlaceLshift, nb_inplace_lshift, nb_lshift, "<<=")
+INPLACE_BINOP(InPlaceRshift, nb_inplace_rshift, nb_rshift, ">>=")
+INPLACE_BINOP(InPlaceSubtract, nb_inplace_subtract, nb_subtract, "-=")
+INPLACE_BINOP(InPlaceFloorDivide, nb_inplace_floor_divide, nb_floor_divide,
+              "//=")
+INPLACE_BINOP(InPlaceTrueDivide, nb_inplace_true_divide, nb_true_divide, "/=")
+INPLACE_BINOP(InPlaceRemainder, nb_inplace_remainder, nb_remainder, "%=")
 
 DEFINEFN
 vinfo_t *PsycoNumber_InPlaceAdd(PsycoObject *po, vinfo_t *v, vinfo_t *w) {
   vinfo_t *result =
-      binary_iop1(po, v, w, NB_SLOT(nb_inplace_add), NB_SLOT(nb_add));
+      binary_iop1(po, v, w, NB_SLOT(nb_inplace_add), NB_SLOT(nb_add),
+                  PyNumber_InPlaceAdd);
   if (!IS_IMPLEMENTED(result)) {
     PyTypeObject *vtp = Psyco_FastType(v);
     PySequenceMethods *m = vtp->tp_as_sequence;
@@ -594,7 +552,8 @@ vinfo_t *PsycoNumber_InPlaceAdd(PsycoObject *po, vinfo_t *v, vinfo_t *w) {
 DEFINEFN
 vinfo_t *PsycoNumber_InPlaceMultiply(PsycoObject *po, vinfo_t *v, vinfo_t *w) {
   vinfo_t *result =
-      binary_iop1(po, v, w, NB_SLOT(nb_inplace_multiply), NB_SLOT(nb_multiply));
+      binary_iop1(po, v, w, NB_SLOT(nb_inplace_multiply), NB_SLOT(nb_multiply),
+                  PyNumber_InPlaceMultiply);
   if (!IS_IMPLEMENTED(result)) {
     PyTypeObject *vtp = Psyco_FastType(v);
     PyTypeObject *wtp = Psyco_FastType(w);
@@ -618,12 +577,6 @@ vinfo_t *PsycoNumber_InPlaceMultiply(PsycoObject *po, vinfo_t *v, vinfo_t *w) {
     result = binop_type_error(po, v, w, "*=");
   }
   return result;
-}
-
-DEFINEFN
-vinfo_t *PsycoNumber_InPlaceRemainder(PsycoObject *po, vinfo_t *v, vinfo_t *w) {
-  return binary_iop(po, v, w, NB_SLOT(nb_inplace_remainder),
-                    NB_SLOT(nb_remainder), "%");
 }
 
 DEFINEFN

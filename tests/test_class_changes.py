@@ -12,13 +12,27 @@ class Changing:
     pass
 
 def use(value):
-    return {expression}
+    {statement}
 
-print(use(Changing()))
+def try_to_use():
+    try:
+        print(use(Changing()))
+    except (AttributeError, TypeError) as error:
+        print(type(error).__name__)
+
+try_to_use()
 {change}
-print(use(Changing()))
+try_to_use()
 assert use.__code__ in lejit.co_to_entry_point
 """
+
+
+def check(statement, change, expected):
+    script = SCRIPT.format(statement=statement, change=change)
+    command = [sys.executable, "-c", script]
+    process = subprocess.run(command, capture_output=True, text=True, timeout=30)
+    assert process.returncode == 0, process.stderr
+    assert process.stdout.split() == expected.split()
 
 
 @pytest.mark.parametrize(
@@ -27,17 +41,58 @@ assert use.__code__ in lejit.co_to_entry_point
         ("not value", "Changing.__bool__ = lambda self: False", "False True"),
         ("value == 1", "Changing.__eq__ = lambda self, other: True", "False True"),
         ("1 == value", "Changing.__eq__ = lambda self, other: True", "False True"),
+        ("-value", "Changing.__neg__ = lambda self: 1", "TypeError 1"),
+        ("value + 1", "Changing.__add__ = lambda self, other: 1", "TypeError 1"),
+        ("1 + value", "Changing.__radd__ = lambda self, other: 1", "TypeError 1"),
+        ("value * 1", "Changing.__mul__ = lambda self, other: 1", "TypeError 1"),
+        ("value % 1", "Changing.__mod__ = lambda self, other: 1", "TypeError 1"),
+        ("value[0]", "Changing.__getitem__ = lambda self, key: 1", "TypeError 1"),
     ],
 )
-def test_new_method(expression, change, expected):
-    script = SCRIPT.format(expression=expression, change=change)
-    command = [sys.executable, "-c", script]
-    process = subprocess.run(command, capture_output=True, text=True, timeout=30)
-    assert process.returncode == 0, process.stderr
-    assert process.stdout.split() == expected.split()
+def test_expression(expression, change, expected):
+    check("return " + expression, change, expected)
 
 
-def test_new_contains():
+@pytest.mark.parametrize(
+    "statement, change, expected",
+    [
+        (
+            "value += 1",
+            "Changing.__iadd__ = lambda self, other: self",
+            "TypeError None",
+        ),
+        (
+            "value *= 1",
+            "Changing.__imul__ = lambda self, other: self",
+            "TypeError None",
+        ),
+        (
+            "value -= 1",
+            "Changing.__isub__ = lambda self, other: self",
+            "TypeError None",
+        ),
+        (
+            "value[0] = 1",
+            "Changing.__setitem__ = lambda self, key, item: None",
+            "TypeError None",
+        ),
+        (
+            "del value[0]",
+            "Changing.__delitem__ = lambda self, key: None",
+            "TypeError None",
+        ),
+        (
+            "del value.x",
+            "Changing.__delattr__ = lambda self, name: None",
+            "AttributeError None",
+        ),
+    ],
+)
+def test_statement(statement, change, expected):
+    check(statement, change, expected)
+
+
+def test_contains():
     script = """
 import lejit
 

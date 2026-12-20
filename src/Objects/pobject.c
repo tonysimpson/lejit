@@ -87,6 +87,8 @@ bool PsycoObject_SetAttr(PsycoObject *po, vinfo_t *o, vinfo_t *vattrname,
   tp = (PyTypeObject *)Psyco_NeedType(po, o);
   if (tp == NULL)
     return false;
+  if (Psyco_TypeCanChange(tp))
+    goto generic;
 
   name = (PyObject *)CompileTime_Get(vattrname->source)->value;
   if (!PyUnicode_Check(name)) {
