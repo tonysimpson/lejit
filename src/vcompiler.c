@@ -12,21 +12,21 @@ DEFINEVAR source_virtual_t psyco_vsource_not_important;
 
 /*****************************************************************/
 
-BLOCKALLOC_IMPLEMENTATION(vinfo, vinfo_t, 8192)
+BLOCKALLOC_IMPLEMENTATION(value, Value, 8192)
 BLOCKALLOC_IMPLEMENTATION(sk, source_known_t, 4096)
 
 /*****************************************************************/
 
 DEFINEFN
-vinfo_array_t *array_grow1(vinfo_array_t *array, int ncount) {
+ValueArray *ValueArray_Grow(ValueArray *array, int ncount) {
   int i = array->count;
   extra_assert(ncount > i);
   if (i == 0)
-    array = PyMem_MALLOC(offsetof(vinfo_array_t, items) +
-                         ncount * sizeof(vinfo_t *));
+    array = PyMem_MALLOC(offsetof(ValueArray, items) +
+                         ncount * sizeof(Value *));
   else
-    array = PyMem_REALLOC(array, offsetof(vinfo_array_t, items) +
-                                     ncount * sizeof(vinfo_t *));
+    array = PyMem_REALLOC(array, offsetof(ValueArray, items) +
+                                     ncount * sizeof(Value *));
   if (array == NULL)
     OUT_OF_MEMORY();
   array->count = ncount;
@@ -36,24 +36,24 @@ vinfo_array_t *array_grow1(vinfo_array_t *array, int ncount) {
 }
 
 DEFINEFN
-void vinfo_array_shrink(CompilerState *state, vinfo_t *vi, int ncount) {
-  vinfo_array_t *array = vi->array;
+void Value_ShrinkArray(CompilerState *state, Value *vi, int ncount) {
+  ValueArray *array = vi->array;
   int i = array->count;
   if (i <= ncount)
     return;
 
   while (i > ncount) {
-    vinfo_t *v1 = array->items[--i];
+    Value *v1 = array->items[--i];
     if (v1 != NULL) {
       array->items[i] = NULL;
-      vinfo_decref(v1, state);
+      Value_Decref(v1, state);
     }
   }
   if (ncount == 0)
     array = NullArray;
   else {
-    array = PyMem_REALLOC(array, offsetof(vinfo_array_t, items) +
-                                     ncount * sizeof(vinfo_t *));
+    array = PyMem_REALLOC(array, offsetof(ValueArray, items) +
+                                     ncount * sizeof(Value *));
     if (array == NULL)
       OUT_OF_MEMORY();
     array->count = ncount;
@@ -87,28 +87,28 @@ void sk_release(source_known_t *sk) {
 }
 
 DEFINEFN
-vinfo_t *vinfo_copy(vinfo_t *vi) {
-  vinfo_t *result = vinfo_new_skref(vi->source);
+Value *Value_Copy(Value *vi) {
+  Value *result = Value_NewSkRef(vi->source);
   result->array = vi->array;
   if (result->array->count > 0) {
-    result->array = array_new(result->array->count);
-    duplicate_array(result->array, vi->array);
+    result->array = ValueArray_New(result->array->count);
+    ValueArray_Duplicate(result->array, vi->array);
   }
   return result;
 }
 
 DEFINEFN
-void vinfo_release(vinfo_t *vi, CompilerState *state) {
+void Value_Release(Value *vi, CompilerState *state) {
   switch (gettime(vi->source)) {
 
   case RunTime:
     if (state != NULL) {
       if (has_rtref(vi->source)) {
         /* write Py_DECREF() when releasing the last reference to
-           a run-time vinfo_t holding a reference to a Python object */
+           a run-time Value holding a reference to a Python object */
         psyco_decref_rt(state, vi);
       }
-      RTVINFO_RELEASE(vi->source);
+      RUNTIME_VALUE_RELEASE(vi->source);
     }
     break;
 
@@ -131,27 +131,27 @@ void vinfo_release(vinfo_t *vi, CompilerState *state) {
   /* must be after the switch because psyco_decref_rt() did use the
      array to extract any available type information to speed up Py_DECREF(). */
   if (vi->array != NullArray)
-    array_delete(vi->array, state);
+    ValueArray_Delete(vi->array, state);
 
 #if HAVE_CCREG && ALL_CHECKS
-  /* only virtual-time vinfos are allowed in state->ccreg */
+  /* only virtual-time Values are allowed in state->ccreg */
   if (state != NULL) {
     int i;
     for (i = 0; i < HAVE_CCREG; i++)
       extra_assert(vi != state->ccregs[i]);
   }
 #endif
-  psyco_llfree_vinfo(vi);
+  psyco_llfree_value(vi);
 }
 
 DEFINEFN
-void vinfo_move(CompilerState *state, vinfo_t *vtarget, vinfo_t *vsource) {
+void Value_Move(CompilerState *state, Value *vtarget, Value *vsource) {
   Source src = vsource->source;
 
 #if ALL_CHECKS
   extra_assert(!is_virtualtime(src));
   if (is_compiletime(src)) {
-    /* a compile-time vinfo may only hold compile-time subitems */
+    /* a compile-time value may only hold compile-time subitems */
     int j;
     for (j = 0; j < vtarget->array->count; j++)
       extra_assert(vtarget->array->items[j] == NULL ||
@@ -162,16 +162,16 @@ void vinfo_move(CompilerState *state, vinfo_t *vtarget, vinfo_t *vsource) {
   extra_assert(vsource->array == NullArray);
   vtarget->source = src;
   if (is_runtime(src))
-    RTVINFO_MOVE(src, vtarget);
+    RUNTIME_VALUE_MOVE(src, vtarget);
   extra_assert(vsource->refcount == 1);
-  psyco_llfree_vinfo(vsource);
+  psyco_llfree_value(vsource);
   clear_tmp_marks(vtarget->array);
   psyco_simplify_array(vtarget->array, state);
 }
 
 DEFINEFN
-bool vinfo_would_be_recursive(vinfo_t *vi, vinfo_t *newitem) {
-  vinfo_array_t *array;
+bool Value_WouldBeRecursive(Value *vi, Value *newitem) {
+  ValueArray *array;
   int i;
   if (newitem == vi)
     return true;
@@ -179,13 +179,13 @@ bool vinfo_would_be_recursive(vinfo_t *vi, vinfo_t *newitem) {
   i = array->count;
   while (i--)
     if (array->items[i] != NULL)
-      if (vinfo_would_be_recursive(vi, array->items[i]))
+      if (Value_WouldBeRecursive(vi, array->items[i]))
         return true;
   return false;
 }
 
 DEFINEFN
-void clear_tmp_marks(vinfo_array_t *array) {
+void clear_tmp_marks(ValueArray *array) {
   /* clear all 'tmp' fields in the array, recursively */
   int i = array->count;
   while (i--)
@@ -198,7 +198,7 @@ void clear_tmp_marks(vinfo_array_t *array) {
 
 #if ALL_CHECKS
 DEFINEFN
-void assert_cleared_tmp_marks(vinfo_array_t *array) {
+void assert_cleared_tmp_marks(ValueArray *array) {
   /* assert that all 'tmp' fields are NULL */
   int i = array->count;
   while (i--)
@@ -209,7 +209,7 @@ void assert_cleared_tmp_marks(vinfo_array_t *array) {
     }
 }
 
-static bool array_contains(vinfo_array_t *array, vinfo_t *vi) {
+static bool ValueArray_Contains(ValueArray *array, Value *vi) {
   bool result = false;
   int i = array->count;
   while (i--)
@@ -218,8 +218,8 @@ static bool array_contains(vinfo_array_t *array, vinfo_t *vi) {
         result = true;
       if (array->items[i]->array != NullArray) {
         if (is_compiletime(array->items[i]->source))
-          extra_assert(!array_contains(array->items[i]->array, vi));
-        else if (array_contains(array->items[i]->array, vi))
+          extra_assert(!ValueArray_Contains(array->items[i]->array, vi));
+        else if (ValueArray_Contains(array->items[i]->array, vi))
           result = true;
       }
     }
@@ -227,13 +227,13 @@ static bool array_contains(vinfo_array_t *array, vinfo_t *vi) {
 }
 
 DEFINEFN
-void assert_array_contains_nonct(vinfo_array_t *array, vinfo_t *vi) {
+void assert_array_contains_nonct(ValueArray *array, Value *vi) {
   /* check that 'vi' appears at least once in 'array', and
-     never appears as subitem of a compile-time vinfo_t */
-  extra_assert(array_contains(array, vi));
+     never appears as subitem of a compile-time Value */
+  extra_assert(ValueArray_Contains(array, vi));
 }
 
-static void coherent_array(vinfo_array_t *source, CompilerState *state, int found[],
+static void coherent_array(ValueArray *source, CompilerState *state, int found[],
                            bool allow_any) {
   int i = source->count;
   while (i--)
@@ -245,7 +245,7 @@ static void coherent_array(vinfo_array_t *source, CompilerState *state, int foun
         /* test that we don't have an unreasonably high value
            although it might still be correct in limit cases */
         extra_assert(getstack(src) < RunTime_StackMax / 2);
-        RTVINFO_CHECK(state, source->items[i], found);
+        RUNTIME_VALUE_CHECK(state, source->items[i], found);
         break;
       case CompileTime:
       case VirtualTime:
@@ -266,7 +266,7 @@ static void coherent_array(vinfo_array_t *source, CompilerState *state, int foun
     }
 }
 
-static void hack_refcounts(vinfo_array_t *source, int delta, int mvalue) {
+static void hack_refcounts(ValueArray *source, int delta, int mvalue) {
   int i = source->count;
   while (i--)
     if (source->items[i] != NULL) {
@@ -281,7 +281,7 @@ static void hack_refcounts(vinfo_array_t *source, int delta, int mvalue) {
     }
 }
 
-static vinfo_t *nonnull_refcount(vinfo_array_t *source) {
+static Value *nonnull_refcount(ValueArray *source) {
   int i = source->count;
   while (i--)
     if (source->items[i] != NULL) {
@@ -290,7 +290,7 @@ static vinfo_t *nonnull_refcount(vinfo_array_t *source) {
         return source->items[i];
       }
       if (source->items[i]->array != NullArray) {
-        vinfo_t *result = nonnull_refcount(source->items[i]->array);
+        Value *result = nonnull_refcount(source->items[i]->array);
         if (result != NULL) {
           fprintf(stderr, "nonnull_refcount: in array item %d\n", i);
           return result;
@@ -302,10 +302,10 @@ static vinfo_t *nonnull_refcount(vinfo_array_t *source) {
 
 DEFINEFN
 void psyco_assert_coherent1(CompilerState *state, bool full) {
-  vinfo_array_t *debug_extra_refs = array_new(2);
+  ValueArray *debug_extra_refs = ValueArray_New(2);
   int found[REG_TOTAL + HAVE_CCREG];
   int i;
-  vinfo_t *err;
+  Value *err;
   for (i = 0; i < REG_TOTAL + HAVE_CCREG; i++)
     found[i] = 0;
   debug_extra_refs->items[0] = state->pr.exc; /* normally private to pycompiler.c,*/
@@ -313,7 +313,7 @@ void psyco_assert_coherent1(CompilerState *state, bool full) {
   coherent_array(&state->vlocals, state, found, true);
   coherent_array(debug_extra_refs, state, found, true);
   if (full) {
-    RTVINFO_CHECKED(state, found);
+    RUNTIME_VALUE_CHECKED(state, found);
 #if HAVE_CCREG
     for (i = 0; i < HAVE_CCREG; i++)
       if (!found[REG_TOTAL + i])
@@ -326,25 +326,25 @@ void psyco_assert_coherent1(CompilerState *state, bool full) {
     hack_refcounts(&state->vlocals, +1, 0x10000);
     extra_assert(!err); /* see nonnull_refcounts() */
   }
-  array_release(debug_extra_refs);
+  ValueArray_Release(debug_extra_refs);
 }
 #endif /* ALL_CHECKS */
 
 DEFINEFN
-void duplicate_array(vinfo_array_t *target, vinfo_array_t *source) {
+void ValueArray_Duplicate(ValueArray *target, ValueArray *source) {
   /* make a depth copy of an array.
      Same requirements as psyco_duplicate().
      Do not use for arrays of length 0. */
   int i;
   for (i = 0; i < source->count; i++) {
-    vinfo_t *sourcevi = source->items[i];
+    Value *sourcevi = source->items[i];
     if (sourcevi == NULL)
       target->items[i] = NULL;
     else if (sourcevi->tmp != NULL) {
       target->items[i] = sourcevi->tmp;
       target->items[i]->refcount++;
     } else {
-      vinfo_t *targetvi = vinfo_copy(sourcevi);
+      Value *targetvi = Value_Copy(sourcevi);
       targetvi->tmp = NULL;
       target->items[i] = sourcevi->tmp = targetvi;
     }
@@ -371,9 +371,9 @@ CompilerState *psyco_duplicate(CompilerState *state) {
   CompilerState *result = CompilerState_New(state->vlocals.count);
   psyco_assert_coherent(state);
   assert_cleared_tmp_marks(&state->vlocals);
-  duplicate_array(&result->vlocals, &state->vlocals);
+  ValueArray_Duplicate(&result->vlocals, &state->vlocals);
 
-  /* set the register pointers of 'result' to the new vinfo_t's */
+  /* set the register pointers of 'result' to the new Value's */
   DUPLICATE_PROCESSOR(result, state);
 
   /* the rest of the data is copied with no change */
@@ -390,17 +390,17 @@ CompilerState *psyco_duplicate(CompilerState *state) {
 
 DEFINEFN void CompilerState_Delete(CompilerState *state) {
   pyc_data_release(&state->pr);
-  deallocate_array(&state->vlocals, NULL);
+  ValueArray_Deallocate(&state->vlocals, NULL);
   PyMem_FREE(state);
 }
 
 DEFINEFN
-bool psyco_limit_nested_weight(CompilerState *state, vinfo_array_t *array,
+bool psyco_limit_nested_weight(CompilerState *state, ValueArray *array,
                                int nw_index, signed char nw_end) {
   signed char nw;
   int i;
   for (i = array->count; i--;) {
-    vinfo_t *vi = array->items[i];
+    Value *vi = array->items[i];
     if (vi != NULL) {
       nw = nw_end;
       if (is_virtualtime(vi->source)) {
@@ -423,7 +423,7 @@ bool psyco_limit_nested_weight(CompilerState *state, vinfo_array_t *array,
 }
 
 DEFINEFN
-long direct_read_vinfo(vinfo_t *vi, char *data) {
+long direct_read_value(Value *vi, char *data) {
   int sindex;
   if (vi == NULL) {
     PyErr_SetString(PyExc_SystemError, "undefined value");
@@ -439,13 +439,13 @@ long direct_read_vinfo(vinfo_t *vi, char *data) {
     return CompileTime_Get(vi->source)->value;
 
   default:
-    Py_FatalError("Psyco: virtual-time direct_read_vinfo");
+    Py_FatalError("Psyco: virtual-time direct_read_value");
     return 0;
   }
 }
 
 DEFINEFN
-PyObject *direct_xobj_vinfo(vinfo_t *vi, char *data) {
+PyObject *direct_xobj_value(Value *vi, char *data) {
   int sindex;
   PyObject *o = NULL;
   if (vi != NULL) {
@@ -472,9 +472,9 @@ PyObject *direct_xobj_vinfo(vinfo_t *vi, char *data) {
 
 /*****************************************************************/
 
-PSY_INLINE vinfo_t *field_read(CompilerState *state, vinfo_t *vi, long offset,
-                               vinfo_t *vindex, defield_t df, bool newref) {
-  vinfo_t *result = v_mem_mov(state, NULL, vi, vindex, offset, FIELD_SIZE2(df),
+PSY_INLINE Value *field_read(CompilerState *state, Value *vi, long offset,
+                               Value *vindex, defield_t df, bool newref) {
+  Value *result = v_mem_mov(state, NULL, vi, vindex, offset, FIELD_SIZE2(df),
                               ((long)df & FIELD_UNSIGNED) == 0);
   if ((long)df & FIELD_NONNEG) {
     assert_nonneg(result);
@@ -488,22 +488,22 @@ PSY_INLINE vinfo_t *field_read(CompilerState *state, vinfo_t *vi, long offset,
 }
 
 DEFINEFN
-vinfo_t *psyco_internal_getfld(CompilerState *state, int findex, defield_t df,
-                               vinfo_t *vi, long offset) {
+Value *psyco_internal_getfld(CompilerState *state, int findex, defield_t df,
+                               Value *vi, long offset) {
   bool newref = !((long)df & FIELD_INTL_NOREF);
-  vinfo_t *vf;
+  Value *vf;
   if (is_virtualtime(vi->source)) {
-    vf = vinfo_getitem(vi, findex);
+    vf = Value_GetItem(vi, findex);
     if (vf != NULL)
       goto done;
-    if (!compute_vinfo(vi, state))
+    if (!Value_Compute(vi, state))
       return NULL;
   }
   if ((long)df & FIELD_MUTABLE) {
     extra_assert(newref);
     return field_read(state, vi, offset, NULL, df, newref);
   }
-  vf = vinfo_getitem(vi, findex);
+  vf = Value_GetItem(vi, findex);
   if (vf != NULL)
     goto done;
 
@@ -537,25 +537,25 @@ vinfo_t *psyco_internal_getfld(CompilerState *state, int findex, defield_t df,
       }
       break;
     }
-    vf = vinfo_new(CompileTime_NewSk(sk_new(result, sk_flag)));
+    vf = Value_New(CompileTime_NewSk(sk_new(result, sk_flag)));
   }
 
   if (((long)df & FIELD_ARRAY) && newref)
     return vf;
   CHECK_FIELD_INDEX(findex);
-  vinfo_setitem(state, vi, findex, vf);
+  Value_SetItem(state, vi, findex, vf);
 
 done:
   if (newref)
-    vinfo_incref(vf);
+    Value_Incref(vf);
   return vf;
 }
 
 DEFINEFN
-vinfo_t *psyco_get_field_array(CompilerState *state, vinfo_t *vi, defield_t df,
-                               vinfo_t *vindex) {
+Value *psyco_get_field_array(CompilerState *state, Value *vi, defield_t df,
+                               Value *vindex) {
   long offset = FIELD_C_OFFSET(df);
-  if (!compute_vinfo(vindex, state))
+  if (!Value_Compute(vindex, state))
     return NULL;
 
   extra_assert((long)df & FIELD_ARRAY);
@@ -563,7 +563,7 @@ vinfo_t *psyco_get_field_array(CompilerState *state, vinfo_t *vi, defield_t df,
     return psyco_get_nth_field(state, vi, df,
                                CompileTime_Get(vindex->source)->value);
   } else {
-    if (!compute_vinfo(vi, state))
+    if (!Value_Compute(vi, state))
       return NULL;
     return field_read(state, vi, offset, vindex, df, true);
   }
@@ -571,17 +571,17 @@ vinfo_t *psyco_get_field_array(CompilerState *state, vinfo_t *vi, defield_t df,
 
 DEFINEFN
 bool psyco_internal_putfld(CompilerState *state, int findex, defield_t df,
-                           vinfo_t *vi, long offset, vinfo_t *value) {
+                           Value *vi, long offset, Value *value) {
   if (is_virtualtime(vi->source)) {
-    vinfo_t *vf = vinfo_getitem(vi, findex);
+    Value *vf = Value_GetItem(vi, findex);
     if (vf != NULL) {
       /* can only set field virtually if a value was
          previously found */
-      vinfo_incref(value);
-      vinfo_setitem(state, vi, findex, value);
+      Value_Incref(value);
+      Value_SetItem(state, vi, findex, value);
       return true;
     }
-    if (!compute_vinfo(vi, state))
+    if (!Value_Compute(vi, state))
       return false;
   }
   extra_assert((long)df & FIELD_MUTABLE);
@@ -591,7 +591,7 @@ bool psyco_internal_putfld(CompilerState *state, int findex, defield_t df,
   }
   if (FIELD_HAS_REF(df)) {
     /* 'value' is a PyObject* that wants to hold a reference */
-    if (vinfo_getitem(vi, findex) == value) {
+    if (Value_GetItem(vi, findex) == value) {
       /* special case: writing a value that is already
          virtually there.  This is common when promoting
          objects out of virtual-time.  In this case, we try
@@ -607,7 +607,7 @@ bool psyco_internal_putfld(CompilerState *state, int findex, defield_t df,
          lot of cases it avoids a Py_INCREF()/Py_DECREF()
          pair, which costs more. */
       if (decref_create_new_lastref(state, value)) {
-        vinfo_setitem(state, vi, findex, NULL);
+        Value_SetItem(state, vi, findex, NULL);
       }
     } else {
       /* common case */
@@ -618,10 +618,10 @@ bool psyco_internal_putfld(CompilerState *state, int findex, defield_t df,
 }
 
 DEFINEFN
-bool psyco_put_field_array(CompilerState *state, vinfo_t *vi, defield_t df,
-                           vinfo_t *vindex, vinfo_t *value) {
+bool psyco_put_field_array(CompilerState *state, Value *vi, defield_t df,
+                           Value *vindex, Value *value) {
   long offset = FIELD_C_OFFSET(df);
-  if (!compute_vinfo(vindex, state))
+  if (!Value_Compute(vindex, state))
     return false;
 
   extra_assert((long)df & FIELD_ARRAY);
@@ -629,7 +629,7 @@ bool psyco_put_field_array(CompilerState *state, vinfo_t *vi, defield_t df,
     return psyco_put_nth_field(state, vi, df,
                                CompileTime_Get(vindex->source)->value, value);
   } else {
-    if (!compute_vinfo(vi, state))
+    if (!Value_Compute(vi, state))
       return false;
     if (v_mem_mov(state, value, vi, vindex, offset, FIELD_SIZE2(df),
                   ((long)df & FIELD_UNSIGNED)) == NULL) {
@@ -645,7 +645,7 @@ bool psyco_put_field_array(CompilerState *state, vinfo_t *vi, defield_t df,
 }
 
 DEFINEFN
-void psyco_assert_field(CompilerState *state, vinfo_t *vi, defield_t df,
+void psyco_assert_field(CompilerState *state, Value *vi, defield_t df,
                         long value) {
   long sk_flag = 0;
   extra_assert(!((long)df & FIELD_MUTABLE));
@@ -653,9 +653,9 @@ void psyco_assert_field(CompilerState *state, vinfo_t *vi, defield_t df,
   if (is_compiletime(vi->source)) {
 #if ALL_CHECKS
     /* check assertion at compile-time */
-    vinfo_t *vf = psyco_get_field(state, vi, df);
+    Value *vf = psyco_get_field(state, vi, df);
     extra_assert(CompileTime_Get(vf->source)->value == value);
-    vinfo_decref(vf, state);
+    Value_Decref(vf, state);
 #endif
   } else {
     if (FIELD_HAS_REF(df)) {
@@ -663,8 +663,8 @@ void psyco_assert_field(CompilerState *state, vinfo_t *vi, defield_t df,
       sk_flag = SkFlagPyObj;
     }
     CHECK_FIELD_INDEX(df);
-    vinfo_setitem(state, vi, FIELD_INDEX(df),
-                  vinfo_new(CompileTime_NewSk(sk_new(value, sk_flag))));
+    Value_SetItem(state, vi, FIELD_INDEX(df),
+                  Value_New(CompileTime_NewSk(sk_new(value, sk_flag))));
   }
 }
 
@@ -789,7 +789,7 @@ code_t *psyco_compile(CompilerState *state, mergepoint_t *mp,
 
     if (cmp != NULL) /* partial match */
     {
-      /* cmp->diff points to an array of vinfo_ts: make them run-time */
+      /* cmp->diff points to an array of Values: make them run-time */
       int i;
       for (i = cmp->diff->count; i--;)
         psyco_unfix(state, cmp->diff->items[i]);
@@ -901,14 +901,14 @@ CodeBufferObject *psyco_compile_code(CompilerState *state, mergepoint_t *mp) {
 
 /*****************************************************************/
 
-static bool computed_do_not_use(CompilerState *state, vinfo_t *vi) {
+static bool computed_do_not_use(CompilerState *state, Value *vi) {
   fprintf(stderr, "psyco: internal error (computed_do_not_use)\n");
   extra_assert(0); /* stop if debugging */
   vi->source = SOURCE_DUMMY;
   return true;
 }
 
-static PyObject *direct_computed_do_not_use(vinfo_t *vi, char *data) {
+static PyObject *direct_computed_do_not_use(Value *vi, char *data) {
   PyErr_SetString(PyExc_SystemError,
                   "internal error (direct_computed_do_not_use)");
   extra_assert(0); /* stop if debugging */
@@ -936,7 +936,7 @@ CompilerState *CompilerState_FromCode(PyCodeObject *co, PyObject *globals,
   int i, argc, extras;
   CompilerState *state;
   Source rsrc;
-  vinfo_t *v;
+  Value *v;
 
   extras = co->co_stacksize + co->co_nlocalsplus;
 
@@ -947,7 +947,7 @@ CompilerState *CompilerState_FromCode(PyCodeObject *co, PyObject *globals,
 
   /* We borrow 'globals' and 'co'. The compiled code only runs in a frame of
      its function, which keeps both alive. */
-  LOC_GLOBALS = vinfo_new(CompileTime_New((long)globals));
+  LOC_GLOBALS = Value_New(CompileTime_New((long)globals));
 
   argc = co->co_argcount;
   if (co->co_flags & CO_VARARGS)
@@ -962,7 +962,7 @@ CompilerState *CompilerState_FromCode(PyCodeObject *co, PyObject *globals,
       state->stack_depth += sizeof(long);
       /* borrowed references from the frame object */
       rsrc = RunTime_NewStack(state->stack_depth, false, false);
-      v = vinfo_new(rsrc);
+      v = Value_New(rsrc);
       LOC_LOCALS_PLUS[--i] = v;
     }
     /* skip the unbound local variables */
@@ -977,23 +977,23 @@ CompilerState *CompilerState_FromCode(PyCodeObject *co, PyObject *globals,
   if (co->co_flags & CO_VARKEYWORDS) {
     state->stack_depth += sizeof(long);
     rsrc = RunTime_NewStack(state->stack_depth, false, false);
-    v = vinfo_new(rsrc);
+    v = Value_New(rsrc);
     /* known to be a dict */
     /*Psyco_AssertType(NULL, v, &PyDict_Type);*/
     rsrc = CompileTime_New((long)&PyDict_Type);
-    v->array = array_new(FIELDS_TOTAL(OB_type));
-    v->array->items[iOB_TYPE] = vinfo_new(rsrc);
+    v->array = ValueArray_New(FIELDS_TOTAL(OB_type));
+    v->array->items[iOB_TYPE] = Value_New(rsrc);
     LOC_LOCALS_PLUS[--i] = v;
   }
   /* initialize the extra arguments tuple */
   if (co->co_flags & CO_VARARGS) {
     state->stack_depth += sizeof(long);
     rsrc = RunTime_NewStack(state->stack_depth, false, false);
-    v = vinfo_new(rsrc);
+    v = Value_New(rsrc);
     /* known to be a tuple */
     rsrc = CompileTime_New((long)&PyTuple_Type);
-    v->array = array_new(iOB_TYPE + 1);
-    v->array->items[iOB_TYPE] = vinfo_new(rsrc);
+    v->array = ValueArray_New(iOB_TYPE + 1);
+    v->array->items[iOB_TYPE] = Value_New(rsrc);
     LOC_LOCALS_PLUS[--i] = v;
   }
   /* initialize the regular arguments */
@@ -1003,7 +1003,7 @@ CompilerState *CompilerState_FromCode(PyCodeObject *co, PyObject *globals,
     state->stack_depth += sizeof(long);
     /* arguments get borrowed references */
     rsrc = RunTime_NewStack(state->stack_depth, false, false);
-    v = vinfo_new(rsrc);
+    v = Value_New(rsrc);
     LOC_LOCALS_PLUS[--i] = v;
   }
   /* the rest of the stack in LOC_LOCALS_PLUS is
@@ -1016,6 +1016,6 @@ CompilerState *CompilerState_FromCode(PyCodeObject *co, PyObject *globals,
   /* set up the CALL return address */
   state->stack_depth += sizeof(long);
   rsrc = RunTime_NewStack(state->stack_depth, false, false);
-  LOC_CONTINUATION = vinfo_new(rsrc);
+  LOC_CONTINUATION = Value_New(rsrc);
   return state;
 }

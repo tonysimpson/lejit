@@ -8,25 +8,25 @@ static PyCFunction cimpl_len;
 static PyCFunction cimpl_abs;
 static PyCFunction cimpl_divmod;
 
-static vinfo_t *pbuiltin_id(CompilerState *state, vinfo_t *vself, vinfo_t *vobj) {
+static Value *pbuiltin_id(CompilerState *state, Value *vself, Value *vobj) {
   return psyco_generic_call(state, PyLong_FromVoidPtr, CfCommonNewRefPyObject, "v",
                             vobj);
 }
 
-static vinfo_t *pbuiltin_len(CompilerState *state, vinfo_t *vself, vinfo_t *vobj) {
-  vinfo_t *result;
+static Value *pbuiltin_len(CompilerState *state, Value *vself, Value *vobj) {
+  Value *result;
   result = PsycoObject_Size(state, vobj);
   if (result != NULL)
     result = PsycoLong_FROM_LONG(state, result);
   return result;
 }
 
-static vinfo_t *pbuiltin_abs(CompilerState *state, vinfo_t *vself, vinfo_t *vobj) {
+static Value *pbuiltin_abs(CompilerState *state, Value *vself, Value *vobj) {
   return PsycoNumber_Absolute(state, vobj);
 }
 
-static vinfo_t *pbuiltin_divmod(CompilerState *state, vinfo_t *vself,
-                                vinfo_t *vargs) {
+static Value *pbuiltin_divmod(CompilerState *state, Value *vself,
+                                Value *vargs) {
   int tuplesize = PsycoTuple_Load(vargs); /* -1 if unknown */
 
   if (tuplesize == 2) {

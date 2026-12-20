@@ -26,39 +26,39 @@
 EXTERNVAR source_virtual_t psyco_computed_float;
 
 /* !! consumes a references to vdouble. PsycoFloat_FromLong() does not. */
-PSY_INLINE vinfo_t* PsycoFloat_FROM_DOUBLE(vinfo_t* vdouble)
+PSY_INLINE Value* PsycoFloat_FROM_DOUBLE(Value* vdouble)
 {
-	vinfo_t* result = vinfo_new(VirtualTime_New(&psyco_computed_float));
-	result->array = array_new(FLOAT_TOTAL);
+	Value* result = Value_New(VirtualTime_New(&psyco_computed_float));
+	result->array = ValueArray_New(FLOAT_TOTAL);
 	result->array->items[iOB_TYPE] =
-		vinfo_new(CompileTime_New((long)(&PyFloat_Type)));
+		Value_New(CompileTime_New((long)(&PyFloat_Type)));
 	result->array->items[iFLOAT_OB_FVAL] = vdouble;
 	return result;
 }
 
-PSY_INLINE vinfo_t* PsycoFloat_FromDouble(vinfo_t* vdouble)
+PSY_INLINE Value* PsycoFloat_FromDouble(Value* vdouble)
 {
-	vinfo_incref(vdouble);
+	Value_Incref(vdouble);
 	return PsycoFloat_FROM_DOUBLE(vdouble);
 }
 
-EXTERNFN vinfo_t* PsycoFloat_FromFloat(CompilerState* state, vinfo_t* vfloat);
+EXTERNFN Value* PsycoFloat_FromFloat(CompilerState* state, Value* vfloat);
 
-PSY_INLINE vinfo_t* PsycoFloat_AS_DOUBLE(CompilerState* state, vinfo_t* v)
+PSY_INLINE Value* PsycoFloat_AS_DOUBLE(CompilerState* state, Value* v)
 {	/* no type check; does not return a new reference. */
 	return psyco_get_const(state, v, FLOAT_ob_fval);
 }
 
 /* return a new ref */
-EXTERNFN bool PsycoFloat_AsDouble(CompilerState* state, vinfo_t* v, vinfo_t** vd);
+EXTERNFN bool PsycoFloat_AsDouble(CompilerState* state, Value* v, Value** vd);
 
 /* return true if successful, false if error or promotion, or
    -1 if the convertion is impossible */
-EXTERNFN int psyco_convert_to_double(CompilerState* state, vinfo_t* vobj,
-                                     vinfo_t** pv);
+EXTERNFN int psyco_convert_to_double(CompilerState* state, Value* vobj,
+                                     Value** pv);
 
-/*EXTERNFN condition_code_t float_cmp(CompilerState* state, vinfo_t* a1, vinfo_t* a2, 
-  vinfo_t* b1, vinfo_t* b2, int op);*/
+/*EXTERNFN condition_code_t float_cmp(CompilerState* state, Value* a1, Value* a2, 
+  Value* b1, Value* b2, int op);*/
 
 
 /* Some C implementations made visible for Modules/pmath.c */

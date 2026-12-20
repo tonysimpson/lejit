@@ -12,9 +12,9 @@
 struct dmove_s {
   CompilerState* state;
   int original_stack_depth;
-  char* usages;   /* buffer: array of vinfo_t*, see ORIGINAL_VINFO() below */
+  char* usages;   /* buffer: array of Value*, see ORIGINAL_VALUE() below */
   int usages_size;
-  vinfo_t* copy_regs[REG_TOTAL];
+  Value* copy_regs[REG_TOTAL];
   code_t* code_origin;
   code_t* code_limit;
   code_t* code;   /* only used by data_update_stack() */
@@ -48,24 +48,24 @@ static code_t* data_new_buffer(code_t* code, struct dmove_s* dm)
     }
 }
 
-#define ORIGINAL_VINFO(spos)    (*(vinfo_t**)(dm->usages + (            \
+#define ORIGINAL_VALUE(spos)    (*(Value**)(dm->usages + (            \
 		extra_assert(0 <= (spos) && (spos) < dm->usages_size),  \
                 (spos))))
 
-static void data_original_table(vinfo_t* a, RunTimeSource bsource,
+static void data_original_table(Value* a, RunTimeSource bsource,
                                 struct dmove_s* dm)
 {
-  /* called on each run-time vinfo_t in the CompilerSnapshot.
-     Record in the array dm->usages which vinfo_t is found at what position
+  /* called on each run-time Value in the CompilerSnapshot.
+     Record in the array dm->usages which Value is found at what position
      in the stack. Ignore the ones after dm->usages_size: they correspond to
      stack positions which will soon be deleted (because the stack will
      shrink). Note: this uses the fact that RUNTIME_STACK_NONE is zero
      and uses the 0th item of dm->usages_size as general trash. */
   if (RUNTIME_STACK(a) < dm->usages_size)
-    ORIGINAL_VINFO(RUNTIME_STACK(a)) = a;
+    ORIGINAL_VALUE(RUNTIME_STACK(a)) = a;
 }
 
-static void data_update_stack(vinfo_t* a, RunTimeSource bsource,
+static void data_update_stack(Value* a, RunTimeSource bsource,
                               struct dmove_s* dm)
 {
   CompilerState* state = dm->state;
@@ -73,7 +73,7 @@ static void data_update_stack(vinfo_t* a, RunTimeSource bsource,
   long dststack = getstack(bsource);
   long srcstack = getstack(a->source);
   char rg, rgb;
-  vinfo_t* overridden;
+  Value* overridden;
   /* check for values passing from no-reference to reference */
   if (has_rtref(bsource)) {  /* destination has ref */
     if (has_rtref(a->source))   /* source has ref too */
@@ -92,7 +92,7 @@ static void data_update_stack(vinfo_t* a, RunTimeSource bsource,
            the original reference owned by 'a' (if any) and for
            the following copies the following increfing code is
            executed as well. */
-        RTVINFO_IN_REG(a);
+        RUNTIME_VALUE_IN_REG(a);
         rg = RUNTIME_REG(a);
         INC_OB_REFCNT_CC(rg);
       }
@@ -121,11 +121,11 @@ static void data_update_stack(vinfo_t* a, RunTimeSource bsource,
           /*SET_RUNTIME_REG_TO(a, rg); ignored*/
         }
       /* is there already a pending value at 'dststack'? */
-      overridden = ORIGINAL_VINFO(dststack);
+      overridden = ORIGINAL_VALUE(dststack);
       if (overridden == NULL || RUNTIME_STACK(overridden) != dststack)
         goto can_save_only; /* no -- just save the new value to 'dststack'.
                                The case RUNTIME_STACK(overridden) != dststack
-                               corresponds to a vinfo_t which has been moved
+                               corresponds to a Value which has been moved
                                elsewhere in the mean time. */
       
       /* yes -- careful! We might have to save the current value of
@@ -155,7 +155,7 @@ static void data_update_stack(vinfo_t* a, RunTimeSource bsource,
         }
       /* Now 'a' is at 'dststack', but might still be in 'rg' too */
       a->source = RunTime_New1(dststack, rg, false, false);
-      ORIGINAL_VINFO(dststack) = a; /* 'a' is now there */
+      ORIGINAL_VALUE(dststack) = a; /* 'a' is now there */
       
       if (code > dm->code_limit)
         /* oops, buffer overflow. Start a new buffer */
@@ -166,7 +166,7 @@ static void data_update_stack(vinfo_t* a, RunTimeSource bsource,
 }
 
 static code_t* data_free_unused(code_t* code, struct dmove_s* dm,
-                                vinfo_array_t* aa)
+                                ValueArray* aa)
 {
   /* decref any object that would be present in 'state' but not at all in
      the snapshot. Note that it is uncommon that this function actually
@@ -174,7 +174,7 @@ static code_t* data_free_unused(code_t* code, struct dmove_s* dm,
   int i = aa->count;
   while (i--)
     {
-      vinfo_t* a = aa->items[i];
+      Value* a = aa->items[i];
       if (a != NULL)
         {
           if (has_rtref(a->source))
@@ -215,7 +215,7 @@ code_t* psyco_unify(CompilerState* state, vcompatible_t* lastmatch,
   le_trace_unify(state, target_codebuf); 
   extra_assert(lastmatch->diff == NullArray);  /* unify with exact match only */
   psyco_assert_coherent(state);
-  dm.usages_size = sdepth + sizeof(vinfo_t**);
+  dm.usages_size = sdepth + sizeof(Value**);
   dm.usages = (char*) PyMem_MALLOC(dm.usages_size);
   if (dm.usages == NULL)
     OUT_OF_MEMORY();
@@ -248,18 +248,18 @@ code_t* psyco_unify(CompilerState* state, vcompatible_t* lastmatch,
 
   /* decref any object that would be present in 'state' but not at all in
      the snapshot (data_update_stack() has removed the 'ref' tag of all
-     vinfo_ts it actually used from 'state') */
+     Values it actually used from 'state') */
   code = data_free_unused(code, &dm, &state->vlocals);
 
   /* update the registers (1): reg-to-reg moves and exchanges */
     for (i=0; i<REG_TOTAL; i++) {
-        vinfo_t* v = dm.copy_regs[i];
+        Value* v = dm.copy_regs[i];
         if (v != NULL) {
             reg_t rg = RUNTIME_REG(v);
             if (rg != REG_NONE) {
                 if (rg != i) {
                     /* Value v is in rg but needs to be in register i */
-                    vinfo_t *v2 = REG_NUMBER(state, i);
+                    Value *v2 = REG_NUMBER(state, i);
                     if (v2 != NULL) {
                         /* Theres something in register i exchange and update */
                         le_trace_begin_simple_code(code);
@@ -290,10 +290,10 @@ code_t* psyco_unify(CompilerState* state, vcompatible_t* lastmatch,
     }
     /* update the registers (2): stack-to-register loads */
     for (i=0; i<REG_TOTAL; i++) {
-        vinfo_t* v = dm.copy_regs[i];
+        Value* v = dm.copy_regs[i];
         if (v != NULL) {
             le_trace_begin_simple_code(code);
-            RTVINFO_FROM_STACK_TO_REG(v, i);
+            RUNTIME_VALUE_FROM_STACK_TO_REG(v, i);
             le_trace_end_simple_code(code);
 
         }

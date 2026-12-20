@@ -2,7 +2,7 @@
 #include "../codegen.h"
 #include "../vcompiler.h"
 
-DEFINEFN vinfo_t* v_mem_mov(CompilerState *state, vinfo_t *v, vinfo_t *base, vinfo_t *index, long offset, unsigned char scale, bool signed_) {
+DEFINEFN Value* v_mem_mov(CompilerState *state, Value *v, Value *base, Value *index, long offset, unsigned char scale, bool signed_) {
     reg_t v_reg, base_reg, index_reg;
     reg_t r;
     long value = 0;
@@ -14,7 +14,7 @@ DEFINEFN vinfo_t* v_mem_mov(CompilerState *state, vinfo_t *v, vinfo_t *base, vin
 
     if (v != NULL) {
         /* may emit code */
-        if (!compute_vinfo(v, state)) {
+        if (!Value_Compute(v, state)) {
             return NULL;
         }
     }
@@ -22,7 +22,7 @@ DEFINEFN vinfo_t* v_mem_mov(CompilerState *state, vinfo_t *v, vinfo_t *base, vin
     BEGIN_CODE
     if (v == NULL) {
         NEED_FREE_REG_COND(v_reg, (v_reg != V_GET_REG(base) && v_reg != V_GET_REG(index)));
-        v = vinfo_new(RunTime_New(v_reg, false, (signed_) == false));
+        v = Value_New(RunTime_New(v_reg, false, (signed_) == false));
         REG_NUMBER(state, v_reg) = v;
         read = true;
     } else {
@@ -30,7 +30,7 @@ DEFINEFN vinfo_t* v_mem_mov(CompilerState *state, vinfo_t *v, vinfo_t *base, vin
             v_reg = V_GET_REG(v);
             if (v_reg == REG_NONE) {
                 NEED_FREE_REG_COND(v_reg, (v_reg != V_GET_REG(base) && v_reg != V_GET_REG(index)));
-                RTVINFO_FROM_STACK_TO_REG(v, v_reg);
+                RUNTIME_VALUE_FROM_STACK_TO_REG(v, v_reg);
             }
         } else {
             v_reg = REG_NONE;
@@ -50,7 +50,7 @@ DEFINEFN vinfo_t* v_mem_mov(CompilerState *state, vinfo_t *v, vinfo_t *base, vin
         base_reg = V_GET_REG(base);
         if (base_reg == REG_NONE) {
             NEED_FREE_REG_COND(base_reg, (base_reg != V_GET_REG(index) && base_reg != V_GET_REG(v)));
-            RTVINFO_FROM_STACK_TO_REG(base, base_reg);
+            RUNTIME_VALUE_FROM_STACK_TO_REG(base, base_reg);
         }
     } else {
         base_reg = REG_NONE;
@@ -63,7 +63,7 @@ DEFINEFN vinfo_t* v_mem_mov(CompilerState *state, vinfo_t *v, vinfo_t *base, vin
             index_reg = V_GET_REG(index);
             if (index_reg == REG_NONE) {
                 NEED_FREE_REG_COND(index_reg, (index_reg != V_GET_REG(base) && index_reg != V_GET_REG(v)));
-                RTVINFO_FROM_STACK_TO_REG(index, index_reg);
+                RUNTIME_VALUE_FROM_STACK_TO_REG(index, index_reg);
             }
         } else {
             index_reg = REG_NONE;

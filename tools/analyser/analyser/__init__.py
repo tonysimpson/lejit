@@ -112,18 +112,18 @@ CodeBufferObject = types.struct_type(
     ]
 )
 PyFrameObject_pointer.referenced_type = PyFrameObject
-vinfo_t_pointer = types.pointer_type(None)
-vinfo_array_t = types.struct_type(
+Value_pointer = types.pointer_type(None)
+ValueArray = types.struct_type(
     ('count', types.int32),
-    ('items', types.array_type(7, vinfo_t_pointer, checked=False))
+    ('items', types.array_type(7, Value_pointer, checked=False))
 )
-vinfo_t = types.struct_type(
+Value = types.struct_type(
     ('refcount', types.int32),
     ('source', types.uint64),
-    ('array', types.pointer_type(vinfo_array_t)),
-    ('tmp', vinfo_t_pointer),
+    ('array', types.pointer_type(ValueArray)),
+    ('tmp', Value_pointer),
 )
-vinfo_t_pointer.referenced_type = vinfo_t
+Value_pointer.referenced_type = Value
 PyTryBlock = types.struct_type(
     ('b_type', types.int32),
     ('b_handler', types.int32),
@@ -140,29 +140,29 @@ pyc_data_t = types.struct_type(
     ('stack_base', types.int32),
     ('stack_level', types.int32),
     ('merge_points', types.uint64),
-    ('exc', vinfo_t),
-    ('val', vinfo_t),
-    ('tb', vinfo_t),
+    ('exc', Value),
+    ('val', Value),
+    ('tb', Value),
     ('f_builtins', types.uint64),
     ('changing_globals', types.uint64),
 )
 reg_t = types.int32 # XXX - an enum type?
-PsycoObject = types.struct_type(
+CompilerState = types.struct_type(
     ('code', types.uint64),
     ('codelimit', types.uint64),
     ('stack_depth', types.int32),
-    ('reg_array', types.array_type(16, vinfo_t_pointer)),
-    ('ccregs', types.array_type(2, vinfo_t_pointer)),
+    ('reg_array', types.array_type(16, Value_pointer)),
+    ('ccregs', types.array_type(2, Value_pointer)),
     ('last_used_reg', reg_t),
     ('respawn_cnt', types.int32),
     ('respawn_proxy', types.uint64),
     ('pr', pyc_data_t),
-    ('vlocals', vinfo_array_t)
+    ('vlocals', ValueArray)
 )
 
 
-def psycoobject_get_python_location(po_ptr):
-    pr = po_ptr.value.pr
+def get_python_location(state_ptr):
+    pr = state_ptr.value.pr
     if not pr.co:
         return None
     inst = pr.next_instr
@@ -246,22 +246,22 @@ class SimpleExecutionTracer:
         return True
 
     def _le_trace_begin_code(self, db):
-        po_ptr = db.reference(db.registers.rdi, PsycoObject)
-        self._begin = po_ptr.value.code
+        state_ptr = db.reference(db.registers.rdi, CompilerState)
+        self._begin = state_ptr.value.code
         self._trace_points = {}
-        self._begin_stack_depth = po_ptr.value.stack_depth
+        self._begin_stack_depth = state_ptr.value.stack_depth
         return True
 
     def _le_trace_end_code(self, db):
-        po_ptr = db.reference(db.registers.rdi, PsycoObject)
-        end = po_ptr.value.code
+        state_ptr = db.reference(db.registers.rdi, CompilerState)
+        end = state_ptr.value.code
         if self._begin == end:
             return
         self._trace.chop(self._begin, end)
         for address, function in self._trace_points.items():
             self._trace[address:address+1] = function
         self.code_gen.chop(self._begin, end)
-        g = generated_code([i.function_name for i in db.backtrace()], psycoobject_get_python_location(po_ptr), self._begin_stack_depth, self.sequence_num)
+        g = generated_code([i.function_name for i in db.backtrace()], get_python_location(state_ptr), self._begin_stack_depth, self.sequence_num)
         self.sequence_num += 1
         self.code_gen[self._begin:end] = g
         db.raise_event('LE_CODE_GEN', begin=self._begin, end=end, info=g)

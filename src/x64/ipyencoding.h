@@ -70,17 +70,17 @@ EXTERNFN code_t *decref_dealloc_calling(code_t *code, CompilerState *state,
 /***   generic reference counting functions                  ***/
 
 /* emit Py_INCREF(v) for run-time v */
-PSY_INLINE void psyco_incref_rt(CompilerState *state, vinfo_t *v) {
+PSY_INLINE void psyco_incref_rt(CompilerState *state, Value *v) {
   reg_t rg;
   BEGIN_CODE
-  RTVINFO_IN_REG(v);
+  RUNTIME_VALUE_IN_REG(v);
   rg = RUNTIME_REG(v);
   INC_OB_REFCNT(rg);
   END_CODE
 }
 
 /* emit Py_INCREF(v) for non-virtual v */
-PSY_INLINE void psyco_incref_nv(CompilerState *state, vinfo_t *v) {
+PSY_INLINE void psyco_incref_nv(CompilerState *state, Value *v) {
   if (!is_compiletime(v->source))
     psyco_incref_rt(state, v);
   else {
@@ -91,11 +91,11 @@ PSY_INLINE void psyco_incref_nv(CompilerState *state, vinfo_t *v) {
 }
 
 /* emit Py_DECREF(v) for run-time v. Used by vcompiler.c when releasing a
-   run-time vinfo_t holding a reference to a Python object. */
-PSY_INLINE void psyco_decref_rt(CompilerState *state, vinfo_t *v) {
+   run-time Value holding a reference to a Python object. */
+PSY_INLINE void psyco_decref_rt(CompilerState *state, Value *v) {
   reg_t rg;
   BEGIN_CODE
-  RTVINFO_IN_REG(v);
+  RUNTIME_VALUE_IN_REG(v);
   rg = RUNTIME_REG(v);
   DEC_OB_REFCNT(rg);
   END_CODE
@@ -114,14 +114,14 @@ PSY_INLINE void psyco_decref_c(CompilerState *state, PyObject *o) {
    reference counter: */
 
 /* normal case */
-EXTERNFN void decref_create_new_ref(CompilerState *state, vinfo_t *w);
+EXTERNFN void decref_create_new_ref(CompilerState *state, Value *w);
 
 /* if 'w' is supposed to be freed soon, this function tries (if possible)
    to move an eventual Python reference owned by 'w' to the memory
    structure.  This avoids a Py_INCREF()/Py_DECREF() pair.
    Returns 'true' if the reference was successfully transfered;
    'false' does not mean failure. */
-EXTERNFN bool decref_create_new_lastref(CompilerState *state, vinfo_t *w);
+EXTERNFN bool decref_create_new_lastref(CompilerState *state, Value *w);
 
 /* psyco_processor_run() leaves the thread state here, relative to RBP */
 #define TSTATE_OFFSET (-8)

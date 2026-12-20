@@ -7,7 +7,7 @@
 static source_virtual_t psyco_computed_tuple;
 
 #if ALL_CHECKS
-static void check_ituple(vinfo_t* v)
+static void check_ituple(Value* v)
 {
 	int tuple_end = v->array->count;
 	int l1 = CompileTime_Get(v->array->items[iFIX_SIZE]->source)->value;
@@ -17,7 +17,7 @@ static void check_ituple(vinfo_t* v)
 # define check_ituple(v)    ;
 #endif
 
-static bool compute_tuple(CompilerState* state, vinfo_t* v)
+static bool compute_tuple(CompilerState* state, Value* v)
 {
 	int i, tuple_end;
 	check_ituple(v);
@@ -25,7 +25,7 @@ static bool compute_tuple(CompilerState* state, vinfo_t* v)
 	
 	/* check whether all tuple objects are constant */
 	for (i=iTUPLE_OB_ITEM; i<tuple_end; i++) {
-		vinfo_t* vi = v->array->items[i];
+		Value* vi = v->array->items[i];
 		if (!is_compiletime(vi->source))
 			break;  /* no */
 	}
@@ -50,7 +50,7 @@ static bool compute_tuple(CompilerState* state, vinfo_t* v)
 	else {
 		/* no -- code a call to PyTuple_New() */
 		int tuple_len = tuple_end - iTUPLE_OB_ITEM;
-		vinfo_t* tuple = psyco_generic_call(state, PyTuple_New,
+		Value* tuple = psyco_generic_call(state, PyTuple_New,
                                                     CfCommonNewRefPyObject,
                                                     "l", tuple_len);
 		if (tuple == NULL)
@@ -58,22 +58,22 @@ static bool compute_tuple(CompilerState* state, vinfo_t* v)
 
 		/* write the storing of the objects in the tuple */
 		for (i=0; i<tuple_len; i++) {
-			vinfo_t* vi = PsycoTuple_GET_ITEM(v, i);
+			Value* vi = PsycoTuple_GET_ITEM(v, i);
 			if (!psyco_put_nth_field(state, tuple,
 						 FMUT(FPYREF(TUPLE_ob_item)),
 						 i, vi)) {
-				vinfo_decref(tuple, state);
+				Value_Decref(tuple, state);
 				return false;
 			}
 			/* new references are made by psyco_put_nth_field() */
 		}
 		/* move the resulting non-virtual Python object back into 'v' */
-		vinfo_move(state, v, tuple);
+		Value_Move(state, v, tuple);
 	}
 	return true;
 }
 
-static PyObject* direct_compute_tuple(vinfo_t* v, char* data)
+static PyObject* direct_compute_tuple(Value* v, char* data)
 {
 	int i, tuple_end;
 	PyObject* result;
@@ -86,7 +86,7 @@ static PyObject* direct_compute_tuple(vinfo_t* v, char* data)
 		return NULL;
 	
 	for (i=iTUPLE_OB_ITEM; i<tuple_end; i++) {
-		PyObject* obj = direct_xobj_vinfo(v->array->items[i], data);
+		PyObject* obj = direct_xobj_value(v->array->items[i], data);
 		if (obj == NULL) {
 			Py_DECREF(result);
 			return NULL;
@@ -97,32 +97,32 @@ static PyObject* direct_compute_tuple(vinfo_t* v, char* data)
 }
 
 DEFINEFN
-vinfo_t* PsycoTuple_New(int count, vinfo_t** source)
+Value* PsycoTuple_New(int count, Value** source)
 {
 	int i;
-	vinfo_t* r = vinfo_new(VirtualTime_New(&psyco_computed_tuple));
-	r->array = array_new(iTUPLE_OB_ITEM + count);
+	Value* r = Value_New(VirtualTime_New(&psyco_computed_tuple));
+	r->array = ValueArray_New(iTUPLE_OB_ITEM + count);
 	r->array->items[iOB_TYPE] =
-		vinfo_new(CompileTime_New((long)(&PyTuple_Type)));
-	r->array->items[iFIX_SIZE] = vinfo_new(CompileTime_New(count));
+		Value_New(CompileTime_New((long)(&PyTuple_Type)));
+	r->array->items[iFIX_SIZE] = Value_New(CompileTime_New(count));
 	if (source != NULL)
 		for (i=0; i<count; i++) {
-			vinfo_incref(source[i]);
+			Value_Incref(source[i]);
 			PsycoTuple_GET_ITEM(r, i) = source[i];
 		}
 	return r;
 }
 
 
-/* do not load a constant tuple into a vinfo_array_t if longer than: */
+/* do not load a constant tuple into a ValueArray if longer than: */
 #define CT_TUPLE_LOAD_SIZE_LIMIT    15
 
 DEFINEFN
-int PsycoTuple_Load(vinfo_t* tuple)
+int PsycoTuple_Load(Value* tuple)
 {
 	int size;
 	/* if the tuple is virtual, then all items in its
-	   vinfo_array_t are already filled */
+	   ValueArray are already filled */
 	if (tuple->source == VirtualTime_New(&psyco_computed_tuple))
 		size = tuple->array->count - iTUPLE_OB_ITEM;
 	else if (is_compiletime(tuple->source)) {
@@ -134,9 +134,9 @@ int PsycoTuple_Load(vinfo_t* tuple)
 		if (tuple->array->count < iTUPLE_OB_ITEM + size) {
 			if (/*not_too_much &&*/ size > CT_TUPLE_LOAD_SIZE_LIMIT)
 				return -1;
-			vinfo_array_grow(tuple, iTUPLE_OB_ITEM + size);
+			Value_GrowArray(tuple, iTUPLE_OB_ITEM + size);
 		}
-		/* load the tuple into the vinfo_array_t */
+		/* load the tuple into the ValueArray */
 		for (i=0; i<size; i++) {
 			if (PsycoTuple_GET_ITEM(tuple, i) == NULL) {
 				PyObject* item = PyTuple_GET_ITEM(o, i);
@@ -144,7 +144,7 @@ int PsycoTuple_Load(vinfo_t* tuple)
 							    SkFlagPyObj);
 				Py_INCREF(item);
 				PsycoTuple_GET_ITEM(tuple, i) =
-					vinfo_new(CompileTime_NewSk(sk));
+					Value_New(CompileTime_NewSk(sk));
 			}
 		}
 	}
@@ -154,9 +154,9 @@ int PsycoTuple_Load(vinfo_t* tuple)
 }
 
 DEFINEFN
-vinfo_t* PsycoTuple_Concat(CompilerState* state, vinfo_t* v1, vinfo_t* v2)
+Value* PsycoTuple_Concat(CompilerState* state, Value* v1, Value* v2)
 {
-	vinfo_t* result;
+	Value* result;
 	int len1, len2;
 	
 	if (Psyco_VerifyType(state, v1, &PyTuple_Type) != true)
@@ -176,12 +176,12 @@ vinfo_t* PsycoTuple_Concat(CompilerState* state, vinfo_t* v1, vinfo_t* v2)
 	/* XXX a "virtual tuple concatenation" would be cool */
 	len1 = PsycoTuple_Load(v1);  /* -1 if unknown */
 	if (len1 == 0) {
-		vinfo_incref(v2);
+		Value_Incref(v2);
 		return v2;
 	}
 	len2 = PsycoTuple_Load(v2);  /* -1 if unknown */
 	if (len2 == 0) {
-		vinfo_incref(v1);
+		Value_Incref(v1);
 		return v1;
 	}
 
@@ -201,13 +201,13 @@ vinfo_t* PsycoTuple_Concat(CompilerState* state, vinfo_t* v1, vinfo_t* v2)
 		int i;
 		result = PsycoTuple_New(len1+len2, NULL);
 		for (i=0; i<len1; i++) {
-			vinfo_t* v = PsycoTuple_GET_ITEM(v1, i);
-			vinfo_incref(v);
+			Value* v = PsycoTuple_GET_ITEM(v1, i);
+			Value_Incref(v);
 			PsycoTuple_GET_ITEM(result, i) = v;
 		}
 		for (i=0; i<len2; i++) {
-			vinfo_t* v = PsycoTuple_GET_ITEM(v2, i);
-			vinfo_incref(v);
+			Value* v = PsycoTuple_GET_ITEM(v2, i);
+			Value_Incref(v);
 			PsycoTuple_GET_ITEM(result, len1 + i) = v;
 		}
 	}
@@ -218,10 +218,10 @@ vinfo_t* PsycoTuple_Concat(CompilerState* state, vinfo_t* v1, vinfo_t* v2)
  /***************************************************************/
   /*** tuple objects meta-implementation                       ***/
 
-static vinfo_t* ptuple_item(CompilerState* state, vinfo_t* a, vinfo_t* i)
+static Value* ptuple_item(CompilerState* state, Value* a, Value* i)
 {
 	condition_code_t cc;
-	vinfo_t* vlen;
+	Value* vlen;
 
 	vlen = psyco_get_const(state, a, FIX_size);
 	if (vlen == NULL)

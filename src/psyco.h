@@ -114,8 +114,8 @@ EXTERNFN int psyco_fatal_error(char* msg, char* filename, int lineno);
 
 typedef unsigned char code_t;
 
-typedef struct vinfo_s vinfo_t;             /* defined in compiler.h */
-typedef struct vinfo_array_s vinfo_array_t; /* defined in compiler.h */
+typedef struct Value_s Value;             /* defined in compiler.h */
+typedef struct ValueArray_s ValueArray; /* defined in compiler.h */
 typedef struct CompilerState_s CompilerState;   /* defined in compiler.h */
 typedef struct CompilerSnapshot_s CompilerSnapshot; /* def in dispatcher.h */
 typedef struct CodeBufferObject_s CodeBufferObject;  /* def in codemanager.h */
@@ -124,8 +124,8 @@ typedef struct mergepoint_s mergepoint_t;   /* defined in mergepoint.h */
 
 /* moved here from vcompiler.h because needed by numerous header files.
    See vcompiler.h for comments */
-typedef bool (*compute_fn_t)(CompilerState* state, vinfo_t* vi);
-typedef PyObject* (*direct_compute_fn_t)(vinfo_t* vi, char* data);
+typedef bool (*compute_fn_t)(CompilerState* state, Value* vi);
+typedef PyObject* (*direct_compute_fn_t)(Value* vi, char* data);
 typedef struct {
   compute_fn_t compute_fn;
   direct_compute_fn_t direct_compute_fn;

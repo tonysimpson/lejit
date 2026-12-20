@@ -108,8 +108,8 @@ typedef enum {
 /* processor-depend part of CompilerState */
 #define PROCESSOR_STATE_FIELDS                                           \
   int stack_depth; /* the size of data currently pushed in the stack */        \
-  vinfo_t *reg_array[REG_TOTAL]; /* the 'vinfo_t' currently stored in regs */  \
-  vinfo_t *ccregs[2];            /* processor condition codes (aka flags)  */  \
+  Value *reg_array[REG_TOTAL]; /* the 'Value' currently stored in regs */  \
+  Value *ccregs[2];            /* processor condition codes (aka flags)  */  \
                                  /* ccregs[0] is for "positive" conditions */  \
                                  /* and ccregs[1] for "negative" ones      */  \
   reg_t last_used_reg;           /* the most recently used register        */
@@ -147,34 +147,34 @@ typedef enum {
 
 #define RUNTIME_STACK_MAX RunTime_StackMax
 #define RUNTIME_STACK_NONE RunTime_StackNone
-#define RUNTIME_REG(vi) RSOURCE_REG(((vinfo_t *)(vi))->source)
-#define RUNTIME_REG_IS_NONE(vi) RSOURCE_REG_IS_NONE(((vinfo_t *)(vi))->source)
-#define RUNTIME_STACK(vi) RSOURCE_STACK(((vinfo_t *)(vi))->source)
+#define RUNTIME_REG(vi) RSOURCE_REG(((Value *)(vi))->source)
+#define RUNTIME_REG_IS_NONE(vi) RSOURCE_REG_IS_NONE(((Value *)(vi))->source)
+#define RUNTIME_STACK(vi) RSOURCE_STACK(((Value *)(vi))->source)
 
 #define SET_RUNTIME_REG_TO(vi, rg)                                             \
-  (((vinfo_t *)(vi))->source = set_rtreg_to(((vinfo_t *)(vi))->source, rg))
+  (((Value *)(vi))->source = set_rtreg_to(((Value *)(vi))->source, rg))
 #define SET_RUNTIME_REG_TO_NONE(vi)                                            \
-  (((vinfo_t *)(vi))->source = set_rtreg_to_none(((vinfo_t *)(vi))->source))
+  (((Value *)(vi))->source = set_rtreg_to_none(((Value *)(vi))->source))
 #define SET_RUNTIME_STACK_TO(vi, s)                                            \
-  (((vinfo_t *)(vi))->source = set_rtstack_to(((vinfo_t *)(vi))->source, (s)))
+  (((Value *)(vi))->source = set_rtstack_to(((Value *)(vi))->source, (s)))
 #define SET_RUNTIME_STACK_TO_NONE(vi)                                          \
-  (((vinfo_t *)(vi))->source = set_rtstack_to_none(((vinfo_t *)(vi))->source))
+  (((Value *)(vi))->source = set_rtstack_to_none(((Value *)(vi))->source))
 
 #define KSOURCE_SOURCE(src) CompileTime_Get(src)
-#define KNOWN_SOURCE(vi) KSOURCE_SOURCE(((vinfo_t *)(vi))->source)
+#define KNOWN_SOURCE(vi) KSOURCE_SOURCE(((Value *)(vi))->source)
 
 #define NEXT_FREE_REG() next_free_reg(state)
 #define REG_NUMBER(state, rg) ((state)->reg_array[(int)(rg)])
 
-/* release a run-time vinfo_t */
-#define RTVINFO_RELEASE(rtsource)                                              \
+/* release a run-time Value */
+#define RUNTIME_VALUE_RELEASE(rtsource)                                              \
   do {                                                                         \
     if (!RSOURCE_REG_IS_NONE(rtsource))                                        \
       REG_NUMBER(state, RSOURCE_REG(rtsource)) = NULL;                            \
   } while (0)
 
-/* move a run-time vinfo_t */
-#define RTVINFO_MOVE(rtsource, vtarget)                                        \
+/* move a run-time Value */
+#define RUNTIME_VALUE_MOVE(rtsource, vtarget)                                        \
   do {                                                                         \
     if (!RSOURCE_REG_IS_NONE(rtsource))                                        \
       REG_NUMBER(state, RSOURCE_REG(rtsource)) = (vtarget);                       \
@@ -195,7 +195,7 @@ typedef enum {
     result->last_used_reg = state->last_used_reg;                                 \
   } while (0)
 
-#define RTVINFO_CHECK(state, vsource, found)                                      \
+#define RUNTIME_VALUE_CHECK(state, vsource, found)                                      \
   do {                                                                         \
     RunTimeSource _src = (vsource)->source;                                    \
     if (!RSOURCE_REG_IS_NONE(_src)) {                                          \
@@ -203,7 +203,7 @@ typedef enum {
       found[(int)RSOURCE_REG(_src)] = 1;                                       \
     }                                                                          \
   } while (0)
-#define RTVINFO_CHECKED(state, found)                                             \
+#define RUNTIME_VALUE_CHECKED(state, found)                                             \
   do {                                                                         \
     int i;                                                                     \
     for (i = 0; i < REG_TOTAL; i++)                                            \
@@ -858,7 +858,7 @@ typedef enum {
     }                                                                          \
   } while (0)
 
-/* Encodes  "INSTR register, source"  for a run-time or compile-time vinfo_t */
+/* Encodes  "INSTR register, source"  for a run-time or compile-time Value */
 #define COMMON_INSTR_FROM(group, rg, source)                                   \
   do {                                                                         \
     if (((source)&TimeMask) == RunTime)                                        \
@@ -919,20 +919,20 @@ typedef enum {
     }                                                                          \
   } while (0)
 
-EXTERNFN vinfo_t *bininstrgrp(CompilerState *state, int group, bool ovf, bool nonneg,
-                              vinfo_t *v1, vinfo_t *v2);
-EXTERNFN vinfo_t *bininstrmul(CompilerState *state, bool ovf, bool nonneg,
-                              vinfo_t *v1, vinfo_t *v2);
-EXTERNFN vinfo_t *bininstrshift(CompilerState *state, int group, bool nonneg,
-                                vinfo_t *v1, vinfo_t *v2);
+EXTERNFN Value *bininstrgrp(CompilerState *state, int group, bool ovf, bool nonneg,
+                              Value *v1, Value *v2);
+EXTERNFN Value *bininstrmul(CompilerState *state, bool ovf, bool nonneg,
+                              Value *v1, Value *v2);
+EXTERNFN Value *bininstrshift(CompilerState *state, int group, bool nonneg,
+                                Value *v1, Value *v2);
 EXTERNFN condition_code_t bininstrcmp(CompilerState *state, int base_py_op,
-                                      vinfo_t *v1, vinfo_t *v2);
-EXTERNFN vinfo_t *bininstrcond(CompilerState *state, condition_code_t cc,
+                                      Value *v1, Value *v2);
+EXTERNFN Value *bininstrcond(CompilerState *state, condition_code_t cc,
                                long immed_true, long immed_false);
-EXTERNFN vinfo_t *unaryinstrgrp(CompilerState *state, int group, bool ovf,
-                                bool nonneg, vinfo_t *v1);
-EXTERNFN vinfo_t *unaryinstrabs(CompilerState *state, bool ovf, bool nonneg,
-                                vinfo_t *v1);
+EXTERNFN Value *unaryinstrgrp(CompilerState *state, int group, bool ovf,
+                                bool nonneg, Value *v1);
+EXTERNFN Value *unaryinstrabs(CompilerState *state, bool ovf, bool nonneg,
+                                Value *v1);
 
 #define BINARY_INSTR_ADD(ovf, nonneg) bininstrgrp(state, 0, ovf, nonneg, v1, v2)
 #define BINARY_INSTR_OR(ovf, nonneg) bininstrgrp(state, 1, ovf, nonneg, v1, v2)
@@ -948,16 +948,16 @@ EXTERNFN vinfo_t *unaryinstrabs(CompilerState *state, bool ovf, bool nonneg,
 #define UNARY_INSTR_NEG(ovf, nonneg) unaryinstrgrp(state, 3, ovf, nonneg, v1)
 #define UNARY_INSTR_ABS(ovf, nonneg) unaryinstrabs(state, ovf, nonneg, v1)
 
-EXTERNFN vinfo_t *bint_add_i(CompilerState *state, vinfo_t *rt1, long value2,
+EXTERNFN Value *bint_add_i(CompilerState *state, Value *rt1, long value2,
                              bool unsafe);
-EXTERNFN vinfo_t *bint_mul_i(CompilerState *state, vinfo_t *v1, long value2,
+EXTERNFN Value *bint_mul_i(CompilerState *state, Value *v1, long value2,
                              bool ovf);
-EXTERNFN vinfo_t *bint_lshift_i(CompilerState *state, vinfo_t *v1, int counter);
-EXTERNFN vinfo_t *bint_rshift_i(CompilerState *state, vinfo_t *v1, int counter);
-EXTERNFN vinfo_t *bint_urshift_i(CompilerState *state, vinfo_t *v1, int counter);
+EXTERNFN Value *bint_lshift_i(CompilerState *state, Value *v1, int counter);
+EXTERNFN Value *bint_rshift_i(CompilerState *state, Value *v1, int counter);
+EXTERNFN Value *bint_urshift_i(CompilerState *state, Value *v1, int counter);
 EXTERNFN condition_code_t bint_cmp_i(CompilerState *state, int base_py_op,
-                                     vinfo_t *rt1, long immed2);
-EXTERNFN vinfo_t *bfunction_result(CompilerState *state, bool ref);
+                                     Value *rt1, long immed2);
+EXTERNFN Value *bfunction_result(CompilerState *state, bool ref);
 
 #define PUSH_FROM_RT(source)                                                   \
   do {                                                                         \
@@ -1138,7 +1138,7 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
   while (0)
 #define CHECK_AND_UPDATE_TARGET_REG(reg)                                       \
   do {                                                                         \
-    vinfo_t *vi = REG_NUMBER(state, reg);                                         \
+    Value *vi = REG_NUMBER(state, reg);                                         \
     if (vi != NULL) {                                                          \
       extra_assert(RUNTIME_STACK(vi) != RUNTIME_STACK_NONE);                   \
       SET_RUNTIME_REG_TO_NONE(vi);                                             \
@@ -1159,7 +1159,7 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
   } while (0)
 #define CHECK_AND_UPDATE_SOURCE_REG(reg)                                       \
   do {                                                                         \
-    vinfo_t *vi = REG_NUMBER(state, reg);                                         \
+    Value *vi = REG_NUMBER(state, reg);                                         \
     if (vi != NULL) {                                                          \
       if (!callee_saved_reg_table[RUNTIME_REG(vi)]) {                          \
         extra_assert(RUNTIME_STACK(vi) != RUNTIME_STACK_NONE);                 \
@@ -1240,10 +1240,10 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
 #define LOAD_REG_FROM_REG_PLUS_IMMED(dst, rg1, immed) LEA_R_O(dst, rg1, immed)
 
 /*****************************************************************/
-/***   vinfo_t saving                                          ***/
+/***   Value saving                                          ***/
 
 /* save 'vi', which is currently in register 'rg'. */
-#define SAVE_REG_VINFO(vi, rg)                                                 \
+#define SAVE_REG_VALUE(vi, rg)                                                 \
   do {                                                                         \
     PUSH_R(rg);                                                                \
     psyco_inc_stackdepth(state);                                                  \
@@ -1253,10 +1253,10 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
 /* ensure that the register 'rg' is free */
 #define NEED_REGISTER(rg)                                                      \
   do {                                                                         \
-    vinfo_t *_content = REG_NUMBER(state, (rg));                                  \
+    Value *_content = REG_NUMBER(state, (rg));                                  \
     if (_content != NULL) {                                                    \
       if (RUNTIME_STACK(_content) == RUNTIME_STACK_NONE)                       \
-        SAVE_REG_VINFO(_content, rg);                                          \
+        SAVE_REG_VALUE(_content, rg);                                          \
       SET_RUNTIME_REG_TO_NONE(_content);                                       \
       REG_NUMBER(state, (rg)) = NULL;                                             \
     }                                                                          \
@@ -1330,20 +1330,20 @@ EXTERNFN code_t *psyco_compute_cc(CompilerState *state, code_t *code,
   } while (0)
 
 /*****************************************************************/
-/***   vinfo_t restoring                                       ***/
+/***   Value restoring                                       ***/
 
-#define RTVINFO_FROM_STACK_TO_REG(v, r)                                        \
+#define RUNTIME_VALUE_FROM_STACK_TO_REG(v, r)                                        \
   do {                                                                         \
     LOAD_REG_FROM_EBP_BASE(r, RUNTIME_STACK(v));                               \
     REG_NUMBER(state, r) = (v);                                                   \
     SET_RUNTIME_REG_TO(v, r);                                                  \
   } while (0)
 
-/* ensure that a run-time vinfo is in a register */
-#define RTVINFO_IN_REG(vi)                                                     \
+/* ensure that a run-time value is in a register */
+#define RUNTIME_VALUE_IN_REG(vi)                                                     \
   do {                                                                         \
     if (RUNTIME_REG_IS_NONE(vi)) {                                             \
-      /* reload the vinfo from the stack */                                    \
+      /* reload the value from the stack */                                    \
       reg_t _rg;                                                               \
       long _stack;                                                             \
       NEED_FREE_REG(_rg);                                                      \
@@ -1354,7 +1354,7 @@ EXTERNFN code_t *psyco_compute_cc(CompilerState *state, code_t *code,
     }                                                                          \
   } while (0)
 
-#define RTVINFO_IN_BYTE_REG(vi, resrv1, resrv2)                                \
+#define RUNTIME_VALUE_IN_BYTE_REG(vi, resrv1, resrv2)                                \
   do {                                                                         \
     reg_t _currg = RUNTIME_REG(vi);                                            \
     if (!IS_BYTE_REG(_currg)) {                                                \
@@ -1368,7 +1368,7 @@ EXTERNFN code_t *psyco_compute_cc(CompilerState *state, code_t *code,
     }                                                                          \
   } while (0)
 
-/* load register 'dst' from the given non-virtual source vinfo */
+/* load register 'dst' from the given non-virtual source value */
 #define LOAD_REG_FROM(source, dst)                                             \
   do {                                                                         \
     if (((source)&CompileTime) != 0) {                                         \

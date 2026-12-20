@@ -35,12 +35,12 @@
     }
 
 #define PMATH_RELEASE_DOUBLE(v) \
-    vinfo_decref(v, state);
+    Value_Decref(v, state);
 
 # define PMATH_FUNC1(funcname, func)\
 static PyCFunction fallback_##func;\
-static vinfo_t* pmath_##func(CompilerState* state, vinfo_t* vself, vinfo_t* v) {\
-    vinfo_t *a, *x;\
+static Value* pmath_##func(CompilerState* state, Value* vself, Value* v) {\
+    Value *a, *x;\
     PMATH_CONVERT_TO_DOUBLE(v, a);\
     x = psyco_generic_call(state, func, CfPure|CfReturnTypeDouble, "d", a);\
     PMATH_RELEASE_DOUBLE(a);\
@@ -53,9 +53,9 @@ error:\
 
 #define PMATH_FUNC2(funcname, func ) \
 static PyCFunction fallback_##func; \
-static vinfo_t* pmath_##func(CompilerState* state, vinfo_t* vself, vinfo_t* varg) { \
-    vinfo_t *a=NULL, *b, *x; \
-    vinfo_t *v1, *v2; \
+static Value* pmath_##func(CompilerState* state, Value* vself, Value* varg) { \
+    Value *a=NULL, *b, *x; \
+    Value *v1, *v2; \
     int tuplesize = PsycoTuple_Load(varg); \
     if (tuplesize != 2) /* wrong or unknown number of arguments */ \
         goto fallback; \

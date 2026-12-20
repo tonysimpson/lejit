@@ -18,9 +18,9 @@
    whose header is given in dispatcher.h.
    Conversely, dispatcher.c implements the following function
    which is declared here because it is really internal: */
-typedef void (*find_runtime_fn) (vinfo_t* a, RunTimeSource bsource, void* extra);
+typedef void (*find_runtime_fn) (Value* a, RunTimeSource bsource, void* extra);
 EXTERNFN void CompilerSnapshot_FindRuntimes(CompilerSnapshot* snapshot,
-                                            vinfo_array_t* aa,
+                                            ValueArray* aa,
                                             find_runtime_fn callback,
                                             void* extra);
 
@@ -69,7 +69,7 @@ PSY_INLINE code_t* fix_fast_common_case(void* fs, long value,
 }
 
 
-PSY_INLINE void* ipromotion_finish(CompilerState* state, vinfo_t* fix, void* do_promotion, size_t block_size)
+PSY_INLINE void* ipromotion_finish(CompilerState* state, Value* fix, void* do_promotion, size_t block_size)
 {
   long xsource;
   struct ipromotion_s* fs;
@@ -78,7 +78,7 @@ PSY_INLINE void* ipromotion_finish(CompilerState* state, vinfo_t* fix, void* do_
   code_t *start_jump, *end_jump;
   BEGIN_CODE
   NEED_CC();
-  RTVINFO_IN_REG(fix);
+  RUNTIME_VALUE_IN_REG(fix);
   xsource = fix->source;
   start_jump = code;
   UPDATABLE_JUMP_IF_EQUALS(getreg(xsource), 0, code);

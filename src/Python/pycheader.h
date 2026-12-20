@@ -19,7 +19,7 @@
    FrameObject in normal interpretation. The usual fields of
    FrameObjects are split into two groups:
 
-   1) in the 'vlocals' array, as 'vinfo_t' structures. This makes
+   1) in the 'vlocals' array, as 'Value' structures. This makes
       dynamically-staged variables, that is, whose value may be known
       at compile-time, run-time or virtual-time only. Use the LOC_xxx
       macros to access these variables.
@@ -58,8 +58,8 @@ typedef struct {
   int stack_base;       /* number of items before the stack in LOC_LOCALS_PLUS */
   int stack_level;      /* see note below */
   PyObject* merge_points;   /* see mergepoints.h */
-  vinfo_t* exc;         /* current compile-time (pseudo) exception, see below */
-  vinfo_t* val;         /* exception value */
+  Value* exc;         /* current compile-time (pseudo) exception, see below */
+  Value* val;         /* exception value */
   PyObject* f_builtins;
   PyObject* changing_globals;  /* dict of names of globals that are detected to
                                   change */

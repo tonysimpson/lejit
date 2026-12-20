@@ -9,15 +9,15 @@
 #include "pobject.h"
 #include "pabstract.h"
 
-EXTERNFN vinfo_t* PsycoDict_New(CompilerState* state);
-EXTERNFN vinfo_t* PsycoDict_Copy(CompilerState* state, vinfo_t* orig);
-EXTERNFN bool PsycoDict_SetItem(CompilerState* state, vinfo_t* vdict,
-				vinfo_t* key, vinfo_t* vvalue);
-EXTERNFN bool PsycoDict_SetItemC(CompilerState* state, vinfo_t* vdict,
-                                 PyObject* key, vinfo_t* vvalue);
-EXTERNFN vinfo_t* PsycoDict_NewPresized(CompilerState* state, long minused);
-EXTERNFN vinfo_t* PsycoDict_FromPairs(CompilerState* state, int count,
-                                      vinfo_t** pairs);
+EXTERNFN Value* PsycoDict_New(CompilerState* state);
+EXTERNFN Value* PsycoDict_Copy(CompilerState* state, Value* orig);
+EXTERNFN bool PsycoDict_SetItem(CompilerState* state, Value* vdict,
+				Value* key, Value* vvalue);
+EXTERNFN bool PsycoDict_SetItemC(CompilerState* state, Value* vdict,
+                                 PyObject* key, Value* vvalue);
+EXTERNFN Value* PsycoDict_NewPresized(CompilerState* state, long minused);
+EXTERNFN Value* PsycoDict_FromPairs(CompilerState* state, int count,
+                                      Value** pairs);
 
 
 #endif /* _PSY_LISTOBJECT_H */

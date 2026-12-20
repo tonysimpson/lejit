@@ -33,21 +33,21 @@ static test_code_t begin_code(void) {
   return test;
 }
 
-static vinfo_t *new_value(CompilerState *state, test_value_t value) {
-  vinfo_t *result;
+static Value *new_value(CompilerState *state, test_value_t value) {
+  Value *result;
   if (value.place == NO_VALUE)
     return NULL;
   if (value.place == KNOWN_WHEN_COMPILING)
-    return vinfo_new(CompileTime_New(value.value));
+    return Value_New(CompileTime_New(value.value));
   BEGIN_CODE
   LOAD_REG_FROM_IMMED(value.reg, value.value);
   END_CODE
-  result = vinfo_new(RunTime_New(value.reg, false, false));
+  result = Value_New(RunTime_New(value.reg, false, false));
   REG_NUMBER(state, value.reg) = result;
   return result;
 }
 
-static long run_code(test_code_t test, vinfo_t *result) {
+static long run_code(test_code_t test, Value *result) {
   long returned;
   function_return(test.state, result ? result->source : SOURCE_DUMMY,
                   sizeof(long));
@@ -67,8 +67,8 @@ Py_EXPORTED_SYMBOL void test_init(void) {
 Py_EXPORTED_SYMBOL long test_load(test_value_t base, test_value_t index,
                                   long offset, int scale, bool is_signed) {
   test_code_t test = begin_code();
-  vinfo_t *vbase = new_value(test.state, base);
-  vinfo_t *vindex = new_value(test.state, index);
+  Value *vbase = new_value(test.state, base);
+  Value *vindex = new_value(test.state, index);
   return run_code(test, v_mem_mov(test.state, NULL, vbase, vindex, offset, scale,
                                   is_signed));
 }
@@ -77,9 +77,9 @@ Py_EXPORTED_SYMBOL void test_store(test_value_t value, test_value_t base,
                                    test_value_t index, long offset, int scale,
                                    bool is_signed) {
   test_code_t test = begin_code();
-  vinfo_t *vvalue = new_value(test.state, value);
-  vinfo_t *vbase = new_value(test.state, base);
-  vinfo_t *vindex = new_value(test.state, index);
+  Value *vvalue = new_value(test.state, value);
+  Value *vbase = new_value(test.state, base);
+  Value *vindex = new_value(test.state, index);
   v_mem_mov(test.state, vvalue, vbase, vindex, offset, scale, is_signed);
   run_code(test, NULL);
 }
@@ -90,7 +90,7 @@ Py_EXPORTED_SYMBOL bool test_make_code_conditional(long value, int distance) {
   test_code_t test = begin_code();
   CompilerState *state = test.state;
   CompilerState jump = *state;
-  vinfo_t *vvalue;
+  Value *vvalue;
   code_t *is_zero = state->code;
   condition_code_t condition;
   function_return(state, CompileTime_New(true), sizeof(long));
@@ -102,5 +102,5 @@ Py_EXPORTED_SYMBOL bool test_make_code_conditional(long value, int distance) {
   setup_conditional_code_bounds(state, &jump, condition);
   conditional_jump_to(&jump, is_zero, CC_ALWAYS_TRUE);
   make_code_conditional(state, jump.code, condition, NULL);
-  return run_code(test, vinfo_new(CompileTime_New(false)));
+  return run_code(test, Value_New(CompileTime_New(false)));
 }

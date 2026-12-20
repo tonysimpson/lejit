@@ -18,13 +18,13 @@
 /***************************************************************/
  /*** Condition Codes (a.k.a. the processor 'flags' register) ***/
 
-/* return a new vinfo_t* meaning `in the processor flags, true if <cc>',
-   as an integer 0 or 1.  The source of the vinfo_t* is compile-time
+/* return a new Value* meaning `in the processor flags, true if <cc>',
+   as an integer 0 or 1.  The source of the Value* is compile-time
    if cc is CC_ALWAYS_TRUE/FALSE, and virtual-time otherwise. */
-EXTERNFN vinfo_t* psyco_vinfo_condition(CompilerState* state, condition_code_t cc);
+EXTERNFN Value* Value_FromCondition(CompilerState* state, condition_code_t cc);
 EXTERNFN VirtualTimeSource psyco_source_condition(condition_code_t cc);
 
-/* if 'source' comes from psyco_vinfo_condition(), return its <cc>;
+/* if 'source' comes from Value_FromCondition(), return its <cc>;
    otherwise return CC_ALWAYS_FALSE. */
 #if HAVE_CCREG
 EXTERNFN condition_code_t psyco_vsource_cc(Source source);
@@ -62,14 +62,14 @@ PSY_INLINE long reference_from_code(CompilerState* state, CompileTimeSource sour
 
    'arguments' is a string describing the following arguments
    of psyco_generic_call(). Each argument to the C function to call
-   comes from a 'vinfo_t*' structure, excepted when it is known to be
+   comes from a 'Value*' structure, excepted when it is known to be
    compile-time, in which case a 'long' or 'PyObject*' can be passed
    instead. In 'arguments' the characters are interpreted as follows:
 
       l      an immediate 'long' or 'PyObject*' value
-      v      a 'vinfo_t*' value
-      r      a run-time 'vinfo_t*' value passed as a reference
-      a      a 'vinfo_array_t*' used by the C function as output buffer
+      v      a 'Value*' value
+      r      a run-time 'Value*' value passed as a reference
+      a      a 'ValueArray*' used by the C function as output buffer
       A      same as 'a', but the C function creates new references
 
    'r' means that the C function wants to get a reference to a
@@ -79,10 +79,10 @@ PSY_INLINE long reference_from_code(CompilerState* state, CompileTimeSource sour
 
    'a' means that the C function gets a pointer to a buffer capable of
    containing as many words as specified by the array count.
-   psyco_generic_call() fills the array with run-time vinfo_ts
+   psyco_generic_call() fills the array with run-time Values
    representing the output values.
 */
-EXTERNFN vinfo_t* psyco_generic_call(CompilerState* state, void* c_function,
+EXTERNFN Value* psyco_generic_call(CompilerState* state, void* c_function,
                                      int flags, const char* arguments, ...);
 
 #include "cf_flags.h"
@@ -90,10 +90,10 @@ EXTERNFN vinfo_t* psyco_generic_call(CompilerState* state, void* c_function,
 /* To emit the call to other code blocks emitted by Psyco. 'argsources' gives
    the run-time sources for the arguments, as specified by
    psyco_build_frame(). */
-EXTERNFN vinfo_t* psyco_call_psyco(CompilerState* state, CodeBufferObject* codebuf,
+EXTERNFN Value* psyco_call_psyco(CompilerState* state, CodeBufferObject* codebuf,
 				   Source argsources[], int argcount);
 
-PSY_INLINE int get_arguments_count(vinfo_array_t* vlocals) {
+PSY_INLINE int get_arguments_count(ValueArray* vlocals) {
 	int retpos = getstack(vlocals->items[INDEX_LOC_CONTINUATION]->source);
 	extra_assert(retpos != RunTime_StackNone);
 	return (retpos-sizeof(long)) / sizeof(long);
@@ -106,59 +106,59 @@ PSY_INLINE int get_arguments_count(vinfo_array_t* vlocals) {
 /* Returns a condition code for: "'vi' is not null". Warning, when a
    function returns a condition code it must be used immediately, before
    there is any chance for new code to be emitted. If you are unsure, use
-   psyco_vinfo_condition() to turn the condition code into a 0 or 1 integer. */
-EXTERNFN condition_code_t integer_non_null(CompilerState* state, vinfo_t* vi);
+   Value_FromCondition() to turn the condition code into a 0 or 1 integer. */
+EXTERNFN condition_code_t integer_non_null(CompilerState* state, Value* vi);
 
 /* Same as above, but consumes the reference on 'vi'. Also checks if
    'vi==NULL' and returns CC_ERROR in this case. */
-EXTERNFN condition_code_t integer_NON_NULL(CompilerState* state, vinfo_t* vi);
+EXTERNFN condition_code_t integer_NON_NULL(CompilerState* state, Value* vi);
 
 /* Instructions with an 'ovf' parameter will check for overflow
    if 'ovf' is true. They return NULL if an overflow is detected. */
 EXTERNFN
-vinfo_t* integer_add  (CompilerState* state, vinfo_t* v1, vinfo_t* v2, bool ovf);
+Value* integer_add  (CompilerState* state, Value* v1, Value* v2, bool ovf);
 EXTERNFN   /* 'unsafe': optimize by silently assuming no overflow is possible */
-vinfo_t* integer_add_i(CompilerState* state, vinfo_t* v1, long value2, bool unsafe);
+Value* integer_add_i(CompilerState* state, Value* v1, long value2, bool unsafe);
 EXTERNFN
-vinfo_t* integer_sub  (CompilerState* state, vinfo_t* v1, vinfo_t* v2, bool ovf);
+Value* integer_sub  (CompilerState* state, Value* v1, Value* v2, bool ovf);
 /*EXTERNFN XXX implement me
-  vinfo_t* integer_sub_i(CompilerState* state, vinfo_t* v1, long value2);*/
+  Value* integer_sub_i(CompilerState* state, Value* v1, long value2);*/
 EXTERNFN
-vinfo_t* integer_mul  (CompilerState* state, vinfo_t* v1, vinfo_t* v2, bool ovf);
+Value* integer_mul  (CompilerState* state, Value* v1, Value* v2, bool ovf);
 EXTERNFN
-vinfo_t* integer_mul_i(CompilerState* state, vinfo_t* v1, long value2);
+Value* integer_mul_i(CompilerState* state, Value* v1, long value2);
 EXTERNFN
-vinfo_t* integer_or   (CompilerState* state, vinfo_t* v1, vinfo_t* v2);
+Value* integer_or   (CompilerState* state, Value* v1, Value* v2);
 EXTERNFN
-vinfo_t* integer_xor  (CompilerState* state, vinfo_t* v1, vinfo_t* v2);
+Value* integer_xor  (CompilerState* state, Value* v1, Value* v2);
 EXTERNFN
-vinfo_t* integer_and  (CompilerState* state, vinfo_t* v1, vinfo_t* v2);
+Value* integer_and  (CompilerState* state, Value* v1, Value* v2);
 /*EXTERNFN
-  vinfo_t* integer_and_i(CompilerState* state, vinfo_t* v1, long value2);*/
+  Value* integer_and_i(CompilerState* state, Value* v1, long value2);*/
 EXTERNFN
-vinfo_t* integer_lshift  (CompilerState* state, vinfo_t* v1, vinfo_t* v2);
+Value* integer_lshift  (CompilerState* state, Value* v1, Value* v2);
 EXTERNFN              /* signed */
-vinfo_t* integer_rshift  (CompilerState* state, vinfo_t* v1, vinfo_t* v2);
+Value* integer_rshift  (CompilerState* state, Value* v1, Value* v2);
 /*EXTERNFN              unsigned
-  vinfo_t* integer_urshift  (CompilerState* state, vinfo_t* v1, vinfo_t* v2);*/
+  Value* integer_urshift  (CompilerState* state, Value* v1, Value* v2);*/
 EXTERNFN
-vinfo_t* integer_lshift_i(CompilerState* state, vinfo_t* v1, long counter);
+Value* integer_lshift_i(CompilerState* state, Value* v1, long counter);
 EXTERNFN              /* signed */
-vinfo_t* integer_rshift_i(CompilerState* state, vinfo_t* v1, long counter);
+Value* integer_rshift_i(CompilerState* state, Value* v1, long counter);
 EXTERNFN              /* unsigned */
-vinfo_t* integer_urshift_i(CompilerState* state, vinfo_t* v1, long counter);
+Value* integer_urshift_i(CompilerState* state, Value* v1, long counter);
 EXTERNFN
-vinfo_t* integer_inv  (CompilerState* state, vinfo_t* v1);
+Value* integer_inv  (CompilerState* state, Value* v1);
 EXTERNFN
-vinfo_t* integer_neg  (CompilerState* state, vinfo_t* v1, bool ovf);
+Value* integer_neg  (CompilerState* state, Value* v1, bool ovf);
 EXTERNFN
-vinfo_t* integer_abs  (CompilerState* state, vinfo_t* v1, bool ovf);
+Value* integer_abs  (CompilerState* state, Value* v1, bool ovf);
 /* Comparison: 'py_op' is one of Python's rich comparison numbers
    Py_LT, Py_LE, Py_EQ, Py_NE, Py_GT, Py_GE
    optionally together with COMPARE_UNSIGNED, CHEAT_MAXINT. */
-EXTERNFN condition_code_t integer_cmp  (CompilerState* state, vinfo_t* v1,
-					vinfo_t* v2, int py_op);
-EXTERNFN condition_code_t integer_cmp_i(CompilerState* state, vinfo_t* v1,
+EXTERNFN condition_code_t integer_cmp  (CompilerState* state, Value* v1,
+					Value* v2, int py_op);
+EXTERNFN condition_code_t integer_cmp_i(CompilerState* state, Value* v1,
 					long value2, int py_op);
 #define COMPARE_UNSIGNED  8
 #define CHEAT_MAXINT     16  /* assume only a constant can be exactly
@@ -167,11 +167,11 @@ EXTERNFN condition_code_t integer_cmp_i(CompilerState* state, vinfo_t* v1,
 #define COMPARE_OP_MASK  15
 
 /* Return one of two constants, depending on the condition code */
-EXTERNFN vinfo_t* integer_conditional(CompilerState* state, condition_code_t cc,
+EXTERNFN Value* integer_conditional(CompilerState* state, condition_code_t cc,
                                       long immed_true, long immed_false);
 
-/* make a run-time copy of a vinfo_t */
-EXTERNFN vinfo_t* make_runtime_copy(CompilerState* state, vinfo_t* v);
+/* make a run-time copy of a Value */
+EXTERNFN Value* make_runtime_copy(CompilerState* state, Value* v);
 
 PSY_INLINE int intlog2(long value) {
   int counter = 0;

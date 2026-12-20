@@ -63,7 +63,7 @@ code_t *decref_dealloc_calling(code_t *code, CompilerState *state, reg_t rg) {
 }
 
 DEFINEFN
-void decref_create_new_ref(CompilerState *state, vinfo_t *w) {
+void decref_create_new_ref(CompilerState *state, Value *w) {
   /* we must Py_INCREF() the object */
   BEGIN_CODE
   if (is_compiletime(w->source))
@@ -77,7 +77,7 @@ void decref_create_new_ref(CompilerState *state, vinfo_t *w) {
 }
 
 DEFINEFN
-bool decref_create_new_lastref(CompilerState *state, vinfo_t *w) {
+bool decref_create_new_lastref(CompilerState *state, Value *w) {
   bool could_eat = eat_reference(w);
   if (!could_eat) {
     /* in this case we must Py_INCREF() the object */

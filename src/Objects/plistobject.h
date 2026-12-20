@@ -22,22 +22,22 @@
 #define VLIST_LENGTH_MAX   3
 
 
-EXTERNFN vinfo_t* PsycoList_New(CompilerState* state, int size, vinfo_t** source);
-EXTERNFN vinfo_t* PsycoList_SingletonNew(vinfo_t* vitem);
-EXTERNFN bool PsycoList_Append(CompilerState* state, vinfo_t* v, vinfo_t* vitem);
-/*EXTERNVAR vinfo_t* psyco_empty_list;*/
+EXTERNFN Value* PsycoList_New(CompilerState* state, int size, Value** source);
+EXTERNFN Value* PsycoList_SingletonNew(Value* vitem);
+EXTERNFN bool PsycoList_Append(CompilerState* state, Value* v, Value* vitem);
+/*EXTERNVAR Value* psyco_empty_list;*/
 
 /* get the virtual array of items in the list,
    returning the length of the list or -1 if it fails (items not known).
    The items are then found in list->array->items[VLIST+i].
    Never sets a PycException. */
-EXTERNFN int PsycoList_Load(vinfo_t* list);
+EXTERNFN int PsycoList_Load(Value* list);
 
 
-EXTERNFN vinfo_t* psyco_plist_concat(CompilerState* state, vinfo_t* a, vinfo_t* b);
+EXTERNFN Value* psyco_plist_concat(CompilerState* state, Value* a, Value* b);
 
 /* for piterobject.c */
-EXTERNFN vinfo_t* plist_item(CompilerState* state, vinfo_t* a, vinfo_t* i);
+EXTERNFN Value* plist_item(CompilerState* state, Value* a, Value* i);
 
 
 #endif /* _PSY_LISTOBJECT_H */

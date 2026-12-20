@@ -2,33 +2,33 @@
 #include "ptupleobject.h"
 
 DEFINEFN
-vinfo_t *PsycoMethod_New(PyObject *func, vinfo_t *self) {
-  vinfo_t *result = vinfo_new(VirtualTime_New(&psyco_computed_method));
+Value *PsycoMethod_New(PyObject *func, Value *self) {
+  Value *result = Value_New(VirtualTime_New(&psyco_computed_method));
 
-  result->array = array_new(METHOD_TOTAL);
+  result->array = ValueArray_New(METHOD_TOTAL);
   result->array->items[iOB_TYPE] =
-      vinfo_new(CompileTime_New((long)(&PyMethod_Type)));
+      Value_New(CompileTime_New((long)(&PyMethod_Type)));
 
   Py_INCREF(func);
   result->array->items[iMETHOD_IM_FUNC] =
-      vinfo_new(CompileTime_NewSk(sk_new((long)func, SkFlagPyObj)));
+      Value_New(CompileTime_NewSk(sk_new((long)func, SkFlagPyObj)));
 
-  vinfo_incref(self);
+  Value_Incref(self);
   result->array->items[iMETHOD_IM_SELF] = self;
 
   return result;
 }
 
-static bool compute_method(CompilerState *state, vinfo_t *methobj) {
-  vinfo_t *newobj;
-  vinfo_t *im_func;
-  vinfo_t *im_self;
+static bool compute_method(CompilerState *state, Value *methobj) {
+  Value *newobj;
+  Value *im_func;
+  Value *im_self;
 
   /* get the fields from the Python object 'methobj' */
-  im_func = vinfo_getitem(methobj, iMETHOD_IM_FUNC);
+  im_func = Value_GetItem(methobj, iMETHOD_IM_FUNC);
   if (im_func == NULL)
     return false;
-  im_self = vinfo_getitem(methobj, iMETHOD_IM_SELF);
+  im_self = Value_GetItem(methobj, iMETHOD_IM_SELF);
   if (im_self == NULL)
     return false;
 
@@ -39,17 +39,17 @@ static bool compute_method(CompilerState *state, vinfo_t *methobj) {
     return false;
 
   /* move the resulting non-virtual Python object back into 'methobj' */
-  vinfo_move(state, methobj, newobj);
+  Value_Move(state, methobj, newobj);
   return true;
 }
 
-static PyObject *direct_compute_method(vinfo_t *methobj, char *data) {
+static PyObject *direct_compute_method(Value *methobj, char *data) {
   PyObject *im_func;
   PyObject *im_self;
   PyObject *result = NULL;
 
-  im_func = direct_xobj_vinfo(vinfo_getitem(methobj, iMETHOD_IM_FUNC), data);
-  im_self = direct_xobj_vinfo(vinfo_getitem(methobj, iMETHOD_IM_SELF), data);
+  im_func = direct_xobj_value(Value_GetItem(methobj, iMETHOD_IM_FUNC), data);
+  im_self = direct_xobj_value(Value_GetItem(methobj, iMETHOD_IM_SELF), data);
 
   if (!PyErr_Occurred() && im_func != NULL)
     result = PyMethod_New(im_func, im_self);
@@ -65,11 +65,11 @@ DEFINEVAR source_virtual_t psyco_computed_method;
 /*** instance method objects meta-implementation             ***/
 
 DEFINEFN
-vinfo_t *pinstancemethod_call(CompilerState *state, vinfo_t *methobj, vinfo_t *arg,
-                              vinfo_t *kw) {
-  vinfo_t *im_func;
-  vinfo_t *im_self;
-  vinfo_t *result;
+Value *pinstancemethod_call(CompilerState *state, Value *methobj, Value *arg,
+                              Value *kw) {
+  Value *im_func;
+  Value *im_self;
+  Value *result;
   condition_code_t cc;
 
   /* get the 'im_self' field from the Python object 'methobj' */
@@ -86,7 +86,7 @@ vinfo_t *pinstancemethod_call(CompilerState *state, vinfo_t *methobj, vinfo_t *a
     goto fallback;
   } else {
     int i, argcount;
-    vinfo_t *newarg;
+    Value *newarg;
     if (PycException_Occurred(state))
       return NULL;
 
@@ -95,11 +95,11 @@ vinfo_t *pinstancemethod_call(CompilerState *state, vinfo_t *methobj, vinfo_t *a
       goto fallback;
 
     newarg = PsycoTuple_New(argcount + 1, NULL);
-    vinfo_incref(im_self);
+    Value_Incref(im_self);
     PsycoTuple_GET_ITEM(newarg, 0) = im_self;
     for (i = 0; i < argcount; i++) {
-      vinfo_t *v = PsycoTuple_GET_ITEM(arg, i);
-      vinfo_incref(v);
+      Value *v = PsycoTuple_GET_ITEM(arg, i);
+      Value_Incref(v);
       PsycoTuple_GET_ITEM(newarg, i + 1) = v;
     }
     arg = newarg;
@@ -110,7 +110,7 @@ vinfo_t *pinstancemethod_call(CompilerState *state, vinfo_t *methobj, vinfo_t *a
     result = NULL;
   else
     result = PsycoObject_Call(state, im_func, arg, kw);
-  vinfo_decref(arg, state);
+  Value_Decref(arg, state);
   return result;
 
 fallback:

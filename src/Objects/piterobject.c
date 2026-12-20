@@ -3,36 +3,36 @@
 /* for plist_getitem */
 
 
-DEFINEFN vinfo_t* PsycoSeqIter_NEW(CompilerState* state, vinfo_t* seq)
+DEFINEFN Value* PsycoSeqIter_NEW(CompilerState* state, Value* seq)
 {
-	vinfo_t* zero;
-	vinfo_t* result = vinfo_new(VirtualTime_New(&psyco_computed_seqiter));
-	result->array = array_new(SEQITER_TOTAL);
+	Value* zero;
+	Value* result = Value_New(VirtualTime_New(&psyco_computed_seqiter));
+	result->array = ValueArray_New(SEQITER_TOTAL);
 	result->array->items[iOB_TYPE] =
-		vinfo_new(CompileTime_New((long)(&PySeqIter_Type)));
+		Value_New(CompileTime_New((long)(&PySeqIter_Type)));
 	/* the iterator index is immediately run-time because it is
 	   very likely to be unpromoted to run-time anyway */
 	zero = psyco_vi_Zero();
 	result->array->items[iSEQITER_IT_INDEX] = make_runtime_copy(state, zero);
-	vinfo_decref(zero, state);
+	Value_Decref(zero, state);
 	/*result->array->items[SEQITER_IT_INDEX] =
-		vinfo_new(CompileTime_New(0));*/
+		Value_New(CompileTime_New(0));*/
 	result->array->items[iSEQITER_IT_SEQ] = seq;
 	return result;
 }
 
 
-static vinfo_t* piter_getiter(CompilerState* state, vinfo_t* v)
+static Value* piter_getiter(CompilerState* state, Value* v)
 {
-	vinfo_incref(v);
+	Value_Incref(v);
 	return v;
 }
 
-static vinfo_t* piter_iternext(CompilerState* state, vinfo_t* v)
+static Value* piter_iternext(CompilerState* state, Value* v)
 {
-	vinfo_t* seq;
-	vinfo_t* index;
-	vinfo_t* result;
+	Value* seq;
+	Value* index;
+	Value* result;
 	PyTypeObject* tp;
 
 	seq = psyco_get_const(state, v, SEQITER_it_seq);
@@ -59,37 +59,37 @@ static vinfo_t* piter_iternext(CompilerState* state, vinfo_t* v)
 		result = PsycoSequence_GetItem(state, seq, index);
 	}
 	if (result == NULL) {
-		vinfo_t* matches = PycException_Matches(state, PyExc_IndexError);
+		Value* matches = PycException_Matches(state, PyExc_IndexError);
 		if (runtime_NON_NULL_t(state, matches) == true) {
-			PycException_SetVInfo(state, PyExc_StopIteration,
+			PycException_SetValue(state, PyExc_StopIteration,
 					      psyco_vi_None());
 		}
 	}
 	else {
-		vinfo_t* index_plus_1 = integer_add_i(state, index, 1, true);
+		Value* index_plus_1 = integer_add_i(state, index, 1, true);
 		if (index_plus_1 == NULL ||
 		    !psyco_put_field(state, v, SEQITER_it_index, index_plus_1)) {
-			vinfo_decref(result, state);
+			Value_Decref(result, state);
 			result = NULL;
 		}
-		vinfo_xdecref(index_plus_1, state);
+		Value_XDecref(index_plus_1, state);
 	}
-	vinfo_decref(index, state);
+	Value_Decref(index, state);
 	return result;
 }
 
 
-static bool compute_seqiter(CompilerState* state, vinfo_t* v)
+static bool compute_seqiter(CompilerState* state, Value* v)
 {
-	vinfo_t* seq;
-	vinfo_t* index;
-	vinfo_t* newobj;
+	Value* seq;
+	Value* index;
+	Value* newobj;
 
-	index = vinfo_getitem(v, iSEQITER_IT_INDEX);
+	index = Value_GetItem(v, iSEQITER_IT_INDEX);
 	if (index == NULL)
 		return false;
 
-	seq = vinfo_getitem(v, iSEQITER_IT_SEQ);
+	seq = Value_GetItem(v, iSEQITER_IT_SEQ);
 	if (seq == NULL)
 		return false;
 
@@ -105,7 +105,7 @@ static bool compute_seqiter(CompilerState* state, vinfo_t* v)
 	   good a solution */
 	if (!psyco_knowntobe(index, 0)) {
 		if (!psyco_put_field(state, newobj, SEQITER_it_index, index)) {
-			vinfo_decref(newobj, state);
+			Value_Decref(newobj, state);
 			return false;
 		}
 	}
@@ -115,7 +115,7 @@ static bool compute_seqiter(CompilerState* state, vinfo_t* v)
 	   anybody .*/
 	psyco_forget_field(state, v, SEQITER_it_index);
 
-	vinfo_move(state, v, newobj);
+	Value_Move(state, v, newobj);
 	return true;
 }
 

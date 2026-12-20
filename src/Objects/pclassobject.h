@@ -16,8 +16,8 @@
 #define iMETHOD_IM_SELF FIELD_INDEX(METHOD_im_self)
 #define METHOD_TOTAL FIELDS_TOTAL(METHOD_im_self)
 
-EXTERNFN vinfo_t *pinstancemethod_call(CompilerState *state, vinfo_t *methobj,
-                                       vinfo_t *arg, vinfo_t *kw);
+EXTERNFN Value *pinstancemethod_call(CompilerState *state, Value *methobj,
+                                       Value *arg, Value *kw);
 
 /***************************************************************/
 /***   Virtual-time object builder                           ***/
@@ -27,6 +27,6 @@ EXTERNFN vinfo_t *pinstancemethod_call(CompilerState *state, vinfo_t *methobj,
 EXTERNVAR source_virtual_t psyco_computed_method;
 
 EXTERNFN
-vinfo_t *PsycoMethod_New(PyObject *func, vinfo_t *self);
+Value *PsycoMethod_New(PyObject *func, Value *self);
 
 #endif /* _PSY_CLASSOBJECT_H */

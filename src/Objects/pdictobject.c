@@ -5,10 +5,10 @@
 #define iDICT_MA_USED  FIELD_INDEX(DICT_ma_used)
 
 DEFINEFN
-vinfo_t* PsycoDict_New(CompilerState* state)
+Value* PsycoDict_New(CompilerState* state)
 {
 	/* XXX no virtual dicts yet */
-	vinfo_t* v = psyco_generic_call(state, PyDict_New,
+	Value* v = psyco_generic_call(state, PyDict_New,
 					CfCommonNewRefPyObject, "");
 	if (v == NULL)
 		return NULL;
@@ -19,10 +19,10 @@ vinfo_t* PsycoDict_New(CompilerState* state)
 }
 
 DEFINEFN
-vinfo_t* PsycoDict_NewPresized(CompilerState* state, long minused)
+Value* PsycoDict_NewPresized(CompilerState* state, long minused)
 {
 	if (minused > 5) {
-		vinfo_t* v = psyco_generic_call(state, _PyDict_NewPresized,
+		Value* v = psyco_generic_call(state, _PyDict_NewPresized,
 						CfCommonNewRefPyObject,
 						"l", minused);
 		if (v == NULL)
@@ -36,9 +36,9 @@ vinfo_t* PsycoDict_NewPresized(CompilerState* state, long minused)
 }
 
 DEFINEFN
-vinfo_t* PsycoDict_Copy(CompilerState* state, vinfo_t* orig)
+Value* PsycoDict_Copy(CompilerState* state, Value* orig)
 {
-	vinfo_t* v = psyco_generic_call(state, PyDict_Copy,
+	Value* v = psyco_generic_call(state, PyDict_Copy,
 					CfCommonNewRefPyObject,
 					"v", orig);
 	if (v == NULL)
@@ -50,8 +50,8 @@ vinfo_t* PsycoDict_Copy(CompilerState* state, vinfo_t* orig)
 }
 
 DEFINEFN
-bool PsycoDict_SetItem(CompilerState* state, vinfo_t* vdict,
-		       vinfo_t* key, vinfo_t* vvalue)
+bool PsycoDict_SetItem(CompilerState* state, Value* vdict,
+		       Value* key, Value* vvalue)
 {
 	return psyco_generic_call(state, PyDict_SetItem,
 				  CfCommonIntZeroOk,
@@ -59,8 +59,8 @@ bool PsycoDict_SetItem(CompilerState* state, vinfo_t* vdict,
 }
 
 DEFINEFN
-bool PsycoDict_SetItemC(CompilerState* state, vinfo_t* vdict,
-			PyObject* key, vinfo_t* vvalue)
+bool PsycoDict_SetItemC(CompilerState* state, Value* vdict,
+			PyObject* key, Value* vvalue)
 {
 	return psyco_generic_call(state, PyDict_SetItem,
 				  CfCommonIntZeroOk,
@@ -69,25 +69,25 @@ bool PsycoDict_SetItemC(CompilerState* state, vinfo_t* vdict,
 
 /* 'pairs' is a key, its value, the next key, its value... */
 DEFINEFN
-vinfo_t* PsycoDict_FromPairs(CompilerState* state, int count, vinfo_t** pairs)
+Value* PsycoDict_FromPairs(CompilerState* state, int count, Value** pairs)
 {
 	int i;
-	vinfo_t* dict = PsycoDict_NewPresized(state, count);
+	Value* dict = PsycoDict_NewPresized(state, count);
 	if (dict == NULL)
 		return NULL;
 
 	for (i = 0; i < count; i++) {
-		vinfo_t* key = pairs[2 * i];
-		vinfo_t* value = pairs[2 * i + 1];
+		Value* key = pairs[2 * i];
+		Value* value = pairs[2 * i + 1];
 		if (!PsycoDict_SetItem(state, dict, key, value)) {
-			vinfo_decref(dict, state);
+			Value_Decref(dict, state);
 			return NULL;
 		}
 	}
 	return dict;
 }
 
-static vinfo_t* psyco_dict_length(CompilerState* state, vinfo_t* vi)
+static Value* psyco_dict_length(CompilerState* state, Value* vi)
 {
 	return psyco_get_field(state, vi, DICT_ma_used);
 }

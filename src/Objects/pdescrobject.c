@@ -4,11 +4,11 @@
 #include "pmethodobject.h"
 
 
-static vinfo_t* pmember_get(CompilerState* state, PyMemberDescrObject* descr,
-			    vinfo_t* obj, PyTypeObject *type)
+static Value* pmember_get(CompilerState* state, PyMemberDescrObject* descr,
+			    Value* obj, PyTypeObject *type)
 {
 	/* a meta-implementation for member_get() of descrobject.c.
-	   Note that not all parameters are 'vinfo_t*'; only 'obj'
+	   Note that not all parameters are 'Value*'; only 'obj'
 	   is. This is because PsycoObject_GenericGetAttr() gives
 	   immediate values for the other two arguments. */
 
@@ -16,8 +16,8 @@ static vinfo_t* pmember_get(CompilerState* state, PyMemberDescrObject* descr,
 	return PsycoMember_GetOne(state, obj, descr->d_member);
 }
 
-static vinfo_t* pmethod_get(CompilerState* state, PyMethodDescrObject* descr,
-			    vinfo_t* obj, PyTypeObject *type)
+static Value* pmethod_get(CompilerState* state, PyMethodDescrObject* descr,
+			    Value* obj, PyTypeObject *type)
 {
 	/* a meta-implementation for method_get() of descrobject.c.
 	   Same remarks as for pmember_get(). */

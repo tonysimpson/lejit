@@ -11,7 +11,7 @@
 #include <iencoding.h>
 
 /*****************************************************************/
-/***   Definition of the "sources" of vinfo_t structures       ***/
+/***   Definition of the "sources" of Value structures       ***/
 
 /* A "source" defines the stage of the variable (run-time,
    compile-time or virtual-time), and gives information about
@@ -220,24 +220,24 @@ PSY_INLINE CompileTimeSource set_ct_value(CompileTimeSource s, long v) {
  * Description of the fields of source_virtual_t:
  *
  *  compute_fn_t compute_fn;
- *     the function to be called to move the vinfo_t out of virtual-time.
+ *     the function to be called to move the Value out of virtual-time.
  *
  *  direct_compute_fn_t direct_compute_fn
  *     a non-meta function that computes the PyObject* out of raw data.
  *     'compute_fn' is the meta version of 'direct_compute_fn'.
  *
  *  long pyobject_mask
- *     a bitfield, one bit per item in the vinfo_t's array: the bit is set
+ *     a bitfield, one bit per item in the Value's array: the bit is set
  *     to 1 if the array item represents a PyObject (and hence needs to be
  *     forced to have a reference if the virtual object escapes the current
  *     scope, which so far is only possible through compactobject attrs).
  *
  *  signed char nested_weight[2];
- *     a value > 0 prevents infinite nesting of virtual 'vinfo_t's inside
- *     of other virtual 'vinfo_t's: the sum of all 'nested_weight' fields
- *     of a chain of nested 'vinfo_t's should always be less than
+ *     a value > 0 prevents infinite nesting of virtual 'Value's inside
+ *     of other virtual 'Value's: the sum of all 'nested_weight' fields
+ *     of a chain of nested 'Value's should always be less than
  *     NESTED_WEIGHT_END. There are two values because limiting some kind
- *     of virtual 'vinfo_t's is more important across function calls than
+ *     of virtual 'Value's is more important across function calls than
  *     inside the same function.
  **/
 #define NESTED_WEIGHT_END 15
@@ -289,86 +289,86 @@ EXTERNVAR source_virtual_t psyco_vsource_not_important;
 #define SOURCE_ERROR ((Source)-1)
 
 /***************************************************************/
-/***      Definition of the fundamental vinfo_t structure      ***/
+/***      Definition of the fundamental Value structure      ***/
 /***************************************************************/
 
-/* 'array' fields are never NULL, but point to a fraction of vinfo_array_t
+/* 'array' fields are never NULL, but point to a fraction of ValueArray
  * in which 'count' is 0, like 'NullArray'.
  * This allows 'array->count' to always return a sensible value.
  * Invariant: the array is dynamically allocated if and only if 'array->count'
  * is greater than 0.
  */
 EXTERNVAR const long psyco_zero;
-#define NullArrayAt(zero_variable) ((vinfo_array_t *)(&(zero_variable)))
+#define NullArrayAt(zero_variable) ((ValueArray *)(&(zero_variable)))
 #define NullArray NullArrayAt(psyco_zero)
 
-struct vinfo_array_s {
+struct ValueArray_s {
   int count;
-  vinfo_t *items[];
+  Value *items[];
 };
 
 /* construction */
-EXTERNFN vinfo_array_t *array_grow1(vinfo_array_t *array, int ncount);
-PSY_INLINE void array_release(vinfo_array_t *array) {
+EXTERNFN ValueArray *ValueArray_Grow(ValueArray *array, int ncount);
+PSY_INLINE void ValueArray_Release(ValueArray *array) {
   if (array->count > 0)
     PyMem_FREE(array);
 }
-PSY_INLINE vinfo_array_t *array_new(int ncount) {
+PSY_INLINE ValueArray *ValueArray_New(int ncount) {
   if (ncount > 0)
-    return array_grow1(NullArray, ncount);
+    return ValueArray_Grow(NullArray, ncount);
   else
     return NullArray;
 }
 
-/* 'vinfo_t' defines for the compiler the stage of a
+/* 'Value' defines for the compiler the stage of a
    variable and where it is found. It is a wrapper around a 'Source'.
    For pointers to structures, 'array' is used to decompose the structure
-   fields into 'vinfo_t'-described variables which can in turn
+   fields into 'Value'-described variables which can in turn
    be at various stages. */
-struct vinfo_s {
+struct Value_s {
   int refcount; /* reference counter */
   Source source;
-  vinfo_array_t *array; /* substructure variables or a NullArray */
-  vinfo_t *tmp;         /* internal use of the dispatcher */
+  ValueArray *array; /* substructure variables or a NullArray */
+  Value *tmp;         /* internal use of the dispatcher */
 };
 
 /* construction */
-BLOCKALLOC_INTERFACE(vinfo, vinfo_t)
+BLOCKALLOC_INTERFACE(value, Value)
 
-PSY_INLINE vinfo_t *vinfo_new(Source src) {
-  vinfo_t *vi = psyco_llalloc_vinfo();
+PSY_INLINE Value *Value_New(Source src) {
+  Value *vi = psyco_llalloc_value();
   vi->refcount = 1;
   vi->source = src;
   vi->array = NullArray;
   return vi;
 }
-PSY_INLINE vinfo_t *vinfo_new_skref(Source src) {
+PSY_INLINE Value *Value_NewSkRef(Source src) {
   if (is_compiletime(src))
     sk_incref(CompileTime_Get(src));
-  return vinfo_new(src);
+  return Value_New(src);
 }
 
 /* copy constructor */
-EXTERNFN vinfo_t *vinfo_copy(vinfo_t *vi);
+EXTERNFN Value *Value_Copy(Value *vi);
 
 /* refcounting */
-#define VINFO_CHECKREF                                                         \
+#define VALUE_CHECKREF                                                         \
   extra_assert(vi->refcount >= 1);                                             \
   extra_assert(vi->refcount < 0x1000000 /* arbitrary */);
-EXTERNFN void vinfo_release(vinfo_t *vi, CompilerState *state);
-PSY_INLINE void vinfo_incref(vinfo_t *vi) { VINFO_CHECKREF++ vi->refcount; }
-PSY_INLINE void vinfo_decref(vinfo_t *vi, CompilerState *state) {
-  VINFO_CHECKREF
+EXTERNFN void Value_Release(Value *vi, CompilerState *state);
+PSY_INLINE void Value_Incref(Value *vi) { VALUE_CHECKREF++ vi->refcount; }
+PSY_INLINE void Value_Decref(Value *vi, CompilerState *state) {
+  VALUE_CHECKREF
   if (!--vi->refcount)
-    vinfo_release(vi, state);
+    Value_Release(vi, state);
 }
-PSY_INLINE void vinfo_xdecref(vinfo_t *vi, CompilerState *state) {
+PSY_INLINE void Value_XDecref(Value *vi, CompilerState *state) {
   if (vi != NULL)
-    vinfo_decref(vi, state);
+    Value_Decref(vi, state);
 }
 
 /* promoting out of virtual-time */
-PSY_INLINE bool compute_vinfo(vinfo_t *vi, CompilerState *state) {
+PSY_INLINE bool Value_Compute(Value *vi, CompilerState *state) {
   if (is_virtualtime(vi->source)) {
     if (!VirtualTime_Get(vi->source)->compute_fn(state, vi))
       return false;
@@ -376,12 +376,12 @@ PSY_INLINE bool compute_vinfo(vinfo_t *vi, CompilerState *state) {
   }
   return true;
 }
-EXTERNFN bool psyco_limit_nested_weight(CompilerState *state, vinfo_array_t *array,
+EXTERNFN bool psyco_limit_nested_weight(CompilerState *state, ValueArray *array,
                                         int nw_index, signed char nw_end);
-EXTERNFN long direct_read_vinfo(vinfo_t *vi, char *data);
-EXTERNFN PyObject *direct_xobj_vinfo(vinfo_t *vi, char *data);
+EXTERNFN long direct_read_value(Value *vi, char *data);
+EXTERNFN PyObject *direct_xobj_value(Value *vi, char *data);
 
-PSY_INLINE bool vinfo_known_equal(vinfo_t *v, vinfo_t *w) {
+PSY_INLINE bool Value_KnownEqual(Value *v, Value *w) {
   return (v->source == w->source && (v == w || !is_virtualtime(v->source)));
 }
 
@@ -396,7 +396,7 @@ PSY_INLINE bool is_nonneg(Source s) {
     return false;
   }
 }
-PSY_INLINE void assert_nonneg(vinfo_t *v) {
+PSY_INLINE void assert_nonneg(Value *v) {
   if (is_runtime(v->source))
     v->source = set_rtnonneg(v->source);
   else
@@ -404,52 +404,52 @@ PSY_INLINE void assert_nonneg(vinfo_t *v) {
 }
 
 /* sub-array (see also psyco_get_field()&co.) */
-PSY_INLINE void vinfo_array_grow(vinfo_t *vi, int ncount) {
+PSY_INLINE void Value_GrowArray(Value *vi, int ncount) {
   if (ncount > vi->array->count)
-    vi->array = array_grow1(vi->array, ncount);
+    vi->array = ValueArray_Grow(vi->array, ncount);
 }
-EXTERNFN void vinfo_array_shrink(CompilerState *state, vinfo_t *vi, int ncount);
-PSY_INLINE vinfo_t *vinfo_getitem(vinfo_t *vi, int index) {
+EXTERNFN void Value_ShrinkArray(CompilerState *state, Value *vi, int ncount);
+PSY_INLINE Value *Value_GetItem(Value *vi, int index) {
   if (((unsigned int)index) < ((unsigned int)vi->array->count))
     return vi->array->items[index];
   else
     return NULL;
 }
-PSY_INLINE vinfo_t *vinfo_needitem(vinfo_t *vi, int index) {
-  vinfo_array_grow(vi, index + 1);
+PSY_INLINE Value *Value_NeedItem(Value *vi, int index) {
+  Value_GrowArray(vi, index + 1);
   return vi->array->items[index];
 }
-PSY_INLINE void vinfo_setitem(CompilerState *state, vinfo_t *vi, int index,
-                              vinfo_t *newitem) {
+PSY_INLINE void Value_SetItem(CompilerState *state, Value *vi, int index,
+                              Value *newitem) {
   /* consumes a reference to 'newitem' */
   if (newitem != NULL) {
     extra_assert(
         !(is_compiletime(vi->source) && !is_compiletime(newitem->source)));
   }
-  vinfo_array_grow(vi, index + 1);
-  vinfo_xdecref(vi->array->items[index], state);
+  Value_GrowArray(vi, index + 1);
+  Value_XDecref(vi->array->items[index], state);
   vi->array->items[index] = newitem;
 }
-EXTERNFN bool vinfo_would_be_recursive(vinfo_t *vi, vinfo_t *newitem);
+EXTERNFN bool Value_WouldBeRecursive(Value *vi, Value *newitem);
 
 /* array management */
-EXTERNFN void clear_tmp_marks(vinfo_array_t *array);
+EXTERNFN void clear_tmp_marks(ValueArray *array);
 #if ALL_CHECKS
-EXTERNFN void assert_cleared_tmp_marks(vinfo_array_t *array);
-EXTERNFN void assert_array_contains_nonct(vinfo_array_t *array, vinfo_t *vi);
+EXTERNFN void assert_cleared_tmp_marks(ValueArray *array);
+EXTERNFN void assert_array_contains_nonct(ValueArray *array, Value *vi);
 #else
-PSY_INLINE void assert_cleared_tmp_marks(vinfo_array_t *array) {} /* nothing */
-PSY_INLINE void assert_array_contains_nonct(vinfo_array_t *a, vinfo_t *v) {}
+PSY_INLINE void assert_cleared_tmp_marks(ValueArray *array) {} /* nothing */
+PSY_INLINE void assert_array_contains_nonct(ValueArray *a, Value *v) {}
 #endif
-EXTERNFN void duplicate_array(vinfo_array_t *target, vinfo_array_t *source);
-PSY_INLINE void deallocate_array(vinfo_array_t *array, CompilerState *state) {
+EXTERNFN void ValueArray_Duplicate(ValueArray *target, ValueArray *source);
+PSY_INLINE void ValueArray_Deallocate(ValueArray *array, CompilerState *state) {
   int i = array->count;
   while (i--)
-    vinfo_xdecref(array->items[i], state);
+    Value_XDecref(array->items[i], state);
 }
-PSY_INLINE void array_delete(vinfo_array_t *array, CompilerState *state) {
-  deallocate_array(array, state);
-  array_release(array);
+PSY_INLINE void ValueArray_Delete(ValueArray *array, CompilerState *state) {
+  ValueArray_Deallocate(array, state);
+  ValueArray_Release(array);
 }
 
 /*****************************************************************/
@@ -461,10 +461,10 @@ PSY_INLINE void array_delete(vinfo_array_t *array, CompilerState *state) {
 /* type is defined by its size (given as the nth power of two)
    and a handful of flags */
 typedef long defield_t;
-EXTERNFN vinfo_t *psyco_internal_getfld(CompilerState *state, int findex,
-                                        defield_t df, vinfo_t *vi, long offset);
+EXTERNFN Value *psyco_internal_getfld(CompilerState *state, int findex,
+                                        defield_t df, Value *vi, long offset);
 EXTERNFN bool psyco_internal_putfld(CompilerState *state, int findex, defield_t df,
-                                    vinfo_t *vi, long offset, vinfo_t *value);
+                                    Value *vi, long offset, Value *value);
 #define FIELD_INDEX_MASK 0x00FF
 #define FIELD_MUTABLE 0x0100
 #define FIELD_ARRAY 0x0200
@@ -547,7 +547,7 @@ EXTERNFN bool psyco_internal_putfld(CompilerState *state, int findex, defield_t 
 /* inspection of a defield_t:
     - FIELDS_TOTAL(df) returns the number of fields of the structure
       defined so far, if 'df' is the defield_t of the last field;
-    - FIELD_INDEX(df) returns the 0-based index of 'df' in vinfo->array;
+    - FIELD_INDEX(df) returns the 0-based index of 'df' in value->array;
     - 1<<FIELD_SIZE2(df) computes the size of the field 'df';
     - FIELD_C_OFFSET(df) is the offset of 'df' in the C structure. */
 #define FIELDS_TOTAL(lastdf) (field_next_index(lastdf, false))
@@ -560,54 +560,54 @@ EXTERNFN bool psyco_internal_putfld(CompilerState *state, int findex, defield_t 
 
 /* functions to read or write a field from or to the structure
    pointed to by 'vi': */
-PSY_INLINE vinfo_t *psyco_get_field(CompilerState *state, vinfo_t *vi,
+PSY_INLINE Value *psyco_get_field(CompilerState *state, Value *vi,
                                     defield_t df) {
   return psyco_internal_getfld(state, FIELD_INDEX(df), df, vi, FIELD_C_OFFSET(df));
 }
-PSY_INLINE vinfo_t *psyco_get_nth_field(CompilerState *state, vinfo_t *vi,
+PSY_INLINE Value *psyco_get_nth_field(CompilerState *state, Value *vi,
                                         defield_t df, int index) {
   long ofs = index << FIELD_SIZE2(df);
   return psyco_internal_getfld(state, FIELD_INDEX(df) + index, df, vi,
                                FIELD_C_OFFSET(df) + ofs);
 }
-PSY_INLINE vinfo_t *psyco_get_field_offset(CompilerState *state, vinfo_t *vi,
+PSY_INLINE Value *psyco_get_field_offset(CompilerState *state, Value *vi,
                                            defield_t df, long offset) {
   extra_assert((long)df & FIELD_MUTABLE);
   return psyco_internal_getfld(state, FIELD_RESERVED_INDEX, df, vi,
                                FIELD_C_OFFSET(df) + offset);
 }
-EXTERNFN vinfo_t *psyco_get_field_array(CompilerState *state, vinfo_t *vi,
-                                        defield_t df, vinfo_t *vindex);
-PSY_INLINE bool psyco_put_field(CompilerState *state, vinfo_t *vi, defield_t df,
-                                vinfo_t *value) {
+EXTERNFN Value *psyco_get_field_array(CompilerState *state, Value *vi,
+                                        defield_t df, Value *vindex);
+PSY_INLINE bool psyco_put_field(CompilerState *state, Value *vi, defield_t df,
+                                Value *value) {
   return psyco_internal_putfld(state, FIELD_INDEX(df), df, vi, FIELD_C_OFFSET(df),
                                value);
 }
-PSY_INLINE bool psyco_put_nth_field(CompilerState *state, vinfo_t *vi, defield_t df,
-                                    int index, vinfo_t *value) {
+PSY_INLINE bool psyco_put_nth_field(CompilerState *state, Value *vi, defield_t df,
+                                    int index, Value *value) {
   long ofs = index << FIELD_SIZE2(df);
   return psyco_internal_putfld(state, FIELD_INDEX(df) + index, df, vi,
                                FIELD_C_OFFSET(df) + ofs, value);
 }
-EXTERNFN bool psyco_put_field_array(CompilerState *state, vinfo_t *vi, defield_t df,
-                                    vinfo_t *vindex, vinfo_t *value);
+EXTERNFN bool psyco_put_field_array(CompilerState *state, Value *vi, defield_t df,
+                                    Value *vindex, Value *value);
 
 /* fields of size 8 (like those of type 'double') are accessed as two
-   vinfo_t's, for the second of which we use the following macro */
+   Value's, for the second of which we use the following macro */
 #define FIELD_PART2(df)                                                        \
   ((defield_t)((long)(df) + 1 +                    /* next index */            \
                (sizeof(long) << FIELD_OFS_SHIFT))) /* next ofs */
 
 /* these special-case convenient functions do not return a new
-   vinfo_t* reference that you have to worry about and eventually release;
+   Value* reference that you have to worry about and eventually release;
    but they only work for immutable fields. */
-PSY_INLINE vinfo_t *psyco_get_const(CompilerState *state, vinfo_t *vi,
+PSY_INLINE Value *psyco_get_const(CompilerState *state, Value *vi,
                                     defield_t df) {
   return psyco_internal_getfld(state, FIELD_INDEX(df),
                                (defield_t)((long)df | FIELD_INTL_NOREF), vi,
                                FIELD_C_OFFSET(df));
 }
-PSY_INLINE vinfo_t *psyco_get_nth_const(CompilerState *state, vinfo_t *vi,
+PSY_INLINE Value *psyco_get_nth_const(CompilerState *state, Value *vi,
                                         defield_t df, int index) {
   long ofs = index << FIELD_SIZE2(df);
   return psyco_internal_getfld(state, FIELD_INDEX(df) + index,
@@ -619,18 +619,18 @@ PSY_INLINE vinfo_t *psyco_get_nth_const(CompilerState *state, vinfo_t *vi,
    immutable field changes after all, or when a virtual-time structure that
    stores mutable fields is computed (because the mutable fields can actually
    be mutated by anyone after the structure is computed). */
-PSY_INLINE void psyco_forget_field(CompilerState *state, vinfo_t *vi, defield_t df) {
+PSY_INLINE void psyco_forget_field(CompilerState *state, Value *vi, defield_t df) {
   CHECK_FIELD_INDEX(df);
-  vinfo_setitem(state, vi, FIELD_INDEX(df), NULL);
+  Value_SetItem(state, vi, FIELD_INDEX(df), NULL);
 }
-PSY_INLINE void psyco_forget_nth_field(CompilerState *state, vinfo_t *vi,
+PSY_INLINE void psyco_forget_nth_field(CompilerState *state, Value *vi,
                                        defield_t df, int index) {
   CHECK_FIELD_INDEX(df);
-  vinfo_setitem(state, vi, FIELD_INDEX(df) + index, NULL);
+  Value_SetItem(state, vi, FIELD_INDEX(df) + index, NULL);
 }
 
 /* to tell Psyco you are sure you know the value of a given field */
-EXTERNFN void psyco_assert_field(CompilerState *state, vinfo_t *vi, defield_t df,
+EXTERNFN void psyco_assert_field(CompilerState *state, Value *vi, defield_t df,
                                  long value);
 
 PSY_INLINE int field_next_index(defield_t df, bool ovf) {
@@ -666,19 +666,19 @@ struct CompilerState_s {
 
   /* finally, the description of variable stages. This is the data against
      which state matches and synchronizations are performed. */
-  vinfo_array_t vlocals; /* all the 'vinfo_t' variables             */
+  ValueArray vlocals; /* all the 'Value' variables             */
   /* variable-sized array! */
 };
 
 #define COMPILER_STATE_SIZE(arraycnt)                                             \
-  offsetof(CompilerState, vlocals) + offsetof(vinfo_array_t, items) +            \
-      (arraycnt) * sizeof(vinfo_t *)
+  offsetof(CompilerState, vlocals) + offsetof(ValueArray, items) +            \
+      (arraycnt) * sizeof(Value *)
 
 /* move 'vsource->source' into 'vtarget->source'. Must be the last reference
    to 'vsource', which is freed. 'vsource' must have no array, and
    'vtarget->source' must hold no reference to anything. In short, this
    function must not be used except by virtual-time computers. */
-EXTERNFN void vinfo_move(CompilerState *state, vinfo_t *vtarget, vinfo_t *vsource);
+EXTERNFN void Value_Move(CompilerState *state, Value *vtarget, Value *vsource);
 
 /*****************************************************************/
 /***   Compiler language-independent functions                 ***/

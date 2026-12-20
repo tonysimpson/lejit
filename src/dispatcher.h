@@ -59,7 +59,7 @@ PSY_INLINE int get_stack_depth(CompilerSnapshot* snapshot) {
 /* psyco_compatible():
    search in the given global_entries_t for a match to the live CompilerState.
    Return NULL if no match is found, or a vcompatible_t structure otherwise.
-   The returned 'diff' is an array of the 'vinfo_t*' of 'state' which are
+   The returned 'diff' is an array of the 'Value*' of 'state' which are
    compile-time but should be un-promoted to run-time. In particular, the
    array is empty (==NullArray) if an exact match is found.
 
@@ -69,7 +69,7 @@ PSY_INLINE int get_stack_depth(CompilerSnapshot* snapshot) {
 */
 typedef struct {
   CodeBufferObject* matching;   /* best match */
-  vinfo_array_t* diff;          /* array of differences */
+  ValueArray* diff;          /* array of differences */
 } vcompatible_t;
 EXTERNFN vcompatible_t* psyco_compatible(CompilerState* state,
                                          global_entries_t* pattern);
@@ -152,18 +152,18 @@ EXTERNFN code_t* psyco_unify(CompilerState* state, vcompatible_t* lastmatch,
 EXTERNFN CodeBufferObject* psyco_unify_code(CompilerState* state,
                                             vcompatible_t* lastmatch);
 
-/* To "simplify" recursively a vinfo_array_t. The simplification done
+/* To "simplify" recursively a ValueArray. The simplification done
    is to replace run-time values inside a sub-array of a non-virtual
    value with NULL, and to remove sub-arrays of constant-time values.
    We assume that these can still be reloaded later if necessary.
    Returns the number of run-time values left.
    This assumes that all 'tmp' marks are cleared in 'array'. */
-EXTERNFN int psyco_simplify_array(vinfo_array_t* array,
+EXTERNFN int psyco_simplify_array(ValueArray* array,
                                   CompilerState* state);  /* 'state' may be NULL */
 
 /* Emit the code to prepare for Psyco code calling Psyco code in
    a compiled function call */
-PSY_INLINE bool psyco_forking(CompilerState* state, vinfo_array_t* array) {
+PSY_INLINE bool psyco_forking(CompilerState* state, ValueArray* array) {
 	/* Some virtual-time objects cannot remain virtualized across calls,
 	   because if the called function pulls them out of virtual-time,
 	   the caller will not know it.  This is unacceptable for
@@ -183,7 +183,7 @@ PSY_INLINE bool psyco_forking(CompilerState* state, vinfo_array_t* array) {
    given entry point.
    Note: Releases 'state'.
 */
-EXTERNFN code_t* psyco_finish_promotion(CompilerState* state, vinfo_t* fix,
+EXTERNFN code_t* psyco_finish_promotion(CompilerState* state, Value* fix,
                                         int pflags);
 
 
@@ -191,7 +191,7 @@ EXTERNFN code_t* psyco_finish_promotion(CompilerState* state, vinfo_t* fix,
    Note: this does not release 'state'. Un-promoting is easy and
    don't require encoding calls to the dispatcher.
 */
-EXTERNFN void psyco_unfix(CompilerState* state, vinfo_t* vi);
+EXTERNFN void psyco_unfix(CompilerState* state, Value* vi);
 
 
 /*****************************************************************/
@@ -247,12 +247,12 @@ PSY_INLINE bool runtime_condition_t(CompilerState* state, condition_code_t cond)
    Uses integer_NON_NULL() and so accepts 'vi==NULL' and !!consumes a ref!!
    *Do not use* for values that might hold a reference to a PyObject;
    use object_non_null() in this case. */
-EXTERNFN int runtime_NON_NULL_f(CompilerState* state, vinfo_t* vi);
-EXTERNFN int runtime_NON_NULL_t(CompilerState* state, vinfo_t* vi);
+EXTERNFN int runtime_NON_NULL_f(CompilerState* state, Value* vi);
+EXTERNFN int runtime_NON_NULL_t(CompilerState* state, Value* vi);
 
 /* check if an integer is between the given *inclusive* bounds.
    Same return values as above.  Does not consume a ref. */
-EXTERNFN int runtime_in_bounds(CompilerState* state, vinfo_t* vi,
+EXTERNFN int runtime_in_bounds(CompilerState* state, Value* vi,
                                long lowbound, long highbound);
 
 

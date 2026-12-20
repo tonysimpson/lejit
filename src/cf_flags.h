@@ -10,14 +10,14 @@
 /* if the C function returns a new reference to a PyObject */
 #define CfNewRef            0x20
 /* if the C function does not return anything
-   or if you are not interested in getting the result in a vinfo_t.
-   psyco_generic_call() returns VINFO_OK (unless there is an error)
+   or if you are not interested in getting the result in a Value.
+   psyco_generic_call() returns VALUE_OK (unless there is an error)
    in this case. */
 #define CfNoReturnValue     0x40
 /* If the c function result after error checking is always positive */
 #define CfNotNegative       0x80
 
-#define VINFO_OK ((vinfo_t*)1)
+#define VALUE_OK ((Value*)1)
 
 /************************
  * Function return types
@@ -45,7 +45,7 @@
 /* some extra flags recognized by psyco_generic_call(). They tell how the
    Python C function signals errors. They are ignored by the Psyco_METAX()
    macros if a meta-implementation is found, as meta-implementations always
-   signal errors by returning either (vinfo_t*)NULL or CC_ERROR. */
+   signal errors by returning either (Value*)NULL or CC_ERROR. */
 #define CfPyErrDontCheck      0x000 /* default: no check */
 #define CfPyErrIfNull         0x100 /* a return == 0 (or NULL) means an error */
 #define CfPyErrIfNonNull      0x200 /* a return != 0 means an error */
@@ -59,7 +59,7 @@
 /* Note: CfPyErrNotImplemented means that the C function may return
    Py_NotImplemented, and this is checked; if true, then Psyco_METAX()
    returns exactly 'psyco_viNotImplemented', and not just a possibly run-time
-   vinfo_t* containing Py_NotImplemented. Meta-implementations always return
+   Value* containing Py_NotImplemented. Meta-implementations always return
    exactly 'psyco_viNotImplemented'. */
 
 /**********************

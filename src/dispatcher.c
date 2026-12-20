@@ -15,8 +15,8 @@
 struct vcilink_s {
   int time;
   union {
-    vinfo_t *preva;
-    vinfo_t **fix;
+    Value *preva;
+    Value **fix;
     void *data;
   } v;
   struct vcilink_s *next;
@@ -92,13 +92,13 @@ PSY_INLINE void put_opc(int opc) {
   *--cmpinternal.buf_opc = opc;
 }
 
-static void compress_array(vinfo_array_t *aa) {
+static void compress_array(ValueArray *aa) {
   int i;
   int length = aa->count;
   /*while (length > 0 && aa->items[length-1] == NULL)
     length--;  ---- invalid optimization ---- */
   for (i = 0; i < length; i++) {
-    vinfo_t *a = aa->items[i];
+    Value *a = aa->items[i];
     if (a == NULL) {
       put_opc(OPC_NULL); /* emit OPC_NULL */
     } else if (a->tmp != NULL) {
@@ -107,7 +107,7 @@ static void compress_array(vinfo_array_t *aa) {
     } else {
       int length;
       Source arg;
-      a->tmp = (vinfo_t *)(++cmpinternal.tmp_counter);
+      a->tmp = (Value *)(++cmpinternal.tmp_counter);
       arg = a->source;
       if (is_compiletime(arg)) {
         sk_incref(CompileTime_Get(arg));
@@ -154,15 +154,15 @@ static void push_link(int opc, void *ndata) {
   *q = p;
 }
 
-static void uncompress_array(vinfo_array_t *result) {
+static void uncompress_array(ValueArray *result) {
   int i = result->count;
   while (i--) {
-    vinfo_t *a;
+    Value *a;
     int opc = get_opc();
     if (opc >= 0) { /* new item, potentially with its sub-array */
-      a = vinfo_new_skref(get_arg());
+      a = Value_NewSkRef(get_arg());
       if (opc != 0) { /* test to make the common path (opc==0) faster */
-        a->array = array_new(opc);
+        a->array = ValueArray_New(opc);
         uncompress_array(a->array);
       }
     } else if (opc == OPC_NULL) { /* NULL */
@@ -177,7 +177,7 @@ static void uncompress_array(vinfo_array_t *result) {
       struct vcilink_s *p = cmpinternal.vcilink;
       cmpinternal.vcilink = p->next;
       /* resolve link */
-      vinfo_incref(a);
+      Value_Incref(a);
       *p->v.fix = a;
       psyco_llfree_vci(p);
     }
@@ -201,14 +201,14 @@ static void parse_array(int length,
   }
 }
 
-static void find_runtimes_in_array(vinfo_array_t *aa, int length, find_runtime_fn callback,
+static void find_runtimes_in_array(ValueArray *aa, int length, find_runtime_fn callback,
                         void *extra) { /* simplified version of uncompress_array()
                                           that does not build anything */
   extra_assert(length >= 0);
   while (length--) {
     int opc = get_opc();
     if (opc >= 0) {
-      vinfo_t *a;
+      Value *a;
       Source source = get_arg();
       if (is_compiletime(source)) {
         /* no run-time value should exist under a compile-time one */
@@ -233,14 +233,14 @@ PSY_INLINE void load_snapshot(CompilerSnapshot *snapshot) {
 }
 
 DEFINEFN void CompilerSnapshot_FindRuntimes(CompilerSnapshot *snapshot,
-                                            vinfo_array_t *aa,
+                                            ValueArray *aa,
                                             find_runtime_fn callback,
                                             void *extra) {
   load_snapshot(snapshot);
   find_runtimes_in_array(aa, get_opc(), callback, extra);
 }
 
-PSY_INLINE void compress_vlocals(CompilerSnapshot *snapshot, vinfo_array_t *aa) {
+PSY_INLINE void compress_vlocals(CompilerSnapshot *snapshot, ValueArray *aa) {
   int opc_size, arg_size;
   signed char *nbuf;
   cmpinternal.buf_opc = cmpinternal.buf_end;
@@ -272,7 +272,7 @@ PSY_INLINE int vlocals_count(CompilerSnapshot *snapshot) {
   return result;
 }
 
-PSY_INLINE void uncompress_vlocals(vinfo_array_t *aa, CompilerSnapshot *snapshot) {
+PSY_INLINE void uncompress_vlocals(ValueArray *aa, CompilerSnapshot *snapshot) {
   load_snapshot_and_links(snapshot);
   aa->count = get_opc();
   uncompress_array(aa);
@@ -308,13 +308,13 @@ void CompilerSnapshot_Release(CompilerSnapshot *snapshot) {
   release_vlocals(snapshot);
 }
 
-static void find_regs_array(vinfo_array_t *source, CompilerState *state) {
+static void find_regs_array(ValueArray *source, CompilerState *state) {
 #if HAVE_CCREG
   condition_code_t cc;
 #endif
   int i = source->count;
   while (i--) {
-    vinfo_t *a = source->items[i];
+    Value *a = source->items[i];
     if (a != NULL) {
       Source src = a->source;
 #if REG_TOTAL > 0
@@ -543,19 +543,19 @@ code_t *psyco_dont_respawn(void *arg, int extrasize) {
 }
 
 DEFINEFN
-int runtime_NON_NULL_f(CompilerState *state, vinfo_t *vi) {
+int runtime_NON_NULL_f(CompilerState *state, Value *vi) {
   condition_code_t cc = integer_NON_NULL(state, vi);
   return cc == CC_ERROR ? -1 : runtime_condition_f(state, cc);
 }
 
 DEFINEFN
-int runtime_NON_NULL_t(CompilerState *state, vinfo_t *vi) {
+int runtime_NON_NULL_t(CompilerState *state, Value *vi) {
   condition_code_t cc = integer_NON_NULL(state, vi);
   return cc == CC_ERROR ? -1 : runtime_condition_t(state, cc);
 }
 
 DEFINEFN
-int runtime_in_bounds(CompilerState *state, vinfo_t *vi, long lowbound,
+int runtime_in_bounds(CompilerState *state, Value *vi, long lowbound,
                       long highbound) {
   condition_code_t cc;
   if (highbound == LONG_MAX) {
@@ -596,17 +596,17 @@ void CompilerState_EmergencyCodeRoom(CompilerState *state) {
 /*****************************************************************/
 
 /* forward */
-static bool compatible_array(vinfo_array_t *aa, int count,
-                             vinfo_array_t **result, vinfo_array_t *reference,
+static bool compatible_array(ValueArray *aa, int count,
+                             ValueArray **result, ValueArray *reference,
                              int recdepth);
 
-static bool compatible_vinfo(vinfo_t *a, Source bsource, int bcount,
-                             vinfo_array_t **result, vinfo_t *aref,
+static bool compatible_value(Value *a, Source bsource, int bcount,
+                             ValueArray **result, Value *aref,
                              int recdepth) {
   /* Check if 'a' matches 'bsource'. */
   long diff;
 
-  /* If 'aref!=a' then 'aref' is a vinfo_t* that already passed the test
+  /* If 'aref!=a' then 'aref' is a Value* that already passed the test
      against the same 'bsource'. In this case there is an extra test:
      as the two nodes 'a' and 'aref' are not shared in 'aa', but shared
      in 'bb', then they must not be run-time sources, because the
@@ -680,7 +680,7 @@ static bool compatible_vinfo(vinfo_t *a, Source bsource, int bcount,
             if ((*result)->items[i] == a)
               break;
           if (i == ocount) {
-            *result = array_grow1(*result, ocount + 1);
+            *result = ValueArray_Grow(*result, ocount + 1);
             (*result)->items[ocount] = a;
           }
         }
@@ -713,7 +713,7 @@ static bool compatible_vinfo(vinfo_t *a, Source bsource, int bcount,
    back to the code already produced for the state 'bb'. There might be more
    information in 'aa' than in 'bb' (which will then just be discarded), but the
    converse is not allowable. Moreover, if two slots in the arrays point to the
-   same vinfo_t in 'bb', they must also do so in 'aa' because the code compiled
+   same Value in 'bb', they must also do so in 'aa' because the code compiled
    from 'bb' might have used this fact. Conversely, shared pointers in 'aa' need
    *not* be shared any more in 'bb'.
 
@@ -726,8 +726,8 @@ static bool compatible_vinfo(vinfo_t *a, Source bsource, int bcount,
 
    'bb' is never built: this reads the pseudo-code directly, as uncompress_array()
    does. */
-static bool compatible_array(vinfo_array_t *aa, int count,
-                             vinfo_array_t **result, vinfo_array_t *reference,
+static bool compatible_array(ValueArray *aa, int count,
+                             ValueArray **result, ValueArray *reference,
                              int recdepth) {
   /* 'reference' is a either 'aa', or another array of items that already
      passed the test against the same pseudo-code. This lets us check
@@ -771,14 +771,14 @@ static bool compatible_array(vinfo_array_t *aa, int count,
          old behavior: all extra items are matched against b == NULL
          life below. */
       for (i = aa->count; i > count;) {
-        vinfo_t *a = aa->items[--i];
+        Value *a = aa->items[--i];
         CHECK_FOR_NULL(a)
       }
     }
   }
   for (i = count; i--;) {
     int opc = get_opc();
-    vinfo_t *a = aa->items[i];
+    Value *a = aa->items[i];
 
     /* invariant */
     extra_assert(cmpinternal.tmp_counter <= cmpinternal.vcilink->time);
@@ -800,7 +800,7 @@ static bool compatible_array(vinfo_array_t *aa, int count,
       if (a == NULL)
         return false; /* shortcut: cannot match later */
       push_link(opc, a);
-    } else /* 'b' is a vinfo_t */
+    } else /* 'b' is a Value */
     {
       Source bsource = get_arg();
 
@@ -811,7 +811,7 @@ static bool compatible_array(vinfo_array_t *aa, int count,
 
       /* Compare 'a' and 'bsource'. */
       extra_assert(i < reference->count);
-      if (!compatible_vinfo(a, bsource, opc, result, reference->items[i],
+      if (!compatible_value(a, bsource, opc, result, reference->items[i],
                             recdepth))
         return false;
 
@@ -821,7 +821,7 @@ static bool compatible_array(vinfo_array_t *aa, int count,
         bool ok = true;
         struct vcilink_s *pending = NULL; /* links that resolve to 'b' */
         struct vcilink_s *p;
-        vinfo_t *preva;
+        Value *preva;
 
         while (1) {
           /* Move all links with the current time to 'pending' */
@@ -849,7 +849,7 @@ static bool compatible_array(vinfo_array_t *aa, int count,
               goto shortcut1;
 
           if (ok && preva != a) {
-            /* the two vinfo_ts shared in 'bb' are not shared in 'aa',
+            /* the two Values shared in 'bb' are not shared in 'aa',
                i.e. two nodes are shared in 'bb' but not in 'aa'.
                We must compare the second node in 'aa' again with the
                same single node of 'bb'. */
@@ -862,7 +862,7 @@ static bool compatible_array(vinfo_array_t *aa, int count,
             cmpinternal.tmp_counter = saved_tmp_counter;
             cmpinternal.buf_args = saved_buf_args;
             cmpinternal.buf_opc = saved_buf_opc;
-            ok = compatible_vinfo(preva, bsource, opc, result, a, recdepth);
+            ok = compatible_value(preva, bsource, opc, result, a, recdepth);
 #if ALL_CHECKS
             if (ok) {
               extra_assert(buf_opc1 == cmpinternal.buf_opc);
@@ -892,7 +892,7 @@ static bool compatible_array(vinfo_array_t *aa, int count,
 }
 
 
-PSY_INLINE bool compatible_snapshot(vinfo_array_t *aa, CompilerSnapshot *snapshot,
+PSY_INLINE bool compatible_snapshot(ValueArray *aa, CompilerSnapshot *snapshot,
                                     vcompatible_t *result) {
   bool ok;
   load_snapshot_and_links(snapshot);
@@ -917,7 +917,7 @@ void psyco_delete_unused_vars(CompilerState *state, global_entries_t *ge) {
   limit = PyList_GET_SIZE(plist);
   for (i = 0; i < limit; i++) {
     int num;
-    vinfo_t *vi;
+    Value *vi;
     PyObject *o1 = PyList_GET_ITEM(plist, i);
     if (!PyLong_Check(o1))
       break;
@@ -928,13 +928,13 @@ void psyco_delete_unused_vars(CompilerState *state, global_entries_t *ge) {
        it may not emit any code. */
     vi = LOC_LOCALS_PLUS[num];
     LOC_LOCALS_PLUS[num] = Psyco_SafelyDeleteVar(state, vi);
-    vinfo_decref(vi, state);
+    Value_Decref(vi, state);
   }
 }
 
 /*
  XXX tony: Fix this
- This function is used to find the vinfo_t and frozen source corresponding to
+ This function is used to find the Value and frozen source corresponding to
  the return addess on the stack and compare there locations for 16 byte
  alignment
 
@@ -945,7 +945,7 @@ void psyco_delete_unused_vars(CompilerState *state, global_entries_t *ge) {
  This is a kludge until I understand the freezing code and find a better way to
  handle call alignement
  */
-static void compare_return_address_in_a_stupid_way(vinfo_t *a,
+static void compare_return_address_in_a_stupid_way(Value *a,
                                                    RunTimeSource bsource,
                                                    int *alignment_match) {
   *alignment_match = (getstack(a->source) % 16) == (getstack(bsource) % 16);
@@ -955,7 +955,7 @@ DEFINEFN
 vcompatible_t *psyco_compatible(CompilerState *state, global_entries_t *patterns) {
   static vcompatible_t result; /* argh, a global variable -- well, the rest of
                                   the implementation is not re-entrant anyway */
-  vinfo_array_t *bestresult = NULL; /* best result so far */
+  ValueArray *bestresult = NULL; /* best result so far */
   CodeBufferObject *bestbuf = NULL;
   int i;
   PyObject *plist = patterns->fatlist;
@@ -979,16 +979,16 @@ vcompatible_t *psyco_compatible(CompilerState *state, global_entries_t *patterns
       if (result.diff == NullArray) {
         /* Total match */
         if (bestresult != NULL)
-          array_release(bestresult);
+          ValueArray_Release(bestresult);
         return &result;
       } else {
         /* Partial match */
         if (bestresult != NULL) {
           if (bestresult->count <= result.diff->count) {
-            array_release(result.diff);
+            ValueArray_Release(result.diff);
             continue; /* not better than the previous partial match */
           }
-          array_release(bestresult);
+          ValueArray_Release(bestresult);
         }
         /* Record the best partial match we found so far */
         bestresult = result.diff;
@@ -1007,7 +1007,7 @@ vcompatible_t *psyco_compatible(CompilerState *state, global_entries_t *patterns
 
 DEFINEFN
 void psyco_stabilize(vcompatible_t *lastmatch) {
-  array_release(lastmatch->diff);
+  ValueArray_Release(lastmatch->diff);
 }
 
 /***************************************************************/
@@ -1033,12 +1033,12 @@ CodeBufferObject *psyco_unify_code(CompilerState *state, vcompatible_t *lastmatc
   return target;
 }
 
-#define KEEP_MARK ((vinfo_t *)1)
+#define KEEP_MARK ((Value *)1)
 
-static int mark_to_keep(vinfo_array_t *array, bool virtual_parent) {
+static int mark_to_keep(ValueArray *array, bool virtual_parent) {
   int i, total = 0;
   for (i = array->count; i--;) {
-    vinfo_t *vi = array->items[i];
+    Value *vi = array->items[i];
     if (vi != NULL) {
       if (is_runtime(vi->source) && vi->tmp == NULL) {
         if (!virtual_parent)
@@ -1054,19 +1054,19 @@ static int mark_to_keep(vinfo_array_t *array, bool virtual_parent) {
   return total;
 }
 
-static void remove_non_marked(vinfo_array_t *array, CompilerState *state) {
+static void remove_non_marked(ValueArray *array, CompilerState *state) {
   int i;
   for (i = array->count; i--;) {
-    vinfo_t *vi = array->items[i];
+    Value *vi = array->items[i];
     if (vi != NULL) {
       if (is_runtime(vi->source) && vi->tmp == NULL) {
         /* remove this item */
         array->items[i] = NULL;
-        vinfo_decref(vi, state);
+        Value_Decref(vi, state);
       } else if (vi->array != NullArray) {
         if (is_compiletime(vi->source)) {
           /* remove all sub-items */
-          vinfo_array_t *array = vi->array;
+          ValueArray *array = vi->array;
 #if ALL_CHECKS
           /* we just verify that there are only compile-time
              subitems. */
@@ -1076,7 +1076,7 @@ static void remove_non_marked(vinfo_array_t *array, CompilerState *state) {
                          is_compiletime(array->items[j]->source));
 #endif
           vi->array = NullArray;
-          array_delete(array, state);
+          ValueArray_Delete(array, state);
         } else
           remove_non_marked(vi->array, state);
       }
@@ -1085,9 +1085,9 @@ static void remove_non_marked(vinfo_array_t *array, CompilerState *state) {
 }
 
 DEFINEFN
-int psyco_simplify_array(vinfo_array_t *array, CompilerState *state) {
-  /* We remove a run-time vinfo_t if it is not directly in 'array' and
-     if it is not in the sub-vinfo_array_t of any virtual-time source. */
+int psyco_simplify_array(ValueArray *array, CompilerState *state) {
+  /* We remove a run-time Value if it is not directly in 'array' and
+     if it is not in the sub-ValueArray of any virtual-time source. */
 
   /* First mark with a non-NULL value all run-time sources that must
      be kept. */
@@ -1102,20 +1102,20 @@ int psyco_simplify_array(vinfo_array_t *array, CompilerState *state) {
   return total;
 }
 
-static void remove_non_compiletime(vinfo_t *v, CompilerState *state) {
-  vinfo_array_t *array = v->array;
+static void remove_non_compiletime(Value *v, CompilerState *state) {
+  ValueArray *array = v->array;
   int j, length = array->count, newlength = 0;
   for (j = 0; j < length; j++) {
-    vinfo_t *vi = array->items[j];
+    Value *vi = array->items[j];
     if (vi != NULL) {
       if (!is_compiletime(vi->source)) {
         array->items[j] = NULL;
-        vinfo_decref(vi, state);
+        Value_Decref(vi, state);
       } else
         newlength = j + 1;
     }
   }
-  vinfo_array_shrink(state, v, newlength);
+  Value_ShrinkArray(state, v, newlength);
 }
 
 /*****************************************************************/
@@ -1152,7 +1152,7 @@ typedef struct { /* produced at compile time and read by the dispatcher */
   INTERNAL_PROMOTION_FIELDS
 
   CompilerState *state; /* state before promotion */
-  vinfo_t *fix;    /* variable to promote */
+  Value *fix;    /* variable to promote */
 
   rt_local_buf_t *local_chained_list;
 } rt_promotion_t;
@@ -1255,7 +1255,7 @@ static code_t *do_promotion_internal(rt_promotion_t *fs, long key,
                                      source_known_t *sk) {
   CodeBufferObject *codebuf;
   code_t *result;
-  vinfo_t *v;
+  Value *v;
   CompilerState *new_state;
   CompilerState *state = fs->state;
   mergepoint_t *mp;
@@ -1310,7 +1310,7 @@ static code_t *do_promotion_internal(rt_promotion_t *fs, long key,
 static code_t *detected_megamorphic_pyobj_site(rt_promotion_t *fs) {
   CodeBufferObject *codebuf;
   code_t *result;
-  vinfo_t *v;
+  Value *v;
   CompilerState *new_state;
   CompilerState *state = fs->state;
   mergepoint_t *mp;
@@ -1414,7 +1414,7 @@ static code_t *do_promotion_pyobj_mega(rt_promotion_t *fs, PyObject *key) {
 }
 
 DEFINEFN
-code_t *psyco_finish_promotion(CompilerState *state, vinfo_t *fix, int pflags) {
+code_t *psyco_finish_promotion(CompilerState *state, Value *fix, int pflags) {
   rt_promotion_t *fs;
   void *do_promotion;
 
@@ -1452,28 +1452,28 @@ code_t *psyco_finish_promotion(CompilerState *state, vinfo_t *fix, int pflags) {
 /*****************************************************************/
 /***   Un-Promotion from non-fixed compile-time into run-time  ***/
 
-static void array_remove_vinfo(vinfo_array_t *array, vinfo_t *vi) {
+static void array_remove_value(ValueArray *array, Value *vi) {
   int i = array->count;
   while (i--) {
-    vinfo_t *a = array->items[i];
+    Value *a = array->items[i];
     if (a != NULL) {
       if (a == vi) {
         extra_assert(a->refcount > 1);
-        vinfo_decref(a, NULL); /* other references expected */
+        Value_Decref(a, NULL); /* other references expected */
         array->items[i] = NULL;
       } else if (a->array != NullArray)
-        array_remove_vinfo(a->array, vi);
+        array_remove_value(a->array, vi);
     }
   }
 }
 
-static void array_remove_inside_ct(vinfo_array_t *array, vinfo_t *vi) {
+static void array_remove_inside_ct(ValueArray *array, Value *vi) {
   int i = array->count;
   while (i--) {
-    vinfo_t *a = array->items[i];
+    Value *a = array->items[i];
     if (a != NULL && a->array != NullArray) {
       if (is_compiletime(a->source))
-        array_remove_vinfo(a->array, vi);
+        array_remove_value(a->array, vi);
       else
         array_remove_inside_ct(a->array, vi);
     }
@@ -1481,25 +1481,25 @@ static void array_remove_inside_ct(vinfo_array_t *array, vinfo_t *vi) {
 }
 
 DEFINEFN
-void psyco_unfix(CompilerState *state, vinfo_t *vi) {
+void psyco_unfix(CompilerState *state, Value *vi) {
   /* Convert 'vi' from compile-time to run-time variable. */
-  vinfo_t *newvi;
+  Value *newvi;
   CHKTIME(vi->source, CompileTime);
 
   /* forget all sub-items of the compile-time 'vi',
      which should all be compile-time */
   if (vi->array != NullArray) {
-    array_delete(vi->array, state);
+    ValueArray_Delete(vi->array, state);
     vi->array = NullArray;
   }
 
   /* A particular case that *does* occur:
-     'vi' was always selected as a compile-time vinfo_t not within
-     another compile-time vinfo_t's subarray; but it could
+     'vi' was always selected as a compile-time Value not within
+     another compile-time Value's subarray; but it could
      actually appear more than once in state->vlocals, and another
-     occurrence could be inside another compile-time vinfo_t.
-     As compile-time vinfo_ts are not allowed to contain anything
-     but compile-time vinfo_ts, unfixing 'vi' would break it.
+     occurrence could be inside another compile-time Value.
+     As compile-time Values are not allowed to contain anything
+     but compile-time Values, unfixing 'vi' would break it.
      In this situation we remove the faulty occurrences. */
   if (vi->refcount > 1)
     array_remove_inside_ct(&state->vlocals, vi);
@@ -1511,5 +1511,5 @@ void psyco_unfix(CompilerState *state, vinfo_t *vi) {
 
   /* release 'vi->source' and move 'newvi->source' into it */
   sk_decref(CompileTime_Get(vi->source));
-  vinfo_move(state, vi, newvi);
+  Value_Move(state, vi, newvi);
 }
