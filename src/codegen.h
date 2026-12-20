@@ -66,18 +66,26 @@ static inline long reference_from_code(CompilerState* state, CompileTimeSource s
       l      an immediate 'long' or 'PyObject*' value
       v      a 'Value*' value
       r      a run-time 'Value*' value passed as a reference
-      a      a 'ValueArray*' used by the C function as output buffer
-      A      same as 'a', but the C function creates new references
+      i      a 'ValueArray*' of input values, passed as a pointer to them
+      o      a 'ValueArray*' used by the C function as output buffer
+      O      same as 'o', but the C function creates new references
 
    'r' means that the C function wants to get a reference to a
    single-word value (typically it is an output argument). The
    run-time value is pushed in the stack if it is just in a
-   register. Incompatible with CfPure.
+   register.
 
-   'a' means that the C function gets a pointer to a buffer capable of
-   containing as many words as specified by the array count.
+   'i': the values in the array are written to the stack, one word each,
+   and the C function gets a pointer to the first, or NULL if there are
+   none. It borrows them, as with 'v'.
+
+   'o' means that the C function gets a pointer to a buffer in the stack
+   capable of containing as many words as specified by the array count.
    psyco_generic_call() fills the array with run-time Values
    representing the output values.
+
+   A call with 'r', 'i', 'o' or 'O' is always made at run time, even with
+   CfPure.
 */
 Value *psyco_generic_call(CompilerState *state, void *c_function, int flags,
                           const char *arguments, ...);

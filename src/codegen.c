@@ -176,10 +176,9 @@ psyco_generic_call(CompilerState *state, void *c_function, int flags,
                    const char *arguments, ...)
 {
     char argtags[MAX_ARGUMENTS_COUNT];
-    long raw_args[MAX_ARGUMENTS_COUNT], args[MAX_ARGUMENTS_COUNT];
+    long args[MAX_ARGUMENTS_COUNT];
     int count, i, j, totalstackspace = 0;
     Value *vresult;
-    bool has_refs = false;
 
     va_list vargs;
 
@@ -192,7 +191,7 @@ psyco_generic_call(CompilerState *state, void *c_function, int flags,
         Value *value;
 
         extra_assert(count <= MAX_ARGUMENTS_COUNT);
-        raw_args[count] = arg = va_arg(vargs, long);
+        arg = va_arg(vargs, long);
         tag = arguments[count];
 
         switch (tag) {
@@ -243,14 +242,28 @@ psyco_generic_call(CompilerState *state, void *c_function, int flags,
                 END_CODE
             }
             arg = RunTime_NewStack(getstack(value->source), false, false);
-            has_refs = true;
             flags &= ~CfPure;
             break;
-        case 'a':
-        case 'A':
-            has_refs = true;
+        case 'o':
+        case 'O':
+            /* an output array in the stack: the call can't be made at
+               compile time */
+            flags &= ~CfPure;
             totalstackspace += sizeof(long) * ((ValueArray *)arg)->count;
             break;
+        case 'i': {
+            /* an array of values, written to the stack, and a pointer to the
+               first passed; the call can't be made at compile time */
+            ValueArray *array = (ValueArray *)arg;
+            for (j = 0; j < array->count; j++) {
+                if (!Value_Compute(array->items[j], state)) {
+                    return NULL;
+                }
+            }
+            flags &= ~CfPure;
+            totalstackspace += sizeof(long) * array->count;
+            break;
+        }
         default:
             Py_FatalError(
                 "unknown character argument in"
@@ -263,47 +276,17 @@ psyco_generic_call(CompilerState *state, void *c_function, int flags,
     if (flags & CfPure) {
         /* calling a pure function with no run-time argument now at compile
          * time */
-        if (has_refs) {
-            for (i = 0; i < count; i++) {
-                if (argtags[i] == 'a' || argtags[i] == 'A') {
-                    int cnt = ((ValueArray *)args[i])->count;
-                    args[i] = (long)malloc(cnt * sizeof(long));
-                }
-            }
-        }
         vresult =
             compile_time_call(state, c_function, flags, count, argtags, args);
-        if (has_refs) {
-            if (vresult == NULL) {
-                for (i = 0; i < count; i++) {
-                    if (argtags[i] == 'a' || argtags[i] == 'A') {
-                        free((void *)args[i]);
-                    }
-                }
-            }
-            else {
-                for (i = 0; i < count; i++) {
-                    if (argtags[i] == 'a' || argtags[i] == 'A') {
-                        ValueArray *array = (ValueArray *)raw_args[i];
-                        long sk_flag = (argtags[i] == 'a') ? 0 : SkFlagPyObj;
-                        for (j = 0; j < array->count; j++) {
-                            array->items[j] = Value_New(CompileTime_NewSk(
-                                sk_new(((long *)args[i])[j], sk_flag)));
-                        }
-                        free((void *)args[i]);
-                    }
-                }
-            }
-        }
     }
     else {
         /* compile the run time call */
         vresult = run_time_call(state, c_function, flags, count, argtags, args,
                                 totalstackspace);
-        if (vresult == NULL && has_refs) {
+        if (vresult == NULL) {
             /* error - we should free the Values we created */
             for (i = 0; i < count; i++) {
-                if (argtags[i] == 'a' || argtags[i] == 'A') {
+                if (argtags[i] == 'o' || argtags[i] == 'O') {
                     ValueArray *array = (ValueArray *)args[i];
                     int j = array->count;
                     while (j--) {

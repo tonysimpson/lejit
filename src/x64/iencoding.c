@@ -366,17 +366,54 @@ run_time_result(CompilerState *state, int flags)
                              flags & CfNotNegative);
 }
 
+/* writes the value of 'source', run-time or compile-time, at 'position' in
+   the stack */
+static MachineCode *
+write_to_stack(CompilerState *state, MachineCode *code, Source source,
+               int position)
+{
+    if (is_compiletime(source)) {
+        MOV_O_I(REG_X64_RSP, STACK_POS_OFFSET(position),
+                CompileTime_Get(source)->value);
+    }
+    else if (RSOURCE_REG_IS_NONE(source)) {
+        MOV_R_O(REG_TRANSIENT_1, REG_X64_RSP,
+                STACK_POS_OFFSET(RSOURCE_STACK(source)));
+        MOV_O_R(REG_X64_RSP, STACK_POS_OFFSET(position), REG_TRANSIENT_1);
+    }
+    else {
+        MOV_O_R(REG_X64_RSP, STACK_POS_OFFSET(position), getreg(source));
+    }
+    return code;
+}
+
 Value *
 run_time_call(CompilerState *state, void *c_function, int flags, int arg_count,
               char argtags[], long args[], int total_output_array_size)
 {
     int stackbase, i, double_arg_count, double_arg_i, int_arg_i;
+    int input_array_position[arg_count];
     Value *vresult;
     BEGIN_CODE
     NEED_CC();
     stackbase = state->stack_depth;
     state->stack_depth += total_output_array_size;
     STACK_CORRECTION(total_output_array_size);
+    /* write the input arrays, while all the registers still hold their
+       values */
+    for (i = 0; i < arg_count; i++) {
+        if (argtags[i] == 'i') {
+            ValueArray *array = (ValueArray *)args[i];
+            int j = array->count;
+            while (j > 0) {
+                stackbase += sizeof(long);
+                code = write_to_stack(state, code, array->items[--j]->source,
+                                      stackbase);
+            }
+            /* now the position of the first item */
+            input_array_position[i] = stackbase;
+        }
+    }
     for (i = 0, double_arg_count = 0; i < arg_count; i++) {
         if (argtags[i] == 'd' || argtags[i] == 'D') {
             double_arg_count++;
@@ -398,10 +435,10 @@ run_time_call(CompilerState *state, void *c_function, int flags, int arg_count,
             CALL_SET_ARG_FROM_STACK_REF(args[i], int_arg_i);
             int_arg_i--;
             break;
-        case 'a':
-        case 'A': {
+        case 'o':
+        case 'O': {
             ValueArray *array = (ValueArray *)args[i];
-            bool with_reference = (argtags[i] == 'A');
+            bool with_reference = (argtags[i] == 'O');
             int j = array->count;
             while (j > 0) {
                 stackbase += sizeof(long);
@@ -412,6 +449,17 @@ run_time_call(CompilerState *state, void *c_function, int flags, int arg_count,
             int_arg_i--;
             break;
         }
+        case 'i':
+            if (((ValueArray *)args[i])->count == 0) {
+                CALL_SET_ARG_IMMED(0, int_arg_i);
+            }
+            else {
+                CALL_SET_ARG_FROM_STACK_REF(
+                    RunTime_NewStack(input_array_position[i], false, false),
+                    int_arg_i);
+            }
+            int_arg_i--;
+            break;
         case 'd':
             CALL_SET_ARG_FROM_RT_DOUBLE(((Value *)args[i])->source,
                                         double_arg_i);

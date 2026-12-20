@@ -1147,7 +1147,7 @@ psyco_pycompiler_mainloop(CompilerState *state)
             unpack: {
                 ValueArray *array = ValueArray_New(instr.oparg);
                 if (!psyco_generic_call(state, cimpl_unpack, CfCommonIntZeroOk,
-                                        "vlA", sequence, instr.oparg, array)) {
+                                        "vlO", sequence, instr.oparg, array)) {
                     ValueArray_Release(array);
                     break;
                 }

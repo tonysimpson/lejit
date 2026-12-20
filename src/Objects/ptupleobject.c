@@ -1,4 +1,8 @@
 #include "ptupleobject.h"
+/* _PyTuple_FromArraySteal */
+#define Py_BUILD_CORE
+#include <internal/pycore_tuple.h>
+#undef Py_BUILD_CORE
 
 /***************************************************************/
 /***   Virtual tuples                                        ***/
@@ -51,23 +55,21 @@ compute_tuple(CompilerState *state, Value *v)
         v->source = CompileTime_NewSk(sk);
     }
     else {
-        /* no -- code a call to PyTuple_New() */
+        /* no -- code a call to PyTuple_FromArray(), which, as CPython's
+           BUILD_TUPLE, leaves the tuple untracked by the garbage collector if
+           none of its items can be in a cycle */
         int tuple_len = tuple_end - iTUPLE_OB_ITEM;
-        Value *tuple = psyco_generic_call(
-            state, PyTuple_New, CfCommonNewRefPyObject, "l", tuple_len);
+        ValueArray *items = ValueArray_New(tuple_len);
+        Value *tuple;
+        for (i = 0; i < tuple_len; i++) {
+            items->items[i] = PsycoTuple_GET_ITEM(v, i);
+        }
+        tuple = psyco_generic_call(state, PyTuple_FromArray,
+                                   CfCommonNewRefPyObject, "il", items,
+                                   (long)tuple_len);
+        ValueArray_Release(items);
         if (tuple == NULL) {
             return false;
-        }
-
-        /* write the storing of the objects in the tuple */
-        for (i = 0; i < tuple_len; i++) {
-            Value *item = PsycoTuple_GET_ITEM(v, i);
-            if (!psyco_put_nth_field(state, tuple, FMUT(FPYREF(TUPLE_ob_item)),
-                                     i, item)) {
-                Value_Decref(tuple, state);
-                return false;
-            }
-            /* new references are made by psyco_put_nth_field() */
         }
         /* move the resulting non-virtual Python object back into 'v' */
         Value_Move(state, v, tuple);
@@ -78,26 +80,22 @@ compute_tuple(CompilerState *state, Value *v)
 static PyObject *
 direct_compute_tuple(Value *v, char *data)
 {
-    int i, tuple_end;
-    PyObject *result;
-
+    int count;
     check_ituple(v);
-    tuple_end = v->array->count;
-
-    result = PyTuple_New(tuple_end - iTUPLE_OB_ITEM);
-    if (result == NULL) {
-        return NULL;
-    }
-
-    for (i = iTUPLE_OB_ITEM; i < tuple_end; i++) {
-        PyObject *obj = direct_xobj_value(v->array->items[i], data);
-        if (obj == NULL) {
-            Py_DECREF(result);
+    count = v->array->count - iTUPLE_OB_ITEM;
+    PyObject *items[count];
+    for (int i = 0; i < count; i++) {
+        items[i] =
+            direct_xobj_value(v->array->items[iTUPLE_OB_ITEM + i], data);
+        if (items[i] == NULL) {
+            while (i--) {
+                Py_DECREF(items[i]);
+            }
             return NULL;
         }
-        PyTuple_SET_ITEM(result, i - iTUPLE_OB_ITEM, obj);
     }
-    return result;
+    /* untracked by the garbage collector, as in compute_tuple */
+    return _PyTuple_FromArraySteal(items, count);
 }
 
 Value *
