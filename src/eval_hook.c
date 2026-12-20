@@ -13,7 +13,7 @@ static PyObject *LeCode_Run(PyThreadState *tstate, CodeBufferObject *codebuf,
   /* the frame keeps its references, the compiled code borrows them */
   for (int i = 0; i < argc; i++)
     args[i] = PyStackRef_AsPyObjectBorrow(frame->localsplus[i]);
-  result = psyco_processor_run(codebuf, (long *)args);
+  result = psyco_processor_run(tstate, codebuf, (long *)args);
   psyco_trash_object(NULL); /* free any trashed object now */
   /* Python expects us to clean up the frame, as its own eval function does */
   _PyEval_FrameClearAndPop(tstate, frame);
@@ -39,8 +39,10 @@ static PyObject *LeEval_EvalFrame(PyThreadState *tstate,
   PyCodeObject *co = _PyFrame_GetCode(frame);
   /* Only functions, not modules or class bodies. 'throwflag' means that Python
      is raising an exception in a generator. Python can still call functions
-     while it shuts down, after it has freed our module. */
+     while it shuts down, after it has freed our module. If a signal handler is
+     waiting to run, Python runs it inside this function. */
   if ((co->co_flags & CO_OPTIMIZED) && !throwflag &&
+      !(tstate->eval_breaker & _PY_EVAL_EVENTS_MASK) &&
       !is_monitored(tstate, co) && !Py_IsFinalizing()) {
     entry_points_t *entry_points = get_entry_points(co);
     PyObject *merge_points = psyco_get_merge_points(co, 0);

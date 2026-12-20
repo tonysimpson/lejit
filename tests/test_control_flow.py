@@ -14,7 +14,6 @@ def test_if(run_compiled, n, expected):
 
 
 @pytest.mark.parametrize("n", [0, 100000])
-@pytest.mark.xfail(strict=True, reason="not compiled on 3.15 yet")
 def test_while_loop(run_compiled, n):
     def count(n):
         i = 0

@@ -52,7 +52,8 @@ static long run_code(test_code_t test, vinfo_t *result) {
   function_return(test.po, result ? result->source : SOURCE_DUMMY,
                   sizeof(long));
   psyco_shrink_code_buffer(test.codebuf, test.po->code);
-  returned = (long)psyco_processor_run(test.codebuf, NULL);
+  returned = (long)psyco_processor_run(PyThreadState_Get(),
+                                       test.codebuf, NULL);
   PyMem_Free(test.po);
   Py_DECREF(test.codebuf);
   return returned;

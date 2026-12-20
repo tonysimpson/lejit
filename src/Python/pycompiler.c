@@ -460,6 +460,11 @@ static PyObject *cimpl_load_global(PyObject *globals, PyObject *w) {
   return x;
 }
 
+/* Runs signal handlers, lets other threads run, and so on */
+static int cimpl_handle_pending(void) {
+  return _Py_HandlePending(PyThreadState_Get());
+}
+
 static int cimpl_unpack_iterable(PyObject *iterable, int count,
                                  PyObject **items) {
   _PyStackRef stack[count];
@@ -1254,8 +1259,13 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
         goto fine;
       }
 
-      case JUMP_FORWARD:
       case JUMP_BACKWARD:
+        if (runtime_condition_f(po, eval_breaker_is_set(po)) &&
+            psyco_generic_call(po, cimpl_handle_pending, CfCommonIntZeroOk,
+                               "") == NULL)
+          break;
+        /* fall through */
+      case JUMP_FORWARD:
         next_instr = jump_target(instr);
         mp = psyco_next_merge_point(po->pr.merge_points, next_instr);
         goto fine;

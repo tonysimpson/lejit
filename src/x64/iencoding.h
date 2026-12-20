@@ -592,6 +592,10 @@ typedef enum {
 #define CMP_I8_O(i, rm, o)                                                     \
   OFFSET_ENCODING(false, true, 1, 0x83, 0, 0, 0x38, 0, 0, rm, o);              \
   WRITE_8BIT(i)
+/* @asm: cmp byte ptr [{rm}{o:offset}], {i:i8} */
+#define CMP_I8_BO(i, rm, o)                                                    \
+  OFFSET_ENCODING(false, false, 1, 0x80, 0, 0, 0x38, 0, 0, rm, o);             \
+  WRITE_8BIT(i)
 /* @asm: cmp dword ptr [{rm}], {i:i8} */
 #define CMP_I8_DA(i, rm)                                                       \
   INDIRECT_ENCODING(false, 1, 0x83, 0, 0, 0x38, 0, rm);                        \

@@ -123,6 +123,12 @@ EXTERNFN void decref_create_new_ref(PsycoObject *po, vinfo_t *w);
    'false' does not mean failure. */
 EXTERNFN bool decref_create_new_lastref(PsycoObject *po, vinfo_t *w);
 
+/* psyco_processor_run() leaves the thread state here, relative to RBP */
+#define TSTATE_OFFSET (-8)
+
+/* Is something waiting for this thread, such as a signal handler? */
+EXTERNFN condition_code_t eval_breaker_is_set(PsycoObject *po);
+
 EXTERNFN void function_return(PsycoObject *po, Source retval, long retpos);
 
 #endif /* _IPYENCODING_H */

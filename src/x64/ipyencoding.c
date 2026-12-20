@@ -1,5 +1,17 @@
 #include "ipyencoding.h"
+#include "../Python/pyframe.h"
 #include "../pycodegen.h"
+
+_Static_assert(_PY_EVAL_EVENTS_MASK == 0xff, "only checks the lowest byte");
+
+DEFINEFN condition_code_t eval_breaker_is_set(PsycoObject *po) {
+  BEGIN_CODE
+  NEED_CC();
+  MOV_R_O(REG_TRANSIENT_1, REG_X64_RBP, TSTATE_OFFSET);
+  CMP_I8_BO(0, REG_TRANSIENT_1, offsetof(PyThreadState, eval_breaker));
+  END_CODE
+  return CC_NE;
+}
 
 DEFINEFN void function_return(PsycoObject *po, Source retval, long retpos) {
   int post_return_stack_depth = 0;

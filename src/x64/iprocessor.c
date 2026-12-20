@@ -4,7 +4,8 @@
 #include "iencoding.h"
 
 typedef PyObject *(*glue_run_code_fn)(code_t *code_target, long *stack_end,
-                                      long *initial_stack);
+                                      long *initial_stack,
+                                      PyThreadState *tstate);
 
 static glue_run_code_fn glue_run_code_aligned;
 
@@ -14,6 +15,7 @@ static void write_glue_run_code_fn(PsycoObject *po, bool aligned) {
   BEGIN_CODE
   PUSH_R(REG_X64_RBP);
   MOV_R_R(REG_X64_RBP, REG_X64_RSP);
+  PUSH_R(REG_X64_RCX); /* at TSTATE_OFFSET from RBP */
   PUSH_R(REG_X64_RBX);
   PUSH_R(REG_X64_R12);
   PUSH_R(REG_X64_R13);
@@ -38,15 +40,17 @@ static void write_glue_run_code_fn(PsycoObject *po, bool aligned) {
   POP_R(REG_X64_R13);
   POP_R(REG_X64_R12);
   POP_R(REG_X64_RBX);
+  POP_R(REG_X64_RCX);
   POP_R(REG_X64_RBP);
   RET();
   END_CODE
 }
 
 DEFINEFN
-PyObject *psyco_processor_run(CodeBufferObject *codebuf, long initial_stack[]) {
+PyObject *psyco_processor_run(PyThreadState *tstate, CodeBufferObject *codebuf,
+                              long initial_stack[]) {
   int argc = RUN_ARGC(codebuf);
-  int regs_saved = 6;
+  int regs_saved = 7;
   int return_address = 1;
   /* we need to work out if the call to psyco code would be made with the stack
    * 16 bytes aligned and adjust accordingly - we assume everything pushed to
@@ -56,10 +60,10 @@ PyObject *psyco_processor_run(CodeBufferObject *codebuf, long initial_stack[]) {
    */
   if ((argc + regs_saved + return_address) & 1) {
     return glue_run_code_unaligned(codebuf->codestart, initial_stack + argc,
-                                   initial_stack);
+                                   initial_stack, tstate);
   } else {
     return glue_run_code_aligned(codebuf->codestart, initial_stack + argc,
-                                 initial_stack);
+                                 initial_stack, tstate);
   }
 }
 

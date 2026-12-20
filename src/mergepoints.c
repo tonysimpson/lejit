@@ -167,6 +167,7 @@ _build_merge_points(PyCodeObject *co, int module)
             case BUILD_LIST:
             case BUILD_MAP:
             case JUMP_FORWARD:
+            case JUMP_BACKWARD:
             case POP_JUMP_IF_FALSE:
             case POP_JUMP_IF_TRUE:
             case POP_JUMP_IF_NONE:
