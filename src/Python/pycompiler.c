@@ -605,6 +605,16 @@ cimpl_handle_pending(void)
     return _Py_HandlePending(PyThreadState_Get());
 }
 
+/* CALL at 'position' in the bytecode. While the call runs, the frame is at
+   the CALL, as in ceval, for the line that warnings and tracebacks show. */
+static PyObject *
+cimpl_call(PyObject *callable, PyObject *args, int position)
+{
+    _PyInterpreterFrame *frame = PyThreadState_Get()->current_frame;
+    frame->instr_ptr = _PyFrame_GetBytecode(frame) + position / CODE_UNIT;
+    return PyObject_Call(callable, args, NULL);
+}
+
 static int
 cimpl_unpack_iterable(PyObject *iterable, int count, PyObject **items)
 {
@@ -1583,7 +1593,7 @@ psyco_pycompiler_mainloop(CompilerState *state)
                 Value **args = STACK_POINTER() - arg_count;
                 Value *self_or_null = args[-1];
                 Value *callable = args[-2];
-                Value *args_tuple, *no_keywords, *result;
+                Value *args_tuple, *result;
 
                 if (!psyco_knowntobe(self_or_null, 0)) {
                     /* self is the first argument */
@@ -1592,11 +1602,10 @@ psyco_pycompiler_mainloop(CompilerState *state)
                 }
                 args_tuple =
                     PsycoTuple_New(arg_count, args); /* virtual tuple */
-                no_keywords = Value_Zero();
-                result =
-                    PsycoObject_Call(state, callable, args_tuple, no_keywords);
+                result = psyco_generic_call(
+                    state, cimpl_call, CfCommonNewRefPyObject, "vvl", callable,
+                    args_tuple, (long)state->frame.next_instr);
                 Value_Decref(args_tuple, state);
-                Value_Decref(no_keywords, state);
                 if (result == NULL) {
                     break;
                 }
@@ -1606,6 +1615,12 @@ psyco_pycompiler_mainloop(CompilerState *state)
                     POP_DECREF();
                 }
                 PUSH(result);
+                /* as ceval does after a call, which may have taken a while */
+                if (runtime_condition_f(state, eval_breaker_is_set(state)) &&
+                    psyco_generic_call(state, cimpl_handle_pending,
+                                       CfCommonIntZeroOk, "") == NULL) {
+                    break;
+                }
                 goto fine;
             }
 

@@ -16,16 +16,30 @@ LeCode_Run(PyThreadState *tstate, CodeBufferObject *codebuf,
     for (int i = 0; i < argc; i++) {
         args[i] = PyStackRef_AsPyObjectBorrow(frame->localsplus[i]);
     }
-    /* the frame is the current one while it runs, as in ceval, for
-       tracebacks and for the functions it calls */
-    frame->previous = tstate->current_frame;
-    tstate->current_frame = frame;
-    result = psyco_processor_run(tstate, codebuf, (long *)args);
-    tstate->current_frame = frame->previous;
+    /* As ceval does on entry, check that there is C stack left, then count
+       the frame towards the limit that sys.setrecursionlimit sets */
+    if (Py_EnterRecursiveCall("")) {
+        _PyEval_FrameClearAndPop(tstate, frame);
+        return NULL;
+    }
+    if (tstate->py_recursion_remaining-- <= 0 &&
+        _Py_CheckRecursiveCallPy(tstate)) {
+        result = NULL;
+    }
+    else {
+        /* the frame is the current one while it runs, as in ceval, for
+           tracebacks and for the functions it calls */
+        frame->previous = tstate->current_frame;
+        tstate->current_frame = frame;
+        result = psyco_processor_run(tstate, codebuf, (long *)args);
+        tstate->current_frame = frame->previous;
+    }
+    tstate->py_recursion_remaining++;
     psyco_trash_object(NULL); /* free any trashed object now */
     /* Python expects us to clean up the frame, as its own eval function
        does */
     _PyEval_FrameClearAndPop(tstate, frame);
+    Py_LeaveRecursiveCall();
     return result;
 }
 

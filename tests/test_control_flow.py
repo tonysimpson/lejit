@@ -106,7 +106,6 @@ def test_for_loop_over_non_iterable(run_compiled):
         (5, 0, 1, []),
     ],
 )
-@pytest.mark.xfail(strict=True, reason="not compiled on 3.15 yet")
 def test_range(run_compiled, start, stop, step, expected):
     def make_list(start, stop, step):
         result = []
@@ -117,7 +116,6 @@ def test_range(run_compiled, start, stop, step, expected):
     assert run_compiled(make_list, start, stop, step) == expected
 
 
-@pytest.mark.xfail(strict=True, reason="not compiled on 3.15 yet")
 def test_nested_range(run_compiled):
     def count(n):
         total = 0

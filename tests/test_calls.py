@@ -1,7 +1,9 @@
+import subprocess
+import sys
+
 import pytest
 
 
-@pytest.mark.xfail(strict=True, reason="not compiled on 3.15 yet")
 def test_call(run_compiled):
     def add(a, b):
         return a + b
@@ -12,7 +14,6 @@ def test_call(run_compiled):
     assert run_compiled(call_add, 1, uses=[add]) == 6
 
 
-@pytest.mark.xfail(strict=True, reason="not compiled on 3.15 yet")
 def test_call_with_default_argument(run_compiled):
     def add(a, b=10):
         return a + b
@@ -23,7 +24,6 @@ def test_call_with_default_argument(run_compiled):
     assert run_compiled(call_add, 1, uses=[add]) == 11
 
 
-@pytest.mark.xfail(strict=True, reason="not compiled on 3.15 yet")
 def test_call_with_missing_argument(run_compiled):
     def add(a, b):
         return a + b
@@ -35,7 +35,6 @@ def test_call_with_missing_argument(run_compiled):
         run_compiled(call_add, 1, uses=[add])
 
 
-@pytest.mark.xfail(strict=True, reason="not compiled on 3.15 yet")
 def test_recursion(run_compiled):
     def fib(n):
         if n < 2:
@@ -97,3 +96,87 @@ def test_calls_do_not_leak_arguments(run_compiled):
         return getrefcount(x) - before
 
     assert run_compiled(count_leaked_references, uses=[do_nothing]) == 0
+
+
+def test_caller_line_during_a_call(run_compiled):
+    def line_in_caller():
+        from sys import _getframe
+
+        caller = _getframe(1)
+        return caller.f_lineno - caller.f_code.co_firstlineno
+
+    def caller():
+        return line_in_caller()
+
+    assert run_compiled(caller, uses=[line_in_caller]) == 1
+
+
+def test_warning_from_the_caller_line(run_compiled):
+    def warn_caller():
+        import warnings
+        from sys import _getframe
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            warnings.warn("from the caller", stacklevel=2)
+        return caught[0].lineno - _getframe(1).f_code.co_firstlineno
+
+    def caller():
+        return warn_caller()
+
+    assert run_compiled(caller, uses=[warn_caller]) == 1
+
+
+def recursion_depth(lejit):
+    """The deepest call that works with the recursion limit at 100."""
+    script = f"""
+import sys
+{"import lejit" if lejit else ""}
+
+def down(n):
+    if n == 0:
+        return 0
+    return down(n - 1) + 1
+
+sys.setrecursionlimit(100)
+n = 1
+while True:
+    try:
+        down(n)
+    except RecursionError:
+        break
+    n = n + 1
+print(n, {"lejit.is_compiled(down)" if lejit else "True"})
+"""
+    process = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=30
+    )
+    assert process.returncode == 0, process.stderr
+    return process.stdout
+
+
+def test_recursion_limit():
+    assert recursion_depth(lejit=True) == recursion_depth(lejit=False)
+
+
+def test_deep_recursion_does_not_crash():
+    script = """
+import sys
+import lejit
+
+def down(n):
+    if n == 0:
+        return 0
+    return down(n - 1) + 1
+
+sys.setrecursionlimit(1000000)
+try:
+    print(down(200000))
+except RecursionError:
+    print("RecursionError")
+"""
+    process = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=60
+    )
+    assert process.returncode == 0, process.stderr
+    assert process.stdout in ("200000\n", "RecursionError\n")

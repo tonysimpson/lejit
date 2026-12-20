@@ -153,3 +153,25 @@ else:
     assert False
 """
     run(script)
+
+
+def test_signal_handler_runs_after_a_call():
+    # sum doesn't look for signals, so the handler waits until it returns
+    script = """
+events = []
+note = events.append
+numbers = range(30000000)
+signal.signal(signal.SIGALRM, lambda signum, frame: note("handler"))
+
+def long_call():
+    sum(numbers)
+    note("after the call")
+
+long_call()
+assert lejit.is_compiled(long_call)
+events.clear()
+signal.setitimer(signal.ITIMER_REAL, 0.01)
+long_call()
+assert events == ["handler", "after the call"], events
+"""
+    run(script)

@@ -180,6 +180,7 @@ _build_merge_points(PyCodeObject *co, int module)
         case END_FOR:
         case POP_ITER:
         case PUSH_NULL:
+        case CALL:
         case BUILD_SLICE:
             continue;
         default:
