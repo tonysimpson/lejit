@@ -108,6 +108,10 @@ _build_merge_points(PyCodeObject *co, int module)
     if (co->co_kwonlyargcount) {
         goto not_ok;
     }
+    /* it has a try or with */
+    if (PyBytes_GET_SIZE(co->co_exceptiontable) > 0) {
+        goto not_ok;
+    }
 
     for (pos = 0; pos < size; pos = instr.next) {
         instr = read_instruction(bytecode, pos);
@@ -129,7 +133,6 @@ _build_merge_points(PyCodeObject *co, int module)
             case STORE_ATTR:
             case DELETE_ATTR:
             case STORE_GLOBAL:
-            case DELETE_NAME:
             case DELETE_GLOBAL:
             case LOAD_CONST:
             /* XXX tony: add support for these; neede for class def and modules */
@@ -137,27 +140,14 @@ _build_merge_points(PyCodeObject *co, int module)
             case LOAD_NAME: 
             case STORE_NAME:
             */
-            case LOAD_GLOBAL:
             case LOAD_FAST:
             case STORE_FAST:
             case DELETE_FAST:
             case BUILD_TUPLE:
             case BUILD_LIST:
             case BUILD_MAP:
-            case MAP_ADD:
-            case LOAD_ATTR:
-            case COMPARE_OP:
-            case IMPORT_NAME:
-            case IMPORT_FROM:
             case JUMP_FORWARD:
-            case JUMP_BACKWARD:
-            case POP_JUMP_IF_FALSE:
-            case POP_JUMP_IF_TRUE:
-            case GET_ITER:
-            case FOR_ITER:
             case PUSH_NULL:
-            case CALL:
-            case MAKE_FUNCTION:
             case BUILD_SLICE:
                 continue;
             default:
