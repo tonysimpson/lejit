@@ -17,6 +17,9 @@
 
 #include "pyframe.h"
 #include <ipyencoding.h>
+#define Py_BUILD_CORE
+#include <internal/pycore_lazyimportobject.h>
+#undef Py_BUILD_CORE
 
 #define KNOWN_VAR(type, varname, loc)                                         \
     type varname = (type)(CompileTime_Get(loc->source)->value)
@@ -499,27 +502,43 @@ done:
 
 /* the code of the following functions is "copy-pasted" from ceval.c */
 
-#define GLOBAL_NAME_ERROR_MSG "global name '%.200s' is not defined"
+#define NAME_ERROR_MSG "name '%.200s' is not defined"
 #define UNBOUNDLOCAL_ERROR_MSG                                                \
     "local variable '%.200s' referenced before assignment"
 
-static PyObject *
-cimpl_load_global(PyObject *globals, PyObject *w)
+/* The NameError keeps the name, for the "Did you mean" suggestions */
+static void
+name_error(PyObject *name)
 {
-    PyObject *x;
-    x = PyDict_GetItem(globals, w);
-    if (x == NULL) {
-        x = PyDict_GetItem(psy_get_builtins(globals), w);
-        if (x == NULL) {
-            const char *obj_str = PyUnicode_AsUTF8(w);
-            if (obj_str) {
-                PyErr_Format(PyExc_NameError, GLOBAL_NAME_ERROR_MSG, obj_str);
-            }
-            return NULL;
+    PyObject *exc;
+    PyErr_Format(PyExc_NameError, NAME_ERROR_MSG, PyUnicode_AsUTF8(name));
+    exc = PyErr_GetRaisedException();
+    (void)PyObject_SetAttrString(exc, "name", name);
+    PyErr_SetRaisedException(exc);
+}
+
+/* ceval.c's _PyEval_LoadGlobalStackRef for dicts. A lazy import (PEP 810)
+   is replaced by its module, in the dict it was found in. */
+static PyObject *
+cimpl_load_global(PyObject *globals, PyObject *builtins, PyObject *name)
+{
+    PyObject *namespace = globals;
+    PyObject *value;
+    int found = PyDict_GetItemRef(globals, name, &value);
+    if (found == 0) {
+        namespace = builtins;
+        found = PyDict_GetItemRef(builtins, name, &value);
+        if (found == 0) {
+            name_error(name);
         }
     }
-    Py_INCREF(x);
-    return x;
+    if (found > 0 && PyLazyImport_CheckExact(value)) {
+        PyObject *module =
+            _PyLazyImport_Reify(PyThreadState_GET(), value, name, namespace);
+        Py_DECREF(value);
+        value = module;
+    }
+    return value;
 }
 
 /* Runs signal handlers, lets other threads run, and so on */
@@ -1107,7 +1126,7 @@ psyco_pycompiler_mainloop(CompilerState *state)
                                                   CfReturnTypeInt, "vl",
                                                   GLOBALS(), name))) {
                     PycException_SetFormat(state, PyExc_NameError,
-                                           GLOBAL_NAME_ERROR_MSG,
+                                           NAME_ERROR_MSG,
                                            PyUnicode_AsUTF8(name));
                     break;
                 }
@@ -1138,36 +1157,33 @@ psyco_pycompiler_mainloop(CompilerState *state)
                 goto fine;
             }
 
-            case LOAD_NAME:
-                /* only for modules: we can only reach this point
-                   for code objects compiled from frames where
-                   f_locals == f_globals */
-                /* fall through */
             case LOAD_GLOBAL: {
-                PyObject *name = GETNAMEV(instr.oparg);
+                /* the low bit says to push a NULL too, for a call */
+                PyObject *name = GETNAMEV(instr.oparg >> 1);
                 Value *value;
                 /* XXX tony: Add back a fast implementation of this for the
                   case when globals is known at compile-time.
 
-                  This could use PyDictObject's ma_version_tag to test that the
-                  globals dict hasn't changed. The found value would be cached
-                  in the compiled code.
+                  3.15 has no version tag on dicts, so this could use a dict
+                  watcher to see that the globals or builtins have changed.
+                  The found value would be cached in the compiled code.
 
-                  It would need to respaswn if it changes to recompile with a
+                  It would need to respawn if it changes to recompile with a
                   different value, and it would need to deoptimise if it
-                  changed a lot.
+                  changed a lot. */
 
-                  To be correct there would also need to be a way to detect
-                  shadowing of global variables, I think? */
-
-                /* else { Globals dict is unknown at compile-time } */
-                value = psyco_generic_call(state, cimpl_load_global,
-                                           CfCommonNewRefPyObject, "vl",
-                                           GLOBALS(), name);
+                /* calls don't set the builtins of inlined code yet */
+                psyco_assert(state->frame.f_builtins != NULL);
+                value = psyco_generic_call(
+                    state, cimpl_load_global, CfCommonNewRefPyObject, "vll",
+                    GLOBALS(), state->frame.f_builtins, name);
                 if (value == NULL) {
                     break;
                 }
                 PUSH(value);
+                if (instr.oparg & 1) {
+                    PUSH(Value_Zero());
+                }
                 goto fine;
             }
 

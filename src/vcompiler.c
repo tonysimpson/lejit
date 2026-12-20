@@ -1057,7 +1057,7 @@ CompilerState_Ready(CompilerState *state)
 }
 
 CompilerState *
-CompilerState_FromCode(PyCodeObject *co, PyObject *globals,
+CompilerState_FromCode(PyCodeObject *co, PyObject *globals, PyObject *builtins,
                        PyObject *merge_points, int recursion)
 {
     int i, argc, extras;
@@ -1072,9 +1072,10 @@ CompilerState_FromCode(PyCodeObject *co, PyObject *globals,
     INIT_PROCESSOR_STATE(state);
     state->frame.auto_recursion = AUTO_RECURSION(recursion);
 
-    /* We borrow 'globals' and 'co'. The compiled code only runs in a frame of
-       its function, which keeps both alive. */
+    /* We borrow 'globals', 'builtins' and 'co'. The compiled code only runs in
+       a frame of its function, which keeps them alive. */
     GLOBALS() = Value_New(CompileTime_New((long)globals));
+    state->frame.f_builtins = builtins;
 
     argc = co->co_argcount;
     if (co->co_flags & CO_VARARGS) {

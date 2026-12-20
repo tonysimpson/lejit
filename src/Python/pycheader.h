@@ -55,8 +55,9 @@
 #define NEXT_INSTR_POP (-INT_MAX - 1)
 
 typedef struct {
-    PyCodeObject *co; /* code object we are compiling */
-    int next_instr;   /* next instruction to compile, maybe |NEXT_INSTR_POP */
+    PyCodeObject *co;     /* code object we are compiling */
+    PyObject *f_builtins; /* the builtins of its frame */
+    int next_instr; /* next instruction to compile, maybe |NEXT_INSTR_POP */
     short auto_recursion; /* # levels to auto-compile calls to Python
                              functions */
     char is_inlining;     /* true when compiling a code inlined in a parent */
@@ -67,7 +68,6 @@ typedef struct {
     PyObject *merge_points; /* see mergepoints.h */
     Value *exc; /* current compile-time (pseudo) exception, see below */
     Value *val; /* exception value */
-    PyObject *f_builtins;
     PyObject *changing_globals; /* dict of names of globals that are detected
                                    to change */
 } CompilerFrame;

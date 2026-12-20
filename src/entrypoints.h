@@ -17,6 +17,7 @@ typedef struct {
     PyObject *merge_points; /* see mergepoints.h, NULL if not looked for yet */
     CodeBufferObject *entry; /* the compiled code, NULL if not compiled yet */
     PyObject *globals;       /* the globals it was compiled for, borrowed */
+    PyObject *builtins;      /* and the builtins, borrowed */
 } EntryPoints;
 
 /* Returns NULL if there aren't any */

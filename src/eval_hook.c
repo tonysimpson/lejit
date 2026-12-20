@@ -51,8 +51,10 @@ LeEval_EvalFrame(PyThreadState *tstate, _PyInterpreterFrame *frame,
        Python is raising an exception in a generator. Python can still call
        functions while it shuts down, after it has freed our module. If a
        signal handler is waiting to run, Python runs it inside this
-       function. */
+       function. Compiled code reads globals and builtins as dicts. */
     if ((co->co_flags & CO_OPTIMIZED) && !throwflag &&
+        PyDict_CheckExact(frame->f_globals) &&
+        PyDict_CheckExact(frame->f_builtins) &&
         !(tstate->eval_breaker & _PY_EVAL_EVENTS_MASK) &&
         !is_monitored(tstate, co) && !Py_IsFinalizing()) {
         EntryPoints *entry_points = get_entry_points(co);
@@ -60,12 +62,15 @@ LeEval_EvalFrame(PyThreadState *tstate, _PyInterpreterFrame *frame,
         if (merge_points != Py_None) {
             if (entry_points->entry == NULL) {
                 CompilerState *state = CompilerState_FromCode(
-                    co, frame->f_globals, merge_points, DEFAULT_RECURSION);
+                    co, frame->f_globals, frame->f_builtins, merge_points,
+                    DEFAULT_RECURSION);
                 entry_points->globals = frame->f_globals;
+                entry_points->builtins = frame->f_builtins;
                 entry_points->entry =
                     psyco_compile_code(state, CompilerState_Ready(state));
             }
-            if (entry_points->globals == frame->f_globals) {
+            if (entry_points->globals == frame->f_globals &&
+                entry_points->builtins == frame->f_builtins) {
                 return LeCode_Run(tstate, entry_points->entry, frame);
             }
         }

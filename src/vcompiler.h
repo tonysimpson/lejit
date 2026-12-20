@@ -907,5 +907,6 @@ CompilerState_Resize(CompilerState *state, int value_count)
 
 MergePoint *CompilerState_Ready(CompilerState *state);
 CompilerState *CompilerState_FromCode(PyCodeObject *co, PyObject *globals,
+                                      PyObject *builtins,
                                       PyObject *mergepoints, int recursion);
 #endif /* _VCOMPILER_H */

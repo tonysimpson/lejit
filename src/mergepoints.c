@@ -148,6 +148,7 @@ _build_merge_points(PyCodeObject *co, int module)
         case DELETE_ATTR:
         case STORE_GLOBAL:
         case DELETE_GLOBAL:
+        case LOAD_GLOBAL:
         case LOAD_CONST:
         case LOAD_SMALL_INT:
         case LOAD_COMMON_CONSTANT:
