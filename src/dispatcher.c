@@ -985,14 +985,12 @@ static bool compatible_vinfo(vinfo_t *a, Source bsource, int bcount,
           CompileTime_Get(bsource)->value) {
         if ((CompileTime_Get(bsource)->refcount1_flags & SkFlagFixed) != 0)
           return false; /* b's value is fixed */
-        if ((CompileTime_Get(a->source)->refcount1_flags & SkFlagFixed) != 0 &&
-            CompileTime_Get(a->source)->value == 0)
-          return false; /* hack: */
-        /* fixed known-to-be-zero values have a special
-           role to play with local variables: undefined
-           variables. These must *never* be un-promoted
-           to run-time, because we will get a NULL
-           pointer and a segfault. Argh. */
+        /* 'a' is fixed too. It was probably just promoted, and making it
+           run-time again would jump back to the code before the promotion,
+           in an infinite loop. It may also be the NULL of an undefined local
+           variable, which must never become a run-time value. */
+        if ((CompileTime_Get(a->source)->refcount1_flags & SkFlagFixed) != 0)
+          return false;
         else {
           /* approximative match, might un-promote 'a' from
              compile-time to run-time. */
