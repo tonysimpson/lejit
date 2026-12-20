@@ -18,12 +18,6 @@
 
 #define COMPACT_ENCODING 1
 
-/* Define to 0 to use RBP as any other register, or to 1 to reserve it
- * useful for debugging to set this to 1 */
-#ifndef RBP_IS_RESERVED
-#define RBP_IS_RESERVED 0
-#endif
-
 /* Set to 0 to limit registers to RAX>RDI */
 
 #define REG_TOTAL 16
@@ -33,7 +27,7 @@ typedef enum {
   REG_X64_RDX = 2,  /* 3rd ARG */
   REG_X64_RBX = 3,  /* CALLEE Saved */
   REG_X64_RSP = 4,  /* stack pointer */
-  REG_X64_RBP = 5,  /* CALLEE Saved (special see RBP_IS_RESERVED) */
+  REG_X64_RBP = 5,  /* frame pointer, compiled code never uses it */
   REG_X64_RSI = 6,  /* 2nd ARG */
   REG_X64_RDI = 7,  /* 1st ARG */
   REG_X64_R8 = 8,   /* 5th ARG */

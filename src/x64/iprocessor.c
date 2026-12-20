@@ -13,9 +13,7 @@ static glue_run_code_fn glue_run_code_unaligned;
 static void write_glue_run_code_fn(PsycoObject *po, bool aligned) {
   BEGIN_CODE
   PUSH_R(REG_X64_RBP);
-#if RBP_IS_RESERVED
   MOV_R_R(REG_X64_RBP, REG_X64_RSP);
-#endif
   PUSH_R(REG_X64_RBX);
   PUSH_R(REG_X64_R12);
   PUSH_R(REG_X64_R13);
