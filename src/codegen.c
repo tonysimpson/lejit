@@ -11,7 +11,7 @@ code_t *
 psyco_finish_return(CompilerState *state, Source retval)
 {
     code_t *code;
-    int retpos = getstack(LOC_CONTINUATION->source);
+    int retpos = getstack(RETURN_ADDRESS()->source);
     extra_assert(retpos != RunTime_StackNone);
     function_return(state, retval, retpos);
     code = state->code;

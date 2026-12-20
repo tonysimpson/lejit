@@ -312,7 +312,7 @@ static void cimpl_add_traceback(PyCodeObject *code, PyObject *globals,
 PSY_INLINE void PsycoTraceBack_Here(CompilerState *state, int lasti) {
   if (raise_virtual_exception(state))
     psyco_generic_call(state, cimpl_add_traceback, CfNoReturnValue, "lvl",
-                       (long)state->frame.co, LOC_GLOBALS, (long)lasti);
+                       (long)state->frame.co, GLOBALS(), (long)lasti);
 }
 
 /***************************************************************/
@@ -374,11 +374,10 @@ void psyco_pycompiler_init(void) {
     Value_Decref(v1, state);                                                      \
   } while (0)
 
-/*#define GETCODEOBJ()    ((PyCodeObject*)(KNOWN_SOURCE(LOC_CODE)->value))*/
 #define GETCONST(i) (PyTuple_GET_ITEM(co->co_consts, i))
 #define GETNAMEV(i) (PyTuple_GET_ITEM(co->co_names, i))
 
-#define GETLOCAL(i) (LOC_LOCALS_PLUS[i])
+#define GETLOCAL(i) (LOCALS_ARRAY[i])
 #define SETLOCAL(i, v)                                                         \
   do {                                                                         \
     Value_Decref(GETLOCAL(i), state);                                             \
@@ -604,7 +603,7 @@ static code_t *exit_function(CompilerState *state) {
   extra_assert(!state->frame.is_inlining);
 
   /* clear the stack and the locals */
-  locals_plus = LOC_LOCALS_PLUS;
+  locals_plus = LOCALS_ARRAY;
   for (pp = state->values.items + state->values.count; --pp >= locals_plus;)
     if (*pp != NULL) {
       Value_Decref(*pp, state);
@@ -833,7 +832,7 @@ code_t *psyco_pycompiler_mainloop(CompilerState *state) {
         switch (instr.oparg) {
         case 0:
           psyco_generic_call(state, cimpl_reraise, CfPyErrAlways, "lvl", (long)co,
-                             LOC_GLOBALS, (long)state->frame.next_instr);
+                             GLOBALS(), (long)state->frame.next_instr);
           break;
         case 1:
           psyco_generic_call(state, cimpl_raise, CfPyErrAlways, "vl", NTOP(1),
@@ -967,7 +966,7 @@ code_t *psyco_pycompiler_mainloop(CompilerState *state) {
         PyObject *name = GETNAMEV(instr.oparg);
         mark_varying(state, name);
         if (!psyco_generic_call(state, PyDict_SetItem, CfCommonIntZeroOk, "vlv",
-                                LOC_GLOBALS, name, TOP()))
+                                GLOBALS(), name, TOP()))
           break;
         POP_DECREF();
         goto fine;
@@ -983,7 +982,7 @@ code_t *psyco_pycompiler_mainloop(CompilerState *state) {
         mark_varying(state, name);
         if (runtime_NON_NULL_f(state, psyco_generic_call(state, PyDict_DelItem,
                                                       CfReturnTypeInt, "vl",
-                                                      LOC_GLOBALS, name))) {
+                                                      GLOBALS(), name))) {
           PycException_SetFormat(state, PyExc_NameError, GLOBAL_NAME_ERROR_MSG,
                                  PyUnicode_AsUTF8(name));
           break;
@@ -1037,7 +1036,7 @@ code_t *psyco_pycompiler_mainloop(CompilerState *state) {
 
         /* else { Globals dict is unknown at compile-time } */
         value = psyco_generic_call(state, cimpl_load_global,
-                                   CfCommonNewRefPyObject, "vl", LOC_GLOBALS,
+                                   CfCommonNewRefPyObject, "vl", GLOBALS(),
                                    name);
         if (value == NULL)
           break;
@@ -1227,7 +1226,7 @@ code_t *psyco_pycompiler_mainloop(CompilerState *state) {
         Value *fromlist = NTOP(1);
         Value *level = NTOP(2);
         Value *module = psyco_generic_call(
-            state, cimpl_import_name, CfCommonNewRefPyObject, "vlvv", LOC_GLOBALS,
+            state, cimpl_import_name, CfCommonNewRefPyObject, "vlvv", GLOBALS(),
             name, fromlist, level);
         if (module == NULL)
           break;
@@ -1372,7 +1371,7 @@ code_t *psyco_pycompiler_mainloop(CompilerState *state) {
         Value *qualname = NTOP(1);
         Value *code = NTOP(2);
         Value *function =
-            PsycoFunction_NewWithQualName(state, code, LOC_GLOBALS, qualname);
+            PsycoFunction_NewWithQualName(state, code, GLOBALS(), qualname);
         POP_DECREF();
         POP_DECREF();
         if (function == NULL)
@@ -1514,9 +1513,9 @@ code_t *psyco_pycompiler_mainloop(CompilerState *state) {
       /* copy state->frame.val->array to state->values */
       state = psyco_restore_inline_state(state, &state->frame.val->array);
       stack_a = state->values.items + state->frame.stack_base;
-      /* save the copy of the previous state->values to LOC_INLINING */
-      extra_assert(LOC_INLINING == NULL);
-      LOC_INLINING = v;
+      /* save the copy of the previous state->values to INLINE_STATE() */
+      extra_assert(INLINE_STATE() == NULL);
+      INLINE_STATE() = v;
       state->frame.is_inlining = true;
       /* go on with compilation */
       clear_pseudo_exception(state);
@@ -1537,8 +1536,8 @@ code_t *psyco_pycompiler_mainloop(CompilerState *state) {
        inlinable code objects). */
     if (state->frame.is_inlining) {
       /* unwind the inlined frame by restoring the parent one */
-      Value *v = LOC_INLINING;
-      LOC_INLINING = NULL;
+      Value *v = INLINE_STATE();
+      INLINE_STATE() = NULL;
       state = psyco_restore_inline_state(state, &v->array);
       stack_a = state->values.items + state->frame.stack_base;
       Value_Decref(v, state);
@@ -1553,15 +1552,15 @@ code_t *psyco_pycompiler_mainloop(CompilerState *state) {
            entierely.  With almost no code emitted we should reach the
            psyco_call_pyfunc() again, which will at that point return
            the expected result.  To this end we save the result in
-           LOC_INLINING.  It might be exceptionally possible that the
+           INLINE_STATE().  It might be exceptionally possible that the
            restarting CALL does not reach psyco_call_pyfunc()
            again in some cases; this hopefully corresponds to cases
            that can never occur at run-time.  The waste of code is
            minimal. */
-        LOC_INLINING = state->frame.val;
+        INLINE_STATE() = state->frame.val;
         state->frame.val = NULL;
         clear_pseudo_exception(state);
-        need_reference(state, LOC_INLINING); /* see test5.makeSelection() */
+        need_reference(state, INLINE_STATE()); /* see test5.makeSelection() */
         continue;
       }
 
@@ -1576,7 +1575,7 @@ code_t *psyco_pycompiler_mainloop(CompilerState *state) {
 
   /* function return (either by RETURN or by exception). */
   while ((code1 = exit_function(state)) == NULL) {
-    /* If LOC_EXCEPTION is still set after exit_function(), it
+    /* If an exception is still set after exit_function(), it
        means an exception was raised while handling the function
        return... In this case, we do a function return again,
        this time with the newly raised exception. XXX make sure

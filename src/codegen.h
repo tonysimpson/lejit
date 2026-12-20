@@ -94,7 +94,7 @@ EXTERNFN Value* psyco_call_psyco(CompilerState* state, CodeBufferObject* codebuf
 				   Source argsources[], int argcount);
 
 PSY_INLINE int get_arguments_count(ValueArray* values) {
-	int retpos = getstack(values->items[INDEX_LOC_CONTINUATION]->source);
+	int retpos = getstack(values->items[RETURN_ADDRESS_INDEX]->source);
 	extra_assert(retpos != RunTime_StackNone);
 	return (retpos-sizeof(long)) / sizeof(long);
 }

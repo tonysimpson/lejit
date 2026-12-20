@@ -21,13 +21,13 @@
 
    1) in the 'values' array, as 'Value' structures. This makes
       dynamically-staged variables, that is, whose value may be known
-      at compile-time, run-time or virtual-time only. Use the LOC_xxx
-      macros to access these variables.
+      at compile-time, run-time or virtual-time only. Use the
+      macros below to access these variables.
 
    2) in the 'frame' field whose structure is defined below. For
       compile-time-only data.
 
-   IMPORTANT: the dispatcher only looks at LOC_xxx variables to
+   IMPORTANT: the dispatcher only looks at the 'values' to
    determine if the needed code has already be compiled. If two
    CompilerStates differ only by their 'frame' field, the code that
    the compiler would emit in each case must be interchangeable
@@ -35,15 +35,24 @@
    could be done).
 */
 
-#define INDEX_LOC_CONTINUATION  0   /* return address in the stack */
-#define INDEX_LOC_GLOBALS       1   /* globals() dict object */
-#define INDEX_LOC_INLINING      2   /* for function inlining */
-#define INDEX_LOC_LOCALS_PLUS   3   /* start of local variables + stack */
+/* what each of the 'values' is */
+#define RETURN_ADDRESS_INDEX 0 /* where the machine code returns to */
+#define GLOBALS_INDEX 1
+#define INLINE_STATE_INDEX 2 /* see INLINE_STATE() */
+#define LOCALS_INDEX 3       /* the local variables, then the stack */
 
-#define LOC_CONTINUATION    (state->values.items[INDEX_LOC_CONTINUATION])
-#define LOC_GLOBALS         (state->values.items[INDEX_LOC_GLOBALS])
-#define LOC_INLINING        (state->values.items[INDEX_LOC_INLINING])
-#define LOC_LOCALS_PLUS     (state->values.items + INDEX_LOC_LOCALS_PLUS)
+#define RETURN_ADDRESS() (state->values.items[RETURN_ADDRESS_INDEX])
+#define GLOBALS() (state->values.items[GLOBALS_INDEX])
+#define LOCALS_ARRAY (state->values.items + LOCALS_INDEX)
+
+/* While we compile an inlined call, this is the saved state of the caller.
+   After that, it is the result of the call. */
+#define INLINE_STATE() (state->values.items[INLINE_STATE_INDEX])
+
+/* the items of a saved state */
+#define INLINE_CODE_INDEX 0
+#define INLINE_NEXT_INSTR_INDEX 1
+#define INLINE_VALUES_INDEX 2 /* all of the 'values' */
 
 /* set in next_instr when a value must be popped before that instruction */
 #define NEXT_INSTR_POP (-INT_MAX - 1)
@@ -55,7 +64,7 @@ typedef struct {
   char is_inlining;     /* true when compiling a code inlined in a parent */
 
   /* the fields from here on are not saved in a CompilerSnapshot */
-  int stack_base;       /* number of items before the stack in LOC_LOCALS_PLUS */
+  int stack_base;       /* number of items before the stack in LOCALS_ARRAY */
   int stack_level;      /* see note below */
   PyObject* merge_points;   /* see mergepoints.h */
   Value* exc;         /* current compile-time (pseudo) exception, see below */

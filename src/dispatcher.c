@@ -926,8 +926,8 @@ void psyco_delete_unused_vars(CompilerState *state, global_entries_t *ge) {
     /* note that if psyco_delete_unused_vars() is called by
        psyco_compile_code(), before any buffer is allocated,
        it may not emit any code. */
-    value = LOC_LOCALS_PLUS[num];
-    LOC_LOCALS_PLUS[num] = Psyco_SafelyDeleteVar(state, value);
+    value = LOCALS_ARRAY[num];
+    LOCALS_ARRAY[num] = Psyco_SafelyDeleteVar(state, value);
     Value_Decref(value, state);
   }
 }

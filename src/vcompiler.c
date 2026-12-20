@@ -940,14 +940,14 @@ CompilerState *CompilerState_FromCode(PyCodeObject *co, PyObject *globals,
 
   extras = co->co_stacksize + co->co_nlocalsplus;
 
-  state = CompilerState_New(INDEX_LOC_LOCALS_PLUS + extras);
-  state->values.count = INDEX_LOC_LOCALS_PLUS + extras;
+  state = CompilerState_New(LOCALS_INDEX + extras);
+  state->values.count = LOCALS_INDEX + extras;
   INIT_PROCESSOR_STATE(state);
   state->frame.auto_recursion = AUTO_RECURSION(recursion);
 
   /* We borrow 'globals' and 'co'. The compiled code only runs in a frame of
      its function, which keeps both alive. */
-  LOC_GLOBALS = Value_New(CompileTime_New((long)globals));
+  GLOBALS() = Value_New(CompileTime_New((long)globals));
 
   argc = co->co_argcount;
   if (co->co_flags & CO_VARARGS)
@@ -963,7 +963,7 @@ CompilerState *CompilerState_FromCode(PyCodeObject *co, PyObject *globals,
       /* borrowed references from the frame object */
       rsrc = RunTime_NewStack(state->stack_depth, false, false);
       v = Value_New(rsrc);
-      LOC_LOCALS_PLUS[--i] = v;
+      LOCALS_ARRAY[--i] = v;
     }
     /* skip the unbound local variables */
     state->stack_depth += sizeof(long) * (i - argc);
@@ -971,7 +971,7 @@ CompilerState *CompilerState_FromCode(PyCodeObject *co, PyObject *globals,
   /* initialize the local variables to zero (unbound) */
   while (i > argc) {
     v = Value_Zero();
-    LOC_LOCALS_PLUS[--i] = v;
+    LOCALS_ARRAY[--i] = v;
   }
   /* initialize the keyword arguments dict */
   if (co->co_flags & CO_VARKEYWORDS) {
@@ -983,7 +983,7 @@ CompilerState *CompilerState_FromCode(PyCodeObject *co, PyObject *globals,
     rsrc = CompileTime_New((long)&PyDict_Type);
     v->array = ValueArray_New(FIELDS_TOTAL(OB_type));
     v->array->items[iOB_TYPE] = Value_New(rsrc);
-    LOC_LOCALS_PLUS[--i] = v;
+    LOCALS_ARRAY[--i] = v;
   }
   /* initialize the extra arguments tuple */
   if (co->co_flags & CO_VARARGS) {
@@ -994,7 +994,7 @@ CompilerState *CompilerState_FromCode(PyCodeObject *co, PyObject *globals,
     rsrc = CompileTime_New((long)&PyTuple_Type);
     v->array = ValueArray_New(iOB_TYPE + 1);
     v->array->items[iOB_TYPE] = Value_New(rsrc);
-    LOC_LOCALS_PLUS[--i] = v;
+    LOCALS_ARRAY[--i] = v;
   }
   /* initialize the regular arguments */
   while (i > 0) {
@@ -1004,9 +1004,9 @@ CompilerState *CompilerState_FromCode(PyCodeObject *co, PyObject *globals,
     /* arguments get borrowed references */
     rsrc = RunTime_NewStack(state->stack_depth, false, false);
     v = Value_New(rsrc);
-    LOC_LOCALS_PLUS[--i] = v;
+    LOCALS_ARRAY[--i] = v;
   }
-  /* the rest of the stack in LOC_LOCALS_PLUS is
+  /* the rest of the stack in LOCALS_ARRAY is
      initialized to NULL by CompilerState_New() */
 
   /* store the code object */
@@ -1016,6 +1016,6 @@ CompilerState *CompilerState_FromCode(PyCodeObject *co, PyObject *globals,
   /* set up the CALL return address */
   state->stack_depth += sizeof(long);
   rsrc = RunTime_NewStack(state->stack_depth, false, false);
-  LOC_CONTINUATION = Value_New(rsrc);
+  RETURN_ADDRESS() = Value_New(rsrc);
   return state;
 }

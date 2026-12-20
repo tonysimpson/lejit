@@ -1083,16 +1083,20 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
  */
 #define STACK_DEPTH_SINCE_CALL()                                               \
   (state->frame.is_inlining                                                          \
-       ? (LOC_INLINING == NULL                                                 \
-              ? (LOC_CONTINUATION == NULL                                      \
+       ? (INLINE_STATE() == NULL                                                 \
+              ? (RETURN_ADDRESS() == NULL                                      \
                      ? -1                                                      \
                      : ((state->stack_depth -                                     \
-                         getstack(LOC_CONTINUATION->source)) +                 \
+                         getstack(RETURN_ADDRESS()->source)) +                 \
                         (int)sizeof(long)))                                    \
               : ((state->stack_depth -                                            \
-                  getstack(LOC_INLINING->array->items[2]->source)) +           \
+                  getstack(INLINE_STATE()                                      \
+                               ->array                                         \
+                               ->items[INLINE_VALUES_INDEX +                   \
+                                       RETURN_ADDRESS_INDEX]                   \
+                               ->source)) +                                    \
                  (int)sizeof(long)))                                           \
-       : ((state->stack_depth - getstack(LOC_CONTINUATION->source)) +             \
+       : ((state->stack_depth - getstack(RETURN_ADDRESS()->source)) +             \
           (int)sizeof(long)))
 
 #define BEGIN_CALL(_num_args)                                                  \

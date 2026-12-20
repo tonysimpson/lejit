@@ -87,16 +87,16 @@ static bool fncall_collect_arguments(struct fncall_arg_s *fncall,
 
   /* Collect all input Value's (globals, arguments, needed default values)
      into a new array that mimics the CompilerState's values. */
-  input_values = ValueArray_New(INDEX_LOC_LOCALS_PLUS + inputargs);
-  input_values->items[INDEX_LOC_GLOBALS] = vglobals;
+  input_values = ValueArray_New(LOCALS_INDEX + inputargs);
+  input_values->items[GLOBALS_INDEX] = vglobals;
   for (i = 0; i < argcount; i++)
-    input_values->items[INDEX_LOC_LOCALS_PLUS + i] = argarray[i];
+    input_values->items[LOCALS_INDEX + i] = argarray[i];
   for (; i < inputargs; i++)
-    input_values->items[INDEX_LOC_LOCALS_PLUS + i] = defarray[i - minargcnt];
+    input_values->items[LOCALS_INDEX + i] = defarray[i - minargcnt];
 
   extras = co->co_stacksize + co->co_nlocals; /*+ncells+nfrees, both 0 now */
   fncall->input_values = input_values;
-  fncall->state_size = INDEX_LOC_LOCALS_PLUS + extras;
+  fncall->state_size = LOCALS_INDEX + extras;
   return true;
 }
 
@@ -116,19 +116,19 @@ static void fncall_store_arguments(struct fncall_arg_s *fncall,
   ValueArray *arraycopy = fncall->input_values;
   Value **pp;
   int i;
-  int inputargs = arraycopy->count - INDEX_LOC_LOCALS_PLUS;
+  int inputargs = arraycopy->count - LOCALS_INDEX;
 
   /* initialize state->values */
-  values[INDEX_LOC_GLOBALS] = arraycopy->items[INDEX_LOC_GLOBALS];
+  values[GLOBALS_INDEX] = arraycopy->items[GLOBALS_INDEX];
 
   /* move the arguments into their target place,
      excluding the ones that map to the '*' parameter */
-  pp = arraycopy->items + INDEX_LOC_LOCALS_PLUS;
+  pp = arraycopy->items + LOCALS_INDEX;
   for (i = 0; i < co->co_argcount; i++)
-    values[INDEX_LOC_LOCALS_PLUS + i] = *pp++;
+    values[LOCALS_INDEX + i] = *pp++;
   if (co->co_flags & CO_VARARGS) {
     /* store the extra args in a virtual-time tuple */
-    values[INDEX_LOC_LOCALS_PLUS + i] = PsycoTuple_New(inputargs - i, pp);
+    values[LOCALS_INDEX + i] = PsycoTuple_New(inputargs - i, pp);
     for (; inputargs > i; inputargs--)
       Value_Decref(*pp++, NULL);
     i++;
@@ -137,7 +137,7 @@ static void fncall_store_arguments(struct fncall_arg_s *fncall,
 
   /* the rest of locals is uninitialized */
   for (; i < co->co_nlocals; i++)
-    values[INDEX_LOC_LOCALS_PLUS + i] = Value_Zero();
+    values[LOCALS_INDEX + i] = Value_Zero();
   /* the rest of the array is the currently empty stack,
      set to NULL by ValueArray_New(). */
 }
@@ -188,40 +188,34 @@ static CompilerState *psyco_build_frame(struct fncall_arg_s *fncall,
 
   /* set up the CALL return address */
   state->stack_depth += sizeof(long);
-  LOC_CONTINUATION = Value_New(RunTime_NewStack(state->stack_depth, false, false));
+  RETURN_ADDRESS() = Value_New(RunTime_NewStack(state->stack_depth, false, false));
   return state;
 }
-
-/* extra data that must be saved about a parent frame when a child
-   frame is about to be run in-line in the same CompilerState */
-#define LOC_INLINE_CO 0
-#define LOC_INLINE_NEXT_INSTR 1
-#define TOTAL_LOC_INLINE 2
 
 static Value *call_with_inline_frame(CompilerState *state,
                                        struct fncall_arg_s *fncall,
                                        int recursion) {
   /* note: 'recursion' is ignored */
   Value *vresult;
-  if (LOC_INLINING != NULL) /* we have the result ready from the
+  if (INLINE_STATE() != NULL) /* we have the result ready from the
                                initial case below */
   {
-    vresult = LOC_INLINING;
-    LOC_INLINING = NULL;
+    vresult = INLINE_STATE();
+    INLINE_STATE() = NULL;
   } else {
     /* initial case: collect the arguments from the call into an
        EInline pseudo-exception */
     int i;
     Value **pp = fncall->input_values->items;
     Value *v = Value_New(SOURCE_NOT_IMPORTANT);
-    v->array = ValueArray_New(TOTAL_LOC_INLINE + fncall->state_size);
-    v->array->items[LOC_INLINE_CO] =
+    v->array = ValueArray_New(INLINE_VALUES_INDEX + fncall->state_size);
+    v->array->items[INLINE_CODE_INDEX] =
         Value_New(CompileTime_New((long)fncall->co));
     Py_INCREF(fncall->co); /* XXX never freed */
     for (i = fncall->input_values->count; i--;)
       if (pp[i] != NULL)
         Value_Incref(pp[i]);
-    fncall_store_arguments(fncall, v->array->items + TOTAL_LOC_INLINE);
+    fncall_store_arguments(fncall, v->array->items + INLINE_VALUES_INDEX);
     PycException_Raise(state, Value_New(VirtualTime_New(&EInline)), v);
     vresult = NULL;
   }
@@ -234,12 +228,12 @@ Value *psyco_save_inline_state(CompilerState *state) {
   int i = state->values.count;
   Value **pp = state->values.items;
   Value *v = Value_New(VirtualTime_New(&EInline));
-  v->array = ValueArray_New(TOTAL_LOC_INLINE + i);
-  v->array->items[LOC_INLINE_CO] = Value_New(CompileTime_New((long)state->frame.co));
-  v->array->items[LOC_INLINE_NEXT_INSTR] =
+  v->array = ValueArray_New(INLINE_VALUES_INDEX + i);
+  v->array->items[INLINE_CODE_INDEX] = Value_New(CompileTime_New((long)state->frame.co));
+  v->array->items[INLINE_NEXT_INSTR_INDEX] =
       Value_New(CompileTime_New(state->frame.next_instr));
   while (i--) {
-    v->array->items[TOTAL_LOC_INLINE + i] = pp[i];
+    v->array->items[INLINE_VALUES_INDEX + i] = pp[i];
     pp[i] = NULL;
   }
   return v;
@@ -254,17 +248,17 @@ CompilerState *psyco_restore_inline_state(CompilerState *state, ValueArray **a) 
 
   for (i = state->values.count; i--;)
     Value_XDecref(state->values.items[i], state);
-  i = array->count - TOTAL_LOC_INLINE;
+  i = array->count - INLINE_VALUES_INDEX;
   state = CompilerState_Resize(state, i);
   state->values.count = i; /* attention, values.count cannot be larger than i
                             even if there is enough memory already allocated */
   while (i--)
-    state->values.items[i] = array->items[TOTAL_LOC_INLINE + i];
+    state->values.items[i] = array->items[INLINE_VALUES_INDEX + i];
 
-  v = array->items[LOC_INLINE_CO];
+  v = array->items[INLINE_CODE_INDEX];
   state->frame.co = (PyCodeObject *)CompileTime_Get(v->source)->value;
   Value_Decref(v, NULL);
-  v = array->items[LOC_INLINE_NEXT_INSTR];
+  v = array->items[INLINE_NEXT_INSTR_INDEX];
   state->frame.next_instr = v ? CompileTime_Get(v->source)->value : 0;
   Value_XDecref(v, NULL);
   ValueArray_Release(array);
