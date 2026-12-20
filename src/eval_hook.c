@@ -36,8 +36,10 @@ static bool is_monitored(PyThreadState *tstate, PyCodeObject *co) {
 static PyObject *LeEval_EvalFrame(PyThreadState *tstate,
                                   _PyInterpreterFrame *frame, int throwflag) {
   PyCodeObject *co = _PyFrame_GetCode(frame);
-  /* only functions, not modules or class bodies */
-  if ((co->co_flags & CO_OPTIMIZED) && !is_monitored(tstate, co)) {
+  /* only functions, not modules or class bodies. Python can still call some
+     while it shuts down, after it has freed our module and what we compiled */
+  if ((co->co_flags & CO_OPTIMIZED) && !is_monitored(tstate, co) &&
+      !Py_IsFinalizing()) {
     PyObject *mergepoints;
     mergepoints = psyco_get_merge_points(co, 0);
     if (mergepoints != Py_None) {
