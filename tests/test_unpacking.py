@@ -64,7 +64,7 @@ def unpack(values):
     return a + b
 
 print(unpack(Own([1, 2])))
-assert unpack.__code__ in lejit.co_to_entry_point
+assert lejit.is_compiled(unpack)
 """
     command = [sys.executable, "-c", script]
     process = subprocess.run(command, capture_output=True, text=True, timeout=30)

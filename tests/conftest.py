@@ -19,7 +19,7 @@ try:
     for _ in range(3):  # later calls reuse the compiled code
         result = {name}{args}
 finally:
-    if {name}.__code__ not in lejit.co_to_entry_point:
+    if not lejit.is_compiled({name}):
         raise SystemExit('not compiled')
 print(repr(result))
 """

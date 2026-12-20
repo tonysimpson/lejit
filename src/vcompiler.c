@@ -936,7 +936,6 @@ PsycoObject *PsycoObject_FromCode(PyCodeObject *co, PyObject *globals,
   int i, argc, extras;
   PsycoObject *po;
   Source rsrc;
-  source_known_t *sk;
   vinfo_t *v;
 
   extras = co->co_stacksize + co->co_nlocalsplus;
@@ -946,10 +945,9 @@ PsycoObject *PsycoObject_FromCode(PyCodeObject *co, PyObject *globals,
   INIT_PROCESSOR_PSYCOOBJECT(po);
   po->pr.auto_recursion = AUTO_RECURSION(recursion);
 
-  /* initialize po->vlocals */
-  Py_INCREF(globals);
-  sk = sk_new((long)globals, SkFlagPyObj);
-  LOC_GLOBALS = vinfo_new(CompileTime_NewSk(sk));
+  /* We borrow 'globals' and 'co'. The compiled code only runs in a frame of
+     its function, which keeps both alive. */
+  LOC_GLOBALS = vinfo_new(CompileTime_New((long)globals));
 
   argc = co->co_argcount;
   if (co->co_flags & CO_VARARGS)
@@ -1013,7 +1011,6 @@ PsycoObject *PsycoObject_FromCode(PyCodeObject *co, PyObject *globals,
 
   /* store the code object */
   po->pr.co = co;
-  Py_INCREF(co); /* XXX never freed */
   pyc_data_build(po, merge_points);
 
   /* set up the CALL return address */

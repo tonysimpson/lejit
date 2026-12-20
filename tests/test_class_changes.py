@@ -23,7 +23,7 @@ def try_to_use():
 try_to_use()
 {change}
 try_to_use()
-assert use.__code__ in lejit.co_to_entry_point
+assert lejit.is_compiled(use)
 """
 
 
@@ -105,7 +105,7 @@ def contains(item, container):
 print(contains(1, Changing()))
 Changing.__contains__ = lambda self, item: True
 print(contains(1, Changing()))
-assert contains.__code__ in lejit.co_to_entry_point
+assert lejit.is_compiled(contains)
 """
     command = [sys.executable, "-c", script]
     process = subprocess.run(command, capture_output=True, text=True, timeout=30)

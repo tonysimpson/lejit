@@ -14,7 +14,7 @@ def add(a, b):
     return c
 
 add(1, 2)
-assert add.__code__ in lejit.co_to_entry_point
+assert lejit.is_compiled(add)
 events = []
 """
 

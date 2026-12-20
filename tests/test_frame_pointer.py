@@ -17,7 +17,7 @@ new_caller = ctypes.PyDLL(sys.argv[1]).new_caller
 new_caller.restype = ctypes.py_object
 for _ in range(3):
     found, total = add(new_caller(), 1, 2, 3, 4, 5)
-assert add.__code__ in lejit.co_to_entry_point
+assert lejit.is_compiled(add)
 print(found, total)
 """
 

@@ -1,5 +1,6 @@
 #include "mergepoints.h"
 #include "bytecode.h"
+#include "entrypoints.h"
 #include <Python.h>
 #include "vcompiler.h"
 
@@ -16,7 +17,10 @@ typedef struct {
 static void
 report_destructor(PyObject *capsule)
 {
-    PyMem_Free(PyCapsule_GetPointer(capsule, NULL));
+    co_report_t *report = PyCapsule_GetPointer(capsule, NULL);
+    for (Py_ssize_t i = 0; i < report->mergepoint_count; i++)
+        Py_DECREF(report->mergepoints[i].entries.fatlist);
+    PyMem_Free(report);
 }
 
 /* count one more way of reaching 'pos' */
@@ -185,13 +189,10 @@ not_ok:
 DEFINEFN PyObject *
 psyco_get_merge_points(PyCodeObject *co, int module)
 {
-    PyObject *capsule_or_none;
-    capsule_or_none = PyDict_GetItem(co_to_mp, (PyObject *)co);
-    if (capsule_or_none == NULL) {
-        capsule_or_none = _build_merge_points(co, module);
-        PyDict_SetItem(co_to_mp, (PyObject *)co, capsule_or_none);
-    }
-    return capsule_or_none;
+    entry_points_t *entry_points = get_entry_points(co);
+    if (entry_points->merge_points == NULL)
+        entry_points->merge_points = _build_merge_points(co, module);
+    return entry_points->merge_points;
 }
 
 DEFINEFN mergepoint_t *

@@ -122,9 +122,6 @@ typedef struct CodeBufferObject_s CodeBufferObject;  /* def in codemanager.h */
 typedef struct global_entries_s global_entries_t;  /* def in dispatcher.h */
 typedef struct mergepoint_s mergepoint_t;   /* defined in mergepoint.h */
 
-EXTERNVAR PyObject* co_to_mp;
-EXTERNVAR PyObject* co_to_entry_point;
-
 /* moved here from vcompiler.h because needed by numerous header files.
    See vcompiler.h for comments */
 typedef bool (*compute_fn_t)(PsycoObject* po, vinfo_t* vi);

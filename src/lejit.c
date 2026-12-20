@@ -1,6 +1,7 @@
 #include "Python/pycompiler.h"
 #include "codemanager.h"
 #include "dispatcher.h"
+#include "entrypoints.h"
 #include "mergepoints.h"
 #include "psyco.h"
 #include "psyfunc.h"
@@ -74,8 +75,6 @@ void le_trace_run_fail(PyCodeObject *co, char *reason) {}
 DEFINEFN
 void le_trace_unify(PsycoObject *po, CodeBufferObject *match) {}
 #endif
-DEFINEVAR PyObject *co_to_mp;
-DEFINEVAR PyObject *co_to_entry_point;
 
 DEFINEFN
 int psyco_fatal_error(char *msg, char *filename, int lineno) {
@@ -86,36 +85,28 @@ int psyco_fatal_error(char *msg, char *filename, int lineno) {
 
 const static char MODULE_NAME[] = "lejit";
 
-static PyMethodDef module_methods[] = {{NULL, NULL, 0, NULL}};
+static PyObject *is_compiled(PyObject *self, PyObject *function) {
+  entry_points_t *entry_points;
+  if (!PyFunction_Check(function)) {
+    PyErr_SetString(PyExc_TypeError, "is_compiled() needs a Python function");
+    return NULL;
+  }
+  entry_points =
+      find_entry_points((PyCodeObject *)PyFunction_GET_CODE(function));
+  return PyBool_FromLong(entry_points != NULL && entry_points->entry != NULL);
+}
+
+static PyMethodDef module_methods[] = {
+    {"is_compiled", is_compiled, METH_O,
+     "Has LeJIT compiled this function? It does so on the first call."},
+    {NULL, NULL, 0, NULL}};
 
 static struct PyModuleDef le_module = {PyModuleDef_HEAD_INIT, MODULE_NAME, NULL,
                                        -1, module_methods};
 
 PyMODINIT_FUNC PyInit_lejit(void) {
   PyObject *module = PyModule_Create(&le_module);
-  /* XXX tony: make this code handle errors properly */
-  if (module) {
-    co_to_mp = PyDict_New();
-    if (co_to_mp == NULL) {
-      Py_DECREF(module);
-      return NULL;
-    }
-    if (PyModule_AddObject(module, "co_to_mp", co_to_mp)) {
-      Py_DECREF(co_to_mp);
-      Py_DECREF(module);
-      return NULL;
-    }
-    co_to_entry_point = PyDict_New();
-    if (co_to_entry_point == NULL) {
-      Py_DECREF(module);
-      return NULL;
-    }
-    if (PyModule_AddObject(module, "co_to_entry_point", co_to_entry_point)) {
-      Py_DECREF(co_to_entry_point);
-      Py_DECREF(module);
-      return NULL;
-    }
+  if (module)
     initialize_all_files();
-  }
   return module;
 }
