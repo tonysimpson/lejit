@@ -116,6 +116,7 @@ _build_merge_points(PyCodeObject *co, int module)
     for (pos = 0; pos < size; pos = instr.next) {
         instr = read_instruction(bytecode, pos);
         switch (instr.opcode) {
+            case RESUME:
             case POP_TOP:
             case COPY:
             case SWAP:
@@ -135,13 +136,21 @@ _build_merge_points(PyCodeObject *co, int module)
             case STORE_GLOBAL:
             case DELETE_GLOBAL:
             case LOAD_CONST:
+            case LOAD_SMALL_INT:
+            case LOAD_COMMON_CONSTANT:
             /* XXX tony: add support for these; neede for class def and modules */
             /*
             case LOAD_NAME: 
             case STORE_NAME:
             */
             case LOAD_FAST:
+            case LOAD_FAST_BORROW:
+            case LOAD_FAST_CHECK:
+            case LOAD_FAST_LOAD_FAST:
+            case LOAD_FAST_BORROW_LOAD_FAST_BORROW:
             case STORE_FAST:
+            case STORE_FAST_LOAD_FAST:
+            case STORE_FAST_STORE_FAST:
             case DELETE_FAST:
             case BUILD_TUPLE:
             case BUILD_LIST:

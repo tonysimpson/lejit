@@ -1,7 +1,6 @@
 import pytest
 
 
-@pytest.mark.xfail(strict=True, reason="not compiled on 3.15 yet")
 def test_exception(run_compiled):
     def add(a, b):
         return a + b

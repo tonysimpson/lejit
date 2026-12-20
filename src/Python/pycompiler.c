@@ -867,6 +867,7 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
         break;
       }
 
+      case RESUME:
       case NOP:
         goto fine;
 
@@ -1011,6 +1012,21 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
         goto fine;
       }
 
+      case LOAD_SMALL_INT: {
+        /* small ints are immortal */
+        PyObject *number = PyLong_FromLong(instr.oparg);
+        PUSH(vinfo_new(CompileTime_New((long)number)));
+        goto fine;
+      }
+
+      case LOAD_COMMON_CONSTANT: {
+        /* None, True, False and others, the interpreter keeps them alive */
+        PyObject *constant =
+            PyInterpreterState_Get()->common_consts[instr.oparg];
+        PUSH(vinfo_new(CompileTime_New((long)constant)));
+        goto fine;
+      }
+
       case LOAD_NAME:
         /* only for modules: we can only reach this point
            for code objects compiled from frames where
@@ -1042,7 +1058,9 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
         goto fine;
       }
 
-      case LOAD_FAST: {
+      case LOAD_FAST:
+      case LOAD_FAST_BORROW:
+      case LOAD_FAST_CHECK: {
         vinfo_t *value = GETLOCAL(instr.oparg);
         /* a local variable can only be unbound if its
            value is known to be (PyObject*)NULL. A run-time
@@ -1064,6 +1082,38 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
         vinfo_t *value;
         POP(value);
         SETLOCAL(instr.oparg, value);
+        goto fine;
+      }
+
+      /* these do two instructions in one, with a local variable number in each
+         half of oparg */
+      case LOAD_FAST_LOAD_FAST:
+      case LOAD_FAST_BORROW_LOAD_FAST_BORROW: {
+        vinfo_t *first = GETLOCAL(instr.oparg >> 4);
+        vinfo_t *second = GETLOCAL(instr.oparg & 15);
+        vinfo_incref(first);
+        PUSH(first);
+        vinfo_incref(second);
+        PUSH(second);
+        goto fine;
+      }
+
+      case STORE_FAST_LOAD_FAST: {
+        vinfo_t *stored, *loaded;
+        POP(stored);
+        SETLOCAL(instr.oparg >> 4, stored);
+        loaded = GETLOCAL(instr.oparg & 15);
+        vinfo_incref(loaded);
+        PUSH(loaded);
+        goto fine;
+      }
+
+      case STORE_FAST_STORE_FAST: {
+        vinfo_t *first, *second;
+        POP(first);
+        SETLOCAL(instr.oparg >> 4, first);
+        POP(second);
+        SETLOCAL(instr.oparg & 15, second);
         goto fine;
       }
 
