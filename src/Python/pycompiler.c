@@ -460,62 +460,23 @@ static PyObject *cimpl_load_global(PyObject *globals, PyObject *w) {
   return x;
 }
 
-static int cimpl_unpack_iterable(PyObject *v, int argcnt, PyObject **sp) {
-  int i = 0;
-  PyObject *it; /* iter(v) */
-  PyObject *w;
-
-  extra_assert(v != NULL);
-
-  it = PyObject_GetIter(v);
-  if (it == NULL)
-    goto Error;
-
-  for (; i < argcnt; i++) {
-    w = PyIter_Next(it);
-    if (w == NULL) {
-      /* Iterator done, via error or exhaustion. */
-      if (!PyErr_Occurred()) {
-        PyErr_Format(PyExc_ValueError, "need more than %d value%s to unpack", i,
-                     i == 1 ? "" : "s");
-      }
-      goto Error;
-    }
-    *sp++ = w;
-  }
-
-  /* We better have exhausted the iterator now. */
-  w = PyIter_Next(it);
-  if (w == NULL) {
-    if (PyErr_Occurred())
-      goto Error;
-    Py_DECREF(it);
-    return 0;
-  }
-  PyErr_SetString(PyExc_ValueError, "too many values to unpack");
-  Py_DECREF(w);
-  /* fall through */
-Error:
-  for (; i > 0; i--) {
-    --sp;
-    Py_DECREF(*sp);
-  }
-  Py_XDECREF(it);
-  return -1;
+static int cimpl_unpack_iterable(PyObject *iterable, int count,
+                                 PyObject **items) {
+  _PyStackRef stack[count];
+  /* Python puts the first item at the top of the stack, which is at the end */
+  if (!_PyEval_UnpackIterableStackRef(PyThreadState_Get(), iterable, count, -1,
+                                      stack + count))
+    return -1;
+  for (int i = 0; i < count; i++)
+    items[i] = PyStackRef_AsPyObjectSteal(stack[count - 1 - i]);
+  return 0;
 }
 
-static int cimpl_unpack_list(PyObject *listobject, int argcnt, PyObject **sp) {
-  int i;
-  extra_assert(PyList_Check(listobject));
-
-  if (PyList_GET_SIZE(listobject) != argcnt) {
-    PyErr_SetString(PyExc_ValueError, "unpack list of wrong size");
-    return -1;
-  }
-  for (i = argcnt; i--;) {
-    PyObject *v = sp[i] = PyList_GET_ITEM(listobject, i);
-    Py_INCREF(v);
-  }
+static int cimpl_unpack_list(PyObject *list, int count, PyObject **items) {
+  if (PyList_GET_SIZE(list) != count)
+    return cimpl_unpack_iterable(list, count, items); /* raises the error */
+  for (int i = 0; i < count; i++)
+    items[i] = Py_NewRef(PyList_GET_ITEM(list, i));
   return 0;
 }
 
@@ -903,7 +864,9 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
         if (type == NULL)
           break;
 
-        if (PyType_TypeCheck(type, &PyTuple_Type)) {
+        cimpl_unpack = cimpl_unpack_iterable;
+
+        if (type == &PyTuple_Type) {
           /* shortcut: is this a virtual tuple?
                        of the correct length? */
           if (PsycoTuple_Load(sequence) != instr.oparg) {
@@ -920,11 +883,8 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
             cc = integer_cmp_i(po, size, instr.oparg, Py_NE);
             if (cc == CC_ERROR)
               break;
-            if (runtime_condition_f(po, cc)) {
-              PycException_SetString(po, PyExc_ValueError,
-                                     "unpack tuple of wrong size");
-              break;
-            }
+            if (runtime_condition_f(po, cc))
+              goto unpack; /* raises the error */
 
             /* make sure the tuple data is loaded */
             for (i = instr.oparg; i--;) {
@@ -948,12 +908,10 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
           goto fine;
         }
 
-        if (PyType_TypeCheck(type, &PyList_Type))
+        if (type == &PyList_Type)
           cimpl_unpack = cimpl_unpack_list;
-        else
-          cimpl_unpack = cimpl_unpack_iterable;
 
-        {
+      unpack: {
           vinfo_array_t *array = array_new(instr.oparg);
           if (!psyco_generic_call(po, cimpl_unpack, CfCommonIntZeroOk, "vlA",
                                   sequence, instr.oparg, array)) {
