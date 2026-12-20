@@ -455,8 +455,9 @@ typedef enum {
                         rm, offset)                                            \
   do {                                                                         \
     if ((rm & 7) == 4) {                                                       \
+      /* RSP as the index means there isn't one */                             \
       SIB_ENCODING(updatable, rex_w, op_len, b1, b2, b3, mod, size, r, rm,     \
-                   offset, rm, 0);                                             \
+                   offset, REG_X64_RSP, 0);                                    \
     } else {                                                                   \
       REX_ENCODING(rex_w, r, 0, rm);                                           \
       WRITE_OPCODES(op_len, b1, b2, b3);                                       \
@@ -516,38 +517,55 @@ typedef enum {
     }                                                                          \
   } while (0)
 #define BRKP() WRITE_1(0xCC)
+/* @asm: mov {r}, {rm} */
 #define MOV_R_R(r, rm) DIRECT_ENCODING(true, 1, 0x8B, 0, 0, 0, r, rm)
+/* @asm: mov {r:r32}, {rm:r32} */
 #define MOVZX_QR_DR(r, rm) DIRECT_ENCODING(false, 1, 0x8B, 0, 0, 0, r, rm)
+/* @asm: movsxd {r}, {rm:r32} */
 #define MOVSX_QR_DR(r, rm) DIRECT_ENCODING(true, 1, 0x63, 0, 0, 0, r, rm)
+/* @asm: mov {r}, qword ptr [{rm}] */
 #define MOV_R_A(r, rm) INDIRECT_ENCODING(true, 1, 0x8B, 0, 0, 0, r, rm)
+/* @asm: mov qword ptr [{rm}], {r} */
 #define MOV_A_R(rm, r) INDIRECT_ENCODING(true, 1, 0x89, 0, 0, 0, r, rm)
+/* @asm: movabs {rm}, {i:i64} */
 #define MOV_R_I(rm, i)                                                         \
   BASE_ENCODING(true, 0, 0, 0, 0, 0xB8, 0, rm);                                \
   WRITE_64BIT(i)
+/* @asm: movabs {rm}, {i:i64} */
 #define MOV_R_UI(rm, i)                                                        \
   BASE_ENCODING(true, 0, 0, 0, 0, 0xB8, 0, rm);                                \
   UPDATABLE_WRITE_64BIT(i)
+/* @asm: mov {r}, qword ptr [{rm}{o:offset8}] */
 #define MOV_R_O8(r, rm, o)                                                     \
   OFFSET_ENCODING(false, true, 1, 0x8B, 0, 0, 0, 8, r, rm, o)
+/* @asm: mov {r}, qword ptr [{rm}{o:offset32}] */
 #define MOV_R_O32(r, rm, o)                                                    \
   OFFSET_ENCODING(false, true, 1, 0x8B, 0, 0, 0, 32, r, rm, o)
+/* @asm: mov {r}, qword ptr [{rm}{o:offset}] */
 #define MOV_R_O(r, rm, o)                                                      \
   OFFSET_ENCODING(false, true, 1, 0x8B, 0, 0, 0, 0, r, rm, o)
+/* @asm: mov qword ptr [{rm}{o:offset}], {r} */
 #define MOV_O_R(rm, o, r)                                                      \
   OFFSET_ENCODING(false, true, 1, 0x89, 0, 0, 0, 0, r, rm, o)
+/* @asm: lea {r}, [{rm}{o:offset8}] */
 #define LEA_R_O8(r, rm, o)                                                     \
   OFFSET_ENCODING(false, true, 1, 0x8D, 0, 0, 0, 8, r, rm, o)
+/* @asm: lea {r}, [{rm}{o:offset}] */
 #define LEA_R_O(r, rm, o)                                                      \
   OFFSET_ENCODING(false, true, 1, 0x8D, 0, 0, 0, 0, r, rm, o)
+/* @asm: mov {r}, qword ptr [{base}+{index:index}*{scale:scale}{offset:offset8}] */
 #define MOV_R_X8(r, base, offset, index, scale)                                \
   SIB_ENCODING(false, true, 1, 0x8B, 0, 0, 0, 8, r, base, offset, index, scale)
+/* @asm: mov {r}, qword ptr [{base}+{index:index}*{scale:scale}{offset:offset32}] */
 #define MOV_R_X32(r, base, offset, index, scale)                               \
   SIB_ENCODING(false, true, 1, 0x8B, 0, 0, 0, 32, r, base, offset, index, scale)
+/* @asm: movabs r10, {i:i64}; mov qword ptr [{rm}{o:offset}], r10 */
 #define MOV_O_I(rm, o, i)                                                      \
   do {                                                                         \
     MOV_R_I(REG_TRANSIENT_1, i);                                               \
     MOV_O_R(rm, o, REG_TRANSIENT_1);                                           \
   } while (0)
+/* @asm: xchg {rg2}, {rg1} */
 #define XCHG_R_R(rg1, rg2)                                                     \
   do {                                                                         \
     if (rg1 == REG_X64_RAX) {                                                  \
@@ -558,34 +576,48 @@ typedef enum {
       DIRECT_ENCODING(true, 1, 0x87, 0, 0, 0, rg1, rg2);                       \
     }                                                                          \
   } while (0)
+/* @asm: xchg qword ptr [{rm}{o:offset}], {r} */
 #define XCHG_R_O(r, rm, o)                                                     \
   OFFSET_ENCODING(false, true, 1, 0x87, 0, 0, 0, 0, r, rm, o)
+/* @asm: test {rm}, {r} */
 #define TEST_R_R(r, rm) DIRECT_ENCODING(true, 1, 0x85, 0, 0, 0, r, rm)
+/* @asm: test {rm:r32}, {r:r32} */
 #define TEST_DR_DR(r, rm) DIRECT_ENCODING(false, 1, 0x85, 0, 0, 0, r, rm)
+/* @asm: test {r}, {i:i32} */
 #define TEST_R_I(r, i)                                                         \
   DIRECT_ENCODING(true, 1, 0xF7, 0, 0, 0, 0, r);                               \
   WRITE_32BIT(i)
+/* @asm: cmp {rm}, {r} */
 #define CMP_R_R(r, rm) DIRECT_ENCODING(true, 1, 0x39, 0, 0, 0, r, rm)
+/* @asm: cmp qword ptr [{rm}], {r} */
 #define CMP_R_A(r, rm) INDIRECT_ENCODING(true, 1, 0x39, 0, 0, 0, r, rm)
+/* @asm: cmp qword ptr [{rm}{o:offset8}], {r} */
 #define CMP_R_O8(r, rm, o)                                                     \
   OFFSET_ENCODING(false, true, 1, 0x39, 0, 0, 0, 8, r, rm, o)
+/* @asm: cmp qword ptr [{rm}{o:offset}], {i:i8} */
 #define CMP_I8_O(i, rm, o)                                                     \
-  OFFSET_ENCODING(false, false, 1, 0x83, 0, 0, 0x38, 0, 0, rm, o);             \
+  OFFSET_ENCODING(false, true, 1, 0x83, 0, 0, 0x38, 0, 0, rm, o);              \
   WRITE_8BIT(i)
+/* @asm: cmp dword ptr [{rm}], {i:i8} */
 #define CMP_I8_DA(i, rm)                                                       \
   INDIRECT_ENCODING(false, 1, 0x83, 0, 0, 0x38, 0, rm);                        \
   WRITE_8BIT(i)
+/* @asm: cmp dword ptr [{rm}], {i:i32} */
 #define CMP_I32_DA(i, rm)                                                      \
   INDIRECT_ENCODING(false, 1, 0x81, 0, 0, 0x38, 0, rm);                        \
   WRITE_32BIT(i)
+/* @asm: cmp {rm}, {i:i8} */
 #define CMP_I8_R(i, rm)                                                        \
   DIRECT_ENCODING(true, 1, 0x83, 0, 0, 0xF8, 0, rm);                           \
   WRITE_8BIT(i)
+/* @asm: cmp {rm:r32}, {i:i8} */
 #define CMP_I8_DR(i, rm)                                                       \
   DIRECT_ENCODING(false, 1, 0x83, 0, 0, 0xF8, 0, rm);                          \
   WRITE_8BIT(i)
+/* @asm: cmp qword ptr [{rm}{o:offset32}], {r} */
 #define CMP_R_UO32(r, rm, o)                                                   \
   OFFSET_ENCODING(true, true, 1, 0x39, 0, 0, 0, 32, r, rm, o)
+/* @asm: cmp {r2}, {i1:i8} */
 #define CMP_I_R(i1, r2)                                                        \
   do {                                                                         \
     if (FITS_IN_8BITS(i1)) {                                                   \
@@ -596,6 +628,7 @@ typedef enum {
       CMP_R_R(REG_TRANSIENT_1, (r2));                                          \
     }                                                                          \
   } while (0)
+/* @asm: jmp {r} */
 #define JMP_R(r)                                                               \
   do {                                                                         \
     le_trace_jump_reg((code_t *)(code), (int)(r));                             \
@@ -614,6 +647,7 @@ typedef enum {
                        (code_t *)(address));                                   \
     UPDATABLE_WRITE_32BIT((address) - ((long)code + 4));                       \
   } while (0)
+/* @asm: call {r} */
 #define CALL_R(r)                                                              \
   do {                                                                         \
     le_trace_call_reg((code_t *)(code), r);                                    \
@@ -632,48 +666,66 @@ typedef enum {
       CALL_R(REG_TRANSIENT_1);                                                 \
     }                                                                          \
   } while (0)
+/* @asm: add dword ptr [{rm}], {i:i8} */
 #define ADD_DA_I8(rm, i)                                                       \
   INDIRECT_ENCODING(false, 1, 0x83, 0, 0, 0, 0, rm);                           \
   WRITE_8BIT(i)
+/* @asm: sub dword ptr [{rm}], {i:i8} */
 #define SUB_DA_I8(rm, i)                                                       \
   INDIRECT_ENCODING(false, 1, 0x83, 0, 0, 0x28, 0, rm);                        \
   WRITE_8BIT(i)
+/* @asm: add {r}, {rm} */
 #define ADD_R_R(r, rm) DIRECT_ENCODING(true, 1, 0x03, 0, 0, 0, r, rm);
+/* @asm: xor {r}, {rm} */
 #define XOR_R_R(r, rm) DIRECT_ENCODING(true, 1, 0x33, 0, 0, 0, r, rm);
 
+/* @asm: sub {rm}, {i:i8} */
 #define SUB_R_I8(rm, i)                                                        \
   DIRECT_ENCODING(true, 1, 0x83, 0, 0, 0x28, 0, rm);                           \
   WRITE_8BIT(i)
+/* @asm: sub {rm}, {i:i32} */
 #define SUB_R_I32(rm, i)                                                       \
   DIRECT_ENCODING(true, 1, 0x81, 0, 0, 0x28, 0, rm);                           \
   WRITE_32BIT(i)
+/* @asm: add {rm}, {i:i8} */
 #define ADD_R_I8(rm, i)                                                        \
   DIRECT_ENCODING(true, 1, 0x83, 0, 0, 0x0, 0, rm);                            \
   WRITE_8BIT(i)
+/* @asm: add {rm}, {i:i32} */
 #define ADD_R_I32(rm, i)                                                       \
   DIRECT_ENCODING(true, 1, 0x81, 0, 0, 0x0, 0, rm);                            \
   WRITE_32BIT(i)
+/* @asm: imul {r1}, {r2} */
 #define IMUL_R_R(r1, r2)                                                       \
   WRITE_4(REX_64_REG_RM(r1, r2), 0x0F, 0xAF, MODRM_REG_RM(r1, r2))
+/* @asm: set{cc:cc} {r:r8} */
 #define SET_R_CC(r, cc)                                                        \
   DIRECT_ENCODING2((r > 3), false, 2, 0x0F, 0x90 | cc, 0, 0, 0, r)
+/* @asm: push qword ptr [{rm}] */
 #define PUSH_A(rm) INDIRECT_ENCODING(false, 1, 0xFF, 0, 0, 0x30, 0, rm)
+/* @asm: push {r} */
 #define PUSH_R(r) BASE_ENCODING(false, 0, 0, 0, 0, 0x50, 0, r);
+/* @asm: movabs r10, {immed:i64}; push r10 */
 #define PUSH_I(immed)                                                          \
   do {                                                                         \
     MOV_R_I(REG_TRANSIENT_1, immed);                                           \
     PUSH_R(REG_TRANSIENT_1);                                                   \
   } while (0)
+/* @asm: push qword ptr [{rm}{o:offset}] */
 #define PUSH_O(rm, o)                                                          \
   OFFSET_ENCODING(false, false, 1, 0xFF, 0, 0, 0x30, 0, 0, rm, o)
+/* @asm: pop {r} */
 #define POP_R(r) BASE_ENCODING(false, 0, 0, 0, 0, 0x58, 0, r);
+/* @asm: pop qword ptr [{rm}{o:offset}] */
 #define POP_O(rm, o)                                                           \
-  OFFSET_ENCODING(false, false, 1, 0x8F, 0, 0, 0x40, 0, 0, rm, o)
+  OFFSET_ENCODING(false, false, 1, 0x8F, 0, 0, 0, 0, 0, rm, o)
+/* @asm: ret */
 #define RET()                                                                  \
   do {                                                                         \
     le_trace_return((code_t *)(code), 0);                                      \
     WRITE_1(0xC3);                                                             \
   } while (0)
+/* @asm: ret {n:u16} */
 #define RET_N(n)                                                               \
   do {                                                                         \
     if (n == 0) {                                                              \
@@ -684,11 +736,13 @@ typedef enum {
       WRITE_16BIT(n);                                                          \
     }                                                                          \
   } while (0)
+/* @asm: pushfq */
 #define PUSH_CC()                                                              \
   do {                                                                         \
     WRITE_1(0x9C);                                                             \
     psyco_inc_stackdepth(po);                                                  \
   } while (0)
+/* @asm: popfq */
 #define POP_CC()                                                               \
   do {                                                                         \
     WRITE_1(0x9D);                                                             \
@@ -703,6 +757,7 @@ typedef enum {
       WRITE_8BIT(count);                                                       \
     }                                                                          \
   } while (0)
+/* @asm: cqo */
 #define CQO()                                                                  \
   do {                                                                         \
     WRITE_2(REX_64, 0x99);                                                     \
@@ -711,11 +766,17 @@ typedef enum {
 #define SHIFT_BY_RCX_ENCODING(r, mod)                                          \
   DIRECT_ENCODING(true, 1, 0xD3, 0, 0, mod, 0, r)
 
+/* @asm: shl {rg}, {cnt:shift} */
 #define SHIFT_LEFT_BY(rg, cnt) SHIFT_BY_COUNT_ENCODING(rg, 0x20, cnt)
+/* @asm: shl {rg}, cl */
 #define SHIFT_LEFT_CL(rg) SHIFT_BY_RCX_ENCODING(rg, 0x20)
+/* @asm: shr {rg}, {cnt:shift} */
 #define SHIFT_RIGHT_BY(rg, cnt) SHIFT_BY_COUNT_ENCODING(rg, 0x28, cnt)
+/* @asm: shr {rg}, cl */
 #define SHIFT_RIGHT_CL(rg) SHIFT_BY_RCX_ENCODING(rg, 0x28)
+/* @asm: sar {rg}, {cnt:shift} */
 #define SHIFT_SIGNED_RIGHT_BY(rg, cnt) SHIFT_BY_COUNT_ENCODING(rg, 0x38, cnt)
+/* @asm: sar {rg}, cl */
 #define SHIFT_SIGNED_RIGHT_CL(rg) SHIFT_BY_RCX_ENCODING(rg, 0x38)
 
 /* XXX get rid of this ?? */
@@ -748,6 +809,7 @@ typedef enum {
 #define _ENCODE_COMMON_INSTR(instr) ((instr) << 3)
 /* The following macro encodes  "INSTR register, immediate"  */
 
+/* @asm: {instr:arithmetic} {rm}, {i:i32} */
 #define COMMON_INSTR_IMMED(instr, rm, i)                                       \
   do {                                                                         \
     if (FITS_IN_8BITS(i)) {                                                    \
@@ -811,6 +873,7 @@ typedef enum {
      NOT    (group 2)
      NEG    (group 3)
 */
+/* @asm: {instr:unary} {rm} */
 #define UNARY_INSTR_ON_REG(instr, rm)                                          \
   DIRECT_ENCODING(true, 1, 0xF7, 0, 0, _ENCODE_COMMON_INSTR(instr), 0, rm)
 
@@ -962,8 +1025,9 @@ EXTERNFN vinfo_t *bfunction_result(PsycoObject *po, bool ref);
                          rm, offset)                                           \
   do {                                                                         \
     if ((rm & 7) == 4) {                                                       \
+      /* RSP as the index means there isn't one */                             \
       SIB_ENCODING2(updatable, pre_rex, rex_w, post_rex, mod, size, r, rm,     \
-                    offset, rm, 0);                                            \
+                    offset, REG_X64_RSP, 0);                                   \
     } else {                                                                   \
       pre_rex;                                                                 \
       REX_ENCODING(rex_w, r, 0, rm);                                           \
@@ -974,10 +1038,13 @@ EXTERNFN vinfo_t *bfunction_result(PsycoObject *po, bool ref);
     }                                                                          \
   } while (0)
 
+/* @asm: movq {r1}, {r2:xmm} */
 #define MOVQ_QR_XMM(r1, r2)                                                    \
   WRITE_5(0x66, REX_64_REG_RM(r2, r1), 0x0F, 0x7E, MODRM_REG_RM(r2, r1))
+/* @asm: movq {r1:xmm}, {r2} */
 #define MOVQ_XMM_QR(r1, r2)                                                    \
   WRITE_5(0x66, REX_64_REG_RM(r1, r2), 0x0F, 0x6E, MODRM_REG_RM(r1, r2))
+/* @asm: movq {r1:xmm}, qword ptr [{r2}{offset:offset}] */
 #define MOVQ_XMM_O(r1, r2, offset)                                             \
   OFFSET_ENCODING2(false, WRITE_1(0x66), true, WRITE_2(0x0F, 0x6E), 0, 0, r1,  \
                    r2, offset)
