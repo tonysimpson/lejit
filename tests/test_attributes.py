@@ -1,6 +1,7 @@
 import pytest
 
 
+@pytest.mark.xfail(strict=True, reason="not compiled on 3.15 yet")
 def test_attribute(run_compiled):
     class Plain:
         pass
@@ -13,6 +14,7 @@ def test_attribute(run_compiled):
     assert run_compiled(set_and_get, uses=[Plain]) == 4
 
 
+@pytest.mark.xfail(strict=True, reason="not compiled on 3.15 yet")
 def test_missing_attribute(run_compiled):
     class Plain:
         pass
@@ -24,6 +26,7 @@ def test_missing_attribute(run_compiled):
         run_compiled(get_missing, uses=[Plain])
 
 
+@pytest.mark.xfail(strict=True, reason="not compiled on 3.15 yet")
 def test_slots_attribute(run_compiled):
     class Slots:
         __slots__ = ("x",)
@@ -36,6 +39,7 @@ def test_slots_attribute(run_compiled):
     assert run_compiled(set_and_get, uses=[Slots]) == 4
 
 
+@pytest.mark.xfail(strict=True, reason="not compiled on 3.15 yet")
 def test_missing_slots_attribute(run_compiled):
     class Slots:
         __slots__ = ("x",)

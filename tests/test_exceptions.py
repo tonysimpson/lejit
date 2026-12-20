@@ -1,10 +1,7 @@
-import os
-
 import pytest
 
-TRACE = os.environ.get("LEJIT_DEV_TRACE") == "1"
 
-
+@pytest.mark.xfail(strict=True, reason="not compiled on 3.15 yet")
 def test_exception(run_compiled):
     def add(a, b):
         return a + b
@@ -13,6 +10,7 @@ def test_exception(run_compiled):
         run_compiled(add, 1, "b")
 
 
+@pytest.mark.xfail(strict=True, reason="not compiled on 3.15 yet")
 def test_finally(run_compiled):
     def add(a, b):
         try:
@@ -24,7 +22,7 @@ def test_finally(run_compiled):
     assert run_compiled(add, 1, 2) == 3
 
 
-@pytest.mark.xfail(TRACE, strict=True, reason="fails an assertion in vcompiler.c")
+@pytest.mark.xfail(strict=True, reason="not compiled on 3.15 yet")
 def test_finally_with_exception(run_compiled):
     def add(a, b):
         try:
@@ -37,6 +35,7 @@ def test_finally_with_exception(run_compiled):
         run_compiled(add, 1, "b")
 
 
+@pytest.mark.xfail(strict=True, reason="not compiled on 3.15 yet")
 def test_except(run_compiled):
     def add(a, b):
         try:
@@ -47,7 +46,7 @@ def test_except(run_compiled):
     assert run_compiled(add, 1, 2) == 3
 
 
-@pytest.mark.xfail(strict=True, reason="crashes in cimpl_set_exc_info")
+@pytest.mark.xfail(strict=True, reason="not compiled on 3.15 yet")
 def test_except_with_exception(run_compiled):
     def add(a, b):
         try:

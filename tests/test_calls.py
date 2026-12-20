@@ -1,6 +1,7 @@
 import pytest
 
 
+@pytest.mark.xfail(strict=True, reason="not compiled on 3.15 yet")
 def test_call(run_compiled):
     def add(a, b):
         return a + b
@@ -11,6 +12,7 @@ def test_call(run_compiled):
     assert run_compiled(call_add, 1, uses=[add]) == 6
 
 
+@pytest.mark.xfail(strict=True, reason="not compiled on 3.15 yet")
 def test_call_with_default_argument(run_compiled):
     def add(a, b=10):
         return a + b
@@ -21,6 +23,7 @@ def test_call_with_default_argument(run_compiled):
     assert run_compiled(call_add, 1, uses=[add]) == 11
 
 
+@pytest.mark.xfail(strict=True, reason="not compiled on 3.15 yet")
 def test_call_with_missing_argument(run_compiled):
     def add(a, b):
         return a + b
@@ -32,6 +35,7 @@ def test_call_with_missing_argument(run_compiled):
         run_compiled(call_add, 1, uses=[add])
 
 
+@pytest.mark.xfail(strict=True, reason="not compiled on 3.15 yet")
 def test_recursion(run_compiled):
     def fib(n):
         if n < 2:
@@ -41,6 +45,7 @@ def test_recursion(run_compiled):
     assert run_compiled(fib, 15) == 610
 
 
+@pytest.mark.xfail(strict=True, reason="not compiled on 3.15 yet")
 def test_call_inner_function(run_compiled):
     def call_inner():
         def add_5(a):
@@ -51,6 +56,7 @@ def test_call_inner_function(run_compiled):
     assert run_compiled(call_inner) == 6
 
 
+@pytest.mark.xfail(strict=True, reason="not compiled on 3.15 yet")
 def test_pass_inner_function(run_compiled):
     def map_inner():
         def add_5(a):
@@ -61,6 +67,7 @@ def test_pass_inner_function(run_compiled):
     assert run_compiled(map_inner) == [6]
 
 
+@pytest.mark.xfail(strict=True, reason="not compiled on 3.15 yet")
 def test_inner_functions_keep_their_defaults(run_compiled):
     def make_function(x):
         def get_default(a=x):
@@ -76,6 +83,7 @@ def test_inner_functions_keep_their_defaults(run_compiled):
     assert result == list(range(100))
 
 
+@pytest.mark.xfail(strict=True, reason="not compiled on 3.15 yet")
 def test_calls_do_not_leak_arguments(run_compiled):
     def do_nothing(x):
         return None

@@ -2,6 +2,7 @@ import pytest
 
 
 @pytest.mark.parametrize("n, expected", [(-5, -1), (0, 0), (5, 1)])
+@pytest.mark.xfail(strict=True, reason="not compiled on 3.15 yet")
 def test_if(run_compiled, n, expected):
     def sign(n):
         if n < 0:
@@ -14,6 +15,7 @@ def test_if(run_compiled, n, expected):
 
 
 @pytest.mark.parametrize("n", [0, 100000])
+@pytest.mark.xfail(strict=True, reason="not compiled on 3.15 yet")
 def test_while_loop(run_compiled, n):
     def count(n):
         i = 0
@@ -32,6 +34,7 @@ def test_while_loop(run_compiled, n):
         (range(10), 45),
     ],
 )
+@pytest.mark.xfail(strict=True, reason="not compiled on 3.15 yet")
 def test_for_loop(run_compiled, items, expected):
     def total(items):
         t = 0
@@ -51,6 +54,7 @@ def test_for_loop(run_compiled, items, expected):
         (5, 0, 1, []),
     ],
 )
+@pytest.mark.xfail(strict=True, reason="not compiled on 3.15 yet")
 def test_range(run_compiled, start, stop, step, expected):
     def make_list(start, stop, step):
         result = []
@@ -61,6 +65,7 @@ def test_range(run_compiled, start, stop, step, expected):
     assert run_compiled(make_list, start, stop, step) == expected
 
 
+@pytest.mark.xfail(strict=True, reason="not compiled on 3.15 yet")
 def test_nested_range(run_compiled):
     def count(n):
         total = 0

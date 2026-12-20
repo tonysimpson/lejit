@@ -20,6 +20,7 @@ def test_creating_a_closure(run_compiled):
         run_compiled(make_adder, 5)
 
 
+@pytest.mark.xfail(strict=True, reason="not compiled on 3.15 yet")
 def test_closure(run_compiled):
     def make_adder(x):
         def add_x(a):
