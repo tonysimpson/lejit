@@ -24,8 +24,6 @@
 #define PyType_TypeCheck(tp1, tp)                                             \
     ((tp1) == (tp) || PyType_IsSubtype((tp1), (tp)))
 
-#define PsycoIter_Check(tp) ((tp)->tp_iternext != NULL)
-
 #define PsycoSequence_Check(tp)                                               \
     ((tp)->tp_as_sequence && (tp)->tp_as_sequence->sq_item != NULL)
 

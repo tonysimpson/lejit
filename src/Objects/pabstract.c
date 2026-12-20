@@ -707,23 +707,27 @@ PsycoNumber_InPlaceMatrixMultiply(CompilerState *state, Value *v, Value *w)
 Value *
 PsycoObject_GetIter(CompilerState *state, Value *o)
 {
-    getiterfunc f;
-    PyTypeObject *t = Psyco_NeedType(state, o);
-    if (t == NULL) {
+    PyTypeObject *tp = Psyco_NeedType(state, o);
+    if (tp == NULL) {
         return NULL;
     }
-    f = t->tp_iter;
-    if (f == NULL) {
-        if (PsycoSequence_Check(t)) {
+    if (!Psyco_TypeCanChange(tp)) {
+        if (tp->tp_iter != NULL) {
+            return Psyco_META1(state, tp->tp_iter, CfCommonNewRefPyObject, "v",
+                               o);
+        }
+        if (PsycoSequence_Check(tp)) {
             return PsycoSeqIter_New(state, o);
         }
-        PycException_SetString(state, PyExc_TypeError,
-                               "iteration over non-sequence");
-        return NULL;
     }
-    else {
-        return Psyco_META1(state, f, CfCommonNewRefPyObject, "v", o);
-    }
+    return psyco_generic_call(state, PyObject_GetIter, CfCommonNewRefPyObject,
+                              "v", o);
+}
+
+static PyObject *
+cimpl_iternext(PyObject *iter)
+{
+    return Py_TYPE(iter)->tp_iternext(iter);
 }
 
 Value *
@@ -733,11 +737,9 @@ PsycoIter_Next(CompilerState *state, Value *iter)
     if (tp == NULL) {
         return NULL;
     }
-    if (!PsycoIter_Check(tp)) {
-        PycException_SetFormat(state, PyExc_TypeError,
-                               "'%.100s' object is not an iterator",
-                               tp->tp_name);
-        return NULL;
+    if (Psyco_TypeCanChange(tp)) {
+        return psyco_generic_call(state, cimpl_iternext, CfCommonIterNext, "v",
+                                  iter);
     }
     return Psyco_META1(state, tp->tp_iternext, CfCommonIterNext, "v", iter);
 }

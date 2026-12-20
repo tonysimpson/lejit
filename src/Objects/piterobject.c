@@ -36,6 +36,12 @@ piter_iternext(CompilerState *state, Value *v)
     Value *result;
     PyTypeObject *tp;
 
+    if (v->source != VirtualTime_New(&psyco_computed_seqiter)) {
+        /* a real iterator may be used elsewhere, or have finished already */
+        return psyco_generic_call(state, PySeqIter_Type.tp_iternext,
+                                  CfCommonIterNext, "v", v);
+    }
+
     seq = psyco_get_const(state, v, SEQITER_it_seq);
     if (seq == NULL) {
         return NULL;

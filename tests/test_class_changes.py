@@ -57,6 +57,11 @@ def test_expression(expression, change, expected):
     "statement, change, expected",
     [
         (
+            "for item in value: return item",
+            "Changing.__iter__ = lambda self: iter([1])",
+            "TypeError 1",
+        ),
+        (
             "value += 1",
             "Changing.__iadd__ = lambda self, other: self",
             "TypeError None",

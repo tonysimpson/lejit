@@ -1460,11 +1460,14 @@ psyco_pycompiler_mainloop(CompilerState *state)
                 }
                 POP_DECREF();
                 PUSH(iterator);
+                /* Python can keep an index here instead of making an iterator
+                   for a list or tuple. We always have an iterator. */
+                PUSH(Value_Zero());
                 goto fine;
             }
 
             case FOR_ITER: {
-                Value *item = PsycoIter_Next(state, TOP());
+                Value *item = PsycoIter_Next(state, NTOP(2));
                 if (item != NULL) {
                     /* iterator not exhausted */
                     PUSH(item);
@@ -1478,8 +1481,9 @@ psyco_pycompiler_mainloop(CompilerState *state)
                     if (runtime_NON_NULL_t(state, matches) == true) {
                         /* iterator ended normally */
                         PycException_Clear(state);
-                        POP_DECREF();
-                        next_instr = jump_target(instr);
+                        /* We jump to END_FOR, which pops the last item. There
+                           isn't one, so go to the instruction after it. */
+                        next_instr = jump_target(instr) + CODE_UNIT;
                         mp = psyco_next_merge_point(state->frame.merge_points,
                                                     next_instr);
                     }
@@ -1490,6 +1494,11 @@ psyco_pycompiler_mainloop(CompilerState *state)
                 }
                 goto fine;
             }
+
+            case POP_ITER:
+                POP_DECREF();
+                POP_DECREF();
+                goto fine;
 
             case PUSH_NULL:
                 PUSH(Value_Zero());
