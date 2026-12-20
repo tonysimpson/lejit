@@ -34,25 +34,17 @@ DEFINEFN void function_return(PsycoObject *po, Source retval, long retpos) {
 }
 
 DEFINEFN
-code_t *decref_dealloc_calling(code_t *code, PsycoObject *po, reg_t rg,
-                               destructor fn) {
-  extra_assert(offsetof(PyObject, ob_type) < 128);
-  extra_assert(offsetof(PyTypeObject, tp_dealloc) < 128);
-  DEC_OB_REFCNT_NZ(rg);
-  BEGIN_SHORT_COND_JUMP(0, CC_NE); /* NE is the not zero flag */
-  if (fn == NULL) {
-    BEGIN_CALL(1);
-    CALL_SET_ARG_FROM_REG(rg, 0);
-    MOV_R_O8(REG_TRANSIENT_1, rg, offsetof(PyObject, ob_type));
-    MOV_R_O8(REG_TRANSIENT_1, REG_TRANSIENT_1,
-             offsetof(PyTypeObject, tp_dealloc));
-    END_CALL_R(REG_TRANSIENT_1);
-  } else {
-    BEGIN_CALL(1);
-    CALL_SET_ARG_FROM_REG(rg, 0);
-    END_CALL_I(fn);
-  }
-  END_SHORT_JUMP(0);
+code_t *decref_dealloc_calling(code_t *code, PsycoObject *po, reg_t rg) {
+  NEED_CC_REG(rg);
+  CMP_I8_DA(0, rg);
+  BEGIN_SHORT_COND_JUMP(immortal, CC_S); /* as _Py_IsImmortal() */
+  SUB_DA_I8(rg, 1);
+  BEGIN_SHORT_COND_JUMP(still_used, CC_NE); /* NE is the not zero flag */
+  BEGIN_CALL(1);
+  CALL_SET_ARG_FROM_REG(rg, 0);
+  END_CALL_I(_Py_Dealloc);
+  END_SHORT_JUMP(still_used);
+  END_SHORT_JUMP(immortal);
   return code;
 }
 

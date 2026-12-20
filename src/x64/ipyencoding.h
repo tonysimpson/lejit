@@ -10,11 +10,11 @@
 #include "../processor.h"
 #include "iencoding.h"
 
-/* emit the equivalent of the Py_INCREF() macro */
+/* Reference counts work as in CPython's refcount.h: the count is 32 bits, and
+   an immortal object's count never changes */
+
+/* emit the equivalent of Py_INCREF() */
 /* the PyObject* is stored in the register 'rg' */
-/* XXX if Py_REF_DEBUG is set (Python debug mode), the
-       following will not properly update _Py_RefTotal.
-       Don't trust _Py_RefTotal with Psyco.     */
 #define INC_OB_REFCNT(rg)                                                      \
   do {                                                                         \
     NEED_CC_REG(rg);                                                           \
@@ -32,65 +32,39 @@
   } while (0)
 #define INC_OB_REFCNT_internal(rg)                                             \
   do {                                                                         \
-    if (offsetof(PyObject, ob_refcnt) == 0) {                                  \
-      ADD_A_I8(rg, 1);                                                         \
-    } else {                                                                   \
-      ADD_O8_I8(rg, offsetof(PyObject, ob_refcnt), 1);                         \
-    }                                                                          \
+    CMP_I32_DA((int)_Py_IMMORTAL_INITIAL_REFCNT, rg);                          \
+    BEGIN_SHORT_COND_JUMP(immortal, CC_uGE);                                   \
+    ADD_DA_I8(rg, 1);                                                          \
+    END_SHORT_JUMP(immortal);                                                  \
   } while (0)
 
 /* Py_INCREF() for a compile-time-known 'pyobj' */
 #define INC_KNOWN_OB_REFCNT(pyobj)                                             \
   do {                                                                         \
-    NEED_CC();                                                                 \
-    MOV_R_I(REG_TRANSIENT_1, &(pyobj)->ob_refcnt);                             \
-    ADD_A_I8(REG_TRANSIENT_1, 1);                                              \
+    if (!_Py_IsImmortal(pyobj)) {                                              \
+      NEED_CC();                                                               \
+      MOV_R_I(REG_TRANSIENT_1, pyobj);                                         \
+      INC_OB_REFCNT_internal(REG_TRANSIENT_1);                                 \
+    }                                                                          \
   } while (0)
 
 /* Py_DECREF() for a compile-time 'pyobj' assuming counter cannot reach zero */
 #define DEC_KNOWN_OB_REFCNT_NZ(pyobj)                                          \
   do {                                                                         \
-    NEED_CC();                                                                 \
-    MOV_R_I(REG_TRANSIENT_1, &(pyobj)->ob_refcnt);                             \
-    SUB_A_I8(REG_TRANSIENT_1, 1);                                              \
+    if (!_Py_IsImmortal(pyobj)) {                                              \
+      NEED_CC();                                                               \
+      MOV_R_I(REG_TRANSIENT_1, pyobj);                                         \
+      CMP_I8_DA(0, REG_TRANSIENT_1);                                           \
+      BEGIN_SHORT_COND_JUMP(immortal, CC_S);                                   \
+      SUB_DA_I8(REG_TRANSIENT_1, 1);                                           \
+      END_SHORT_JUMP(immortal);                                                \
+    }                                                                          \
   } while (0)
 
-/* like DEC_OB_REFCNT() but assume the reference counter cannot reach zero */
-#define DEC_OB_REFCNT_NZ(rg)                                                   \
-  do {                                                                         \
-    NEED_CC_REG(rg);                                                           \
-    SUB_A_I8(rg, 1);                                                           \
-  } while (0)
-
-/* internal utilities for the macros below */
-EXTERNFN code_t *decref_dealloc_calling(code_t *code, PsycoObject *po, reg_t rg,
-                                        destructor fn);
-
-/* the equivalent of Py_DECREF().
-   XXX Same remark as INC_OB_REFCNT().
-   We correctly handle the Py_TRACE_REFS case,
-   however, by calling the _Py_Dealloc() function.
-   Slow but correct (and you have the debugging Python
-   version anyway, so you are not looking for top speed
-   but just testing things). */
-#ifdef Py_TRACE_REFS
-/* debugging only */
-#define DEC_OB_REFCNT(rg)                                                      \
-  (code = decref_dealloc_calling(code, po, rg, _Py_Dealloc))
-#else
-#define DEC_OB_REFCNT(rg) (code = decref_dealloc_calling(code, po, rg, NULL))
-#endif
-
-/* the equivalent of Py_DECREF() when we know the type of the object
-   (assuming that tp_dealloc never changes for a given type) */
-#ifdef Py_TRACE_REFS
-/* debugging only */
-#define DEC_OB_REFCNT_T(rg, type)                                              \
-  (code = decref_dealloc_calling(code, po, rg, _Py_Dealloc))
-#else
-#define DEC_OB_REFCNT_T(rg, type)                                              \
-  (code = decref_dealloc_calling(code, po, rg, (type)->tp_dealloc))
-#endif
+/* emit the equivalent of Py_DECREF() */
+#define DEC_OB_REFCNT(rg) (code = decref_dealloc_calling(code, po, rg))
+EXTERNFN code_t *decref_dealloc_calling(code_t *code, PsycoObject *po,
+                                        reg_t rg);
 
 /***************************************************************/
 /***   generic reference counting functions                  ***/
@@ -119,15 +93,11 @@ PSY_INLINE void psyco_incref_nv(PsycoObject *po, vinfo_t *v) {
 /* emit Py_DECREF(v) for run-time v. Used by vcompiler.c when releasing a
    run-time vinfo_t holding a reference to a Python object. */
 PSY_INLINE void psyco_decref_rt(PsycoObject *po, vinfo_t *v) {
-  PyTypeObject *tp = Psyco_KnownType(v);
   reg_t rg;
   BEGIN_CODE
   RTVINFO_IN_REG(v);
   rg = RUNTIME_REG(v);
-  if (tp != NULL)
-    DEC_OB_REFCNT_T(rg, tp);
-  else
-    DEC_OB_REFCNT(rg);
+  DEC_OB_REFCNT(rg);
   END_CODE
 }
 
