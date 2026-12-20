@@ -1106,9 +1106,14 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
       }
 
       case BUILD_MAP: {
-        vinfo_t *dict = PsycoDict_NewPresized(po, instr.oparg);
+        int i;
+        int stack_items = 2 * instr.oparg; /* keys and values */
+        vinfo_t *dict = PsycoDict_FromPairs(po, instr.oparg,
+                                            STACK_POINTER() - stack_items);
         if (dict == NULL)
           break;
+        for (i = stack_items; i--;)
+          POP_DECREF();
         PUSH(dict);
         goto fine;
       }

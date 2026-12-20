@@ -67,6 +67,26 @@ bool PsycoDict_SetItemC(PsycoObject* po, vinfo_t* vdict,
 				  "vlv", vdict, (long) key, vvalue) != NULL;
 }
 
+/* 'pairs' is a key, its value, the next key, its value... */
+DEFINEFN
+vinfo_t* PsycoDict_FromPairs(PsycoObject* po, int count, vinfo_t** pairs)
+{
+	int i;
+	vinfo_t* dict = PsycoDict_NewPresized(po, count);
+	if (dict == NULL)
+		return NULL;
+
+	for (i = 0; i < count; i++) {
+		vinfo_t* key = pairs[2 * i];
+		vinfo_t* value = pairs[2 * i + 1];
+		if (!PsycoDict_SetItem(po, dict, key, value)) {
+			vinfo_decref(dict, po);
+			return NULL;
+		}
+	}
+	return dict;
+}
+
 static vinfo_t* psyco_dict_length(PsycoObject* po, vinfo_t* vi)
 {
 	return psyco_get_field(po, vi, DICT_ma_used);
