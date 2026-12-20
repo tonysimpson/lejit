@@ -9,7 +9,6 @@
 #include "../processor.h"
 #include "../vcompiler.h"
 #include "pycheader.h"
-#include "v_mem_mov.h"
 
 /*#define MAX3(a,b,c)  ((a)>(b)?((a)>(c)?(a):(c)):(b)>(c)?(b):(c))*/
 
@@ -162,30 +161,6 @@ PSY_INLINE bool psyco_knowntobe(vinfo_t *vi, long value) {
 PSY_INLINE bool psyco_known_NULL(vinfo_t *vi) {
   return vi != NULL && is_compiletime(vi->source) &&
          CompileTime_Get(vi->source)->value == 0;
-}
-
-/*****************************************************************/
-/***   Exception utilities                                     ***/
-/*****************************************************************/
-
-/* Psyco meta-equivalent of PyErr_Occurred(). Not to be confused with
-   PycException_Occurred(), which tells whether a Psyco-level exception
-   is currently set. */
-PSY_INLINE vinfo_t *psyco_PyErr_Occurred(PsycoObject *po) {
-  if (PycException_Occurred(po) && PycException_IsPython(po)) {
-    return psyco_vi_One();
-  } else {
-    /* inline PyErr_Occurred */
-    vinfo_t *vtstate;
-    vinfo_t *vexc;
-    /* XXX Can we get _PyThreadState_Current to make this quicker ? */
-    vtstate = psyco_generic_call(po, PyThreadState_Get, CfReturnTypePtr, "");
-    vexc = v_mem_mov(po, NULL, vtstate, NULL,
-                     offsetof(PyThreadState, current_exception),
-                     V_MEM_MOV_SCALE_POINTER, false);
-    vinfo_decref(vtstate, po);
-    return vexc;
-  }
 }
 
 /*****************************************************************/

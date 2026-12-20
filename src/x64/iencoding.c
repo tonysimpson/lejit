@@ -236,7 +236,6 @@ static vinfo_t *
 run_time_result_check(PsycoObject *po, int flags)
 {
     condition_code_t error_cc;
-    int result_pos;
 #define CMP_RETURN_MINUS_1()                                 \
     do {                                                     \
         BEGIN_CODE                                           \
@@ -305,8 +304,7 @@ run_time_result_check(PsycoObject *po, int flags)
             if (!runtime_condition_f(po, error_cc)) {
                 break; /* PyObject* not NULL so OK */
             }
-            error_cc = integer_NON_NULL(po, psyco_PyErr_Occurred(po));
-            if (error_cc == CC_ERROR || runtime_condition_f(po, error_cc)) {
+            if (runtime_condition_f(po, PsycoErr_Occurred(po))) {
                 goto error;
             }
             /* NULL result with no error set; it is the end of the
@@ -323,16 +321,7 @@ test_condition_and_pyerr_occured:
     if (!runtime_condition_f(po, error_cc)) {
         return VINFO_OK;
     }
-    /* keep the result in the stack, the call may push other registers */
-    BEGIN_CODE
-    PUSH_R(REG_FUNCTIONS_RETURN);
-    END_CODE
-    psyco_inc_stackdepth(po);
-    result_pos = po->stack_depth;
-    error_cc = integer_NON_NULL(po, psyco_PyErr_Occurred(po));
-    BEGIN_CODE
-    LOAD_REG_FROM_EBP_BASE(REG_FUNCTIONS_RETURN, result_pos);
-    END_CODE
+    error_cc = PsycoErr_Occurred(po);
 test_condition:
     if (!runtime_condition_f(po, error_cc)) {
         return VINFO_OK;

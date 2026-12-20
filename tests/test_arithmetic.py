@@ -104,3 +104,20 @@ def test_compare_floats(run_compiled, a, b, expected):
         return a < b
 
     assert run_compiled(less_than, a, b) == expected
+
+
+@pytest.mark.parametrize("n, expected", [(3, 4.5), (-1, 0.5), (0, 1.5)])
+def test_int_plus_float(run_compiled, n, expected):
+    # C converts -1 to -1.0, which can also mean an exception
+    def add(n):
+        return n + 1.5
+
+    assert run_compiled(add, n) == expected
+
+
+def test_int_too_large_for_float(run_compiled):
+    def add(n):
+        return n + 1.5
+
+    with pytest.raises(RuntimeError, match="OverflowError: int too large"):
+        run_compiled(add, 10**400)

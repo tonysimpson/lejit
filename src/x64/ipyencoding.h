@@ -129,6 +129,11 @@ EXTERNFN bool decref_create_new_lastref(PsycoObject *po, vinfo_t *w);
 /* Is something waiting for this thread, such as a signal handler? */
 EXTERNFN condition_code_t eval_breaker_is_set(PsycoObject *po);
 
+/* Psyco meta-equivalent of PyErr_Occurred(). Not to be confused with
+   PycException_Occurred(), which tells whether a Psyco-level exception
+   is currently set. */
+EXTERNFN condition_code_t PsycoErr_Occurred(PsycoObject *po);
+
 EXTERNFN void function_return(PsycoObject *po, Source retval, long retpos);
 
 #endif /* _IPYENCODING_H */

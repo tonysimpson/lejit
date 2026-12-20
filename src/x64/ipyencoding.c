@@ -13,6 +13,15 @@ DEFINEFN condition_code_t eval_breaker_is_set(PsycoObject *po) {
   return CC_NE;
 }
 
+DEFINEFN condition_code_t PsycoErr_Occurred(PsycoObject *po) {
+  BEGIN_CODE
+  NEED_CC();
+  MOV_R_O(REG_TRANSIENT_1, REG_X64_RBP, TSTATE_OFFSET);
+  CMP_I8_O(0, REG_TRANSIENT_1, offsetof(PyThreadState, current_exception));
+  END_CODE
+  return CC_NE;
+}
+
 DEFINEFN void function_return(PsycoObject *po, Source retval, long retpos) {
   int post_return_stack_depth = 0;
   int pre_return_stack_correction = 0;
