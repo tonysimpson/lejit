@@ -7,7 +7,6 @@
 
 
 #include "pobject.h"
-#include "../Python/pycinternal.h"
 
 
 EXTERNFN vinfo_t* PsycoObject_Call(PsycoObject* po, vinfo_t* callable_object,

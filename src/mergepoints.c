@@ -1,7 +1,6 @@
 #include "mergepoints.h"
 #include "bytecode.h"
 #include <Python.h>
-#include "Python/pycinternal.h"
 #include "vcompiler.h"
 
 typedef struct {
@@ -51,6 +50,9 @@ _find_merge_points(PyCodeObject *co)
                 add_entry(entry_count, jump_target(instr));
                 break;
             case POP_JUMP_IF_FALSE:
+            case POP_JUMP_IF_TRUE:
+            case POP_JUMP_IF_NONE:
+            case POP_JUMP_IF_NOT_NONE:
                 add_entry(entry_count, jump_target(instr));
                 add_entry(entry_count, instr.next);
                 break;
@@ -117,13 +119,18 @@ _build_merge_points(PyCodeObject *co, int module)
         instr = read_instruction(bytecode, pos);
         switch (instr.opcode) {
             case RESUME:
+            case NOT_TAKEN:
             case POP_TOP:
             case COPY:
             case SWAP:
             case UNARY_NEGATIVE:
             case UNARY_NOT:
+            case TO_BOOL:
             case UNARY_INVERT:
             case BINARY_OP:
+            case COMPARE_OP:
+            case IS_OP:
+            case CONTAINS_OP:
             case LIST_APPEND:
             case STORE_SUBSCR:
             case DELETE_SUBSCR:
@@ -156,6 +163,10 @@ _build_merge_points(PyCodeObject *co, int module)
             case BUILD_LIST:
             case BUILD_MAP:
             case JUMP_FORWARD:
+            case POP_JUMP_IF_FALSE:
+            case POP_JUMP_IF_TRUE:
+            case POP_JUMP_IF_NONE:
+            case POP_JUMP_IF_NOT_NONE:
             case PUSH_NULL:
             case BUILD_SLICE:
                 continue;

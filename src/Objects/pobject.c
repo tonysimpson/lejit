@@ -36,7 +36,8 @@ vinfo_t *PsycoObject_IsTrue(PsycoObject *po, vinfo_t *vi) {
   tp = (PyTypeObject *)Psyco_NeedType(po, vi);
   if (tp == NULL)
     return NULL;
-  /* XXX tony: Need some way to check Py_True/Py_False quickly */
+  if (Psyco_TypeCanChange(tp))
+    return psyco_generic_call(po, PyObject_IsTrue, CfCommonInquiry, "v", vi);
   /* XXX tony: Should make sure result is 0 or 1 like cPython */
   if (tp == Py_None->ob_type)
     return psyco_vi_Zero();
@@ -140,6 +141,8 @@ static vinfo_t* try_rich_compare(PsycoObject* po, vinfo_t* v, vinfo_t* w, int op
   if (vtp == NULL) return NULL;
   wtp = (PyTypeObject*) Psyco_NeedType(po, w);
   if (wtp == NULL) return NULL;
+  if (Psyco_TypeCanChange(vtp) || Psyco_TypeCanChange(wtp))
+    return psyco_vi_NotImplemented();
   fv = vtp->tp_richcompare;
   fw = wtp->tp_richcompare;
 

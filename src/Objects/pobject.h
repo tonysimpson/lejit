@@ -63,6 +63,12 @@ PSY_INLINE int Psyco_VerifyType(PsycoObject* po, vinfo_t* vi, PyTypeObject* tp) 
    Never fails. */
 EXTERNFN PyTypeObject* Psyco_KnownType(vinfo_t* vi);
 
+/* A class written in Python can be given new methods after we have compiled
+   code that uses it, so compiled code can't rely on the ones it has now */
+PSY_INLINE bool Psyco_TypeCanChange(PyTypeObject* tp) {
+	return !PyType_HasFeature(tp, Py_TPFLAGS_IMMUTABLETYPE);
+}
+
 /* Use this to assert the type of an object. Do not use unless you are
    sure about it! (e.g. don't use this for integer-computing functions
    if they might return a long in case of overflow) */

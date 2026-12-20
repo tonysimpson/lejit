@@ -15,6 +15,11 @@
 /* The code unit size in bytes. All positions are in bytes too. */
 #define CODE_UNIT 2
 
+/* COMPARE_OP's oparg has the comparison (Py_LT and so on) in its high bits, and
+   a flag that asks for the result as a bool */
+#define COMPARE_OP_SHIFT 5
+#define COMPARE_OP_TO_BOOL 16
+
 typedef struct {
     int opcode;
     int oparg;

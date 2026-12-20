@@ -2,7 +2,6 @@ import pytest
 
 
 @pytest.mark.parametrize("n, expected", [(-5, -1), (0, 0), (5, 1)])
-@pytest.mark.xfail(strict=True, reason="not compiled on 3.15 yet")
 def test_if(run_compiled, n, expected):
     def sign(n):
         if n < 0:

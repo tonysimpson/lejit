@@ -251,10 +251,10 @@ vinfo_t *PsycoSequence_Contains(PsycoObject *po, vinfo_t *seq, vinfo_t *ob) {
   PySequenceMethods *sqm;
   PyTypeObject *tp = Psyco_NeedType(po, seq);
   if (tp == NULL)
-    return false;
+    return NULL;
 
   sqm = tp->tp_as_sequence;
-  if (sqm != NULL && sqm->sq_contains != NULL)
+  if (!Psyco_TypeCanChange(tp) && sqm != NULL && sqm->sq_contains != NULL)
     return Psyco_META2(po, sqm->sq_contains, CfCommonIntBoolOrError, "vv", seq,
                        ob);
 

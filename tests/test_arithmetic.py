@@ -99,7 +99,6 @@ def test_multiply_overflow(run_compiled):
 @pytest.mark.parametrize(
     "a, b, expected", [(1.0, 2.0, True), (2.0, 1.0, False), (1.0, 1.0, False)]
 )
-@pytest.mark.xfail(strict=True, reason="not compiled on 3.15 yet")
 def test_compare_floats(run_compiled, a, b, expected):
     def less_than(a, b):
         return a < b

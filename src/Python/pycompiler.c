@@ -15,7 +15,6 @@
 #include "../Objects/pboolobject.h"
 #include "../Objects/ptupleobject.h"
 
-#include "pycinternal.h"
 #include "pyframe.h"
 #include <ipyencoding.h>
 
@@ -676,6 +675,22 @@ static code_t *exit_function(PsycoObject *po) {
 /* psyco_pycompiler_mainloop() compiles the function,
    writing function entry and exit points if needed, and destroys 'po' when
    it is done */
+/* When a conditional jump jumps. True and False are tested by pointer, as the
+   value is always a bool. */
+static condition_code_t jump_condition(PsycoObject *po, int opcode,
+                                       vinfo_t *value) {
+  switch (opcode) {
+  case POP_JUMP_IF_FALSE:
+    return integer_cmp_i(po, value, (long)Py_False, Py_EQ);
+  case POP_JUMP_IF_TRUE:
+    return integer_cmp_i(po, value, (long)Py_True, Py_EQ);
+  case POP_JUMP_IF_NONE:
+    return integer_cmp_i(po, value, (long)Py_None, Py_EQ);
+  default: /* POP_JUMP_IF_NOT_NONE */
+    return integer_cmp_i(po, value, (long)Py_None, Py_NE);
+  }
+}
+
 DEFINEFN
 code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
   /* 'stack_a' is the Python stack base pointer */
@@ -774,17 +789,25 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
         goto fine;
       }
 
+      case TO_BOOL: {
+        if (Psyco_NeedType(po, TOP()) == NULL)
+          break;
+        vinfo_t *result = PsycoBool_FromObject(po, TOP());
+        if (result == NULL)
+          break;
+        POP_DECREF();
+        PUSH(result);
+        goto fine;
+      }
+
       case UNARY_NOT: {
-        vinfo_t *result;
-        cc = integer_NON_NULL(po, PsycoObject_IsTrue(po, TOP()));
+        /* the value is always a bool */
+        cc = integer_cmp_i(po, TOP(), (long)Py_False, Py_EQ);
         if (cc == CC_ERROR)
           break;
-
-        cc = INVERT_CC(cc);
-        /* turns 'cc' into a virtual Python boolean object */
-        result = PsycoBool_FromCondition(po, cc);
+        vinfo_t *result = PsycoBool_FromCondition(po, cc);
         POP_DECREF();
-        PUSH(result); /* consumes ref on 'result' */
+        PUSH(result);
         goto fine;
       }
 
@@ -868,6 +891,7 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
       }
 
       case RESUME:
+      case NOT_TAKEN:
       case NOP:
         goto fine;
 
@@ -1192,51 +1216,46 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
       }
 
       case COMPARE_OP: {
-        condition_code_t cc = CC_ERROR;
-        vinfo_t *right = NTOP(1);
-        vinfo_t *left = NTOP(2);
-        vinfo_t *result;
-        switch (instr.oparg) {
-
-        case PyCmp_IS: /* pointer comparison */
-          cc = integer_cmp(po, left, right, Py_EQ);
-          break;
-
-        case PyCmp_IS_NOT: /* pointer comparison */
-          cc = integer_cmp(po, left, right, Py_NE);
-          break;
-
-        case PyCmp_IN:
-        case PyCmp_NOT_IN:
-          cc = integer_NON_NULL(po, PsycoSequence_Contains(po, right, left));
-          if (instr.oparg == PyCmp_NOT_IN && cc != CC_ERROR)
-            cc = INVERT_CC(cc);
-          break;
-
-        case PyCmp_EXC_MATCH:
-          result = psyco_generic_call(po, PyErr_GivenExceptionMatches,
-                                      CfPure | CfReturnTypeInt, "vv", left,
-                                      right);
-          cc = integer_NON_NULL(po, result);
-          break;
-
-        default:
-          result = PsycoObject_RichCompare(po, left, right, instr.oparg);
-          goto compare_done;
-        }
-
-        if (cc == CC_ERROR)
-          break;
-
-        /* turns 'cc' into a virtual Python boolean object */
-        result = PsycoBool_FromCondition(po, cc);
-
-      compare_done:
+        int op = instr.oparg >> COMPARE_OP_SHIFT;
+        vinfo_t *result = PsycoObject_RichCompare(po, NTOP(2), NTOP(1), op);
         if (result == NULL)
           break;
+        if (instr.oparg & COMPARE_OP_TO_BOOL) {
+          vinfo_t *compared = result;
+          result = PsycoBool_FromObject(po, compared);
+          vinfo_decref(compared, po);
+          if (result == NULL)
+            break;
+        }
         POP_DECREF();
         POP_DECREF();
-        PUSH(result); /* consumes ref on result */
+        PUSH(result);
+        goto fine;
+      }
+
+      case IS_OP: {
+        int op = instr.oparg ? Py_NE : Py_EQ;
+        cc = integer_cmp(po, NTOP(2), NTOP(1), op);
+        if (cc == CC_ERROR)
+          break;
+        vinfo_t *result = PsycoBool_FromCondition(po, cc);
+        POP_DECREF();
+        POP_DECREF();
+        PUSH(result);
+        goto fine;
+      }
+
+      case CONTAINS_OP: {
+        cc = integer_NON_NULL(po,
+                              PsycoSequence_Contains(po, NTOP(1), NTOP(2)));
+        if (cc == CC_ERROR)
+          break;
+        if (instr.oparg) /* not in */
+          cc = INVERT_CC(cc);
+        vinfo_t *result = PsycoBool_FromCondition(po, cc);
+        POP_DECREF();
+        POP_DECREF();
+        PUSH(result);
         goto fine;
       }
 
@@ -1285,15 +1304,15 @@ code_t *psyco_pycompiler_mainloop(PsycoObject *po) {
 
       case POP_JUMP_IF_FALSE:
       case POP_JUMP_IF_TRUE:
+      case POP_JUMP_IF_NONE:
+      case POP_JUMP_IF_NOT_NONE:
         /* This code is very different from the original
            interpreter's, because we generally do not know the
-           outcome of PyObject_IsTrue(). So we must be prepared to
+           value being tested. So we must be prepared to
            have to compile the two possible paths. */
-        cc = integer_NON_NULL(po, PsycoObject_IsTrue(po, TOP()));
+        cc = jump_condition(po, instr.opcode, TOP());
         if (cc == CC_ERROR)
           break;
-        if (instr.opcode == POP_JUMP_IF_FALSE)
-          cc = INVERT_CC(cc);
         if ((int)cc < CC_TOTAL) {
           /* compile the beginning of the "if true" path */
           int current_instr = next_instr;
