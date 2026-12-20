@@ -144,6 +144,7 @@ _build_merge_points(PyCodeObject *co, int module)
         case RETURN_VALUE:
         case NOP:
         case UNPACK_SEQUENCE:
+        case LOAD_ATTR:
         case STORE_ATTR:
         case DELETE_ATTR:
         case STORE_GLOBAL:

@@ -12,7 +12,10 @@ LeCode_Run(PyThreadState *tstate, CodeBufferObject *codebuf,
     int argc = RUN_ARGC(codebuf);
     PyObject *args[argc];
     PyObject *result;
-    /* the frame keeps its references, the compiled code borrows them */
+    /* the compiled code borrows its arguments from the frame. They stay
+       alive when it stores other values in the frame's slots: the caller
+       has its own references, as ceval doesn't hand them to the frame while
+       an eval hook is set */
     for (int i = 0; i < argc; i++) {
         args[i] = PyStackRef_AsPyObjectBorrow(frame->localsplus[i]);
     }

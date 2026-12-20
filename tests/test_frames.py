@@ -84,3 +84,57 @@ for _ in range(100):
         pass
 assert sys.getrefcount(argument) == before
 """)
+
+
+def test_locals_seen_by_a_callee():
+    check("""
+def read_caller():
+    return dict(sys._getframe(1).f_locals)
+
+def change_locals(a):
+    b = a * 2
+    seen = read_caller()
+    b = b + 1
+    return seen, read_caller()
+
+for _ in range(2):
+    first_read, second_read = change_locals(5)
+assert lejit.is_compiled(change_locals)
+assert first_read == {"a": 5, "b": 10}, first_read
+assert second_read == {"a": 5, "b": 11, "seen": first_read}, second_read
+""")
+
+
+def test_locals_and_eval():
+    check("""
+def use_eval(a):
+    b = a + 1
+    return eval("a + b"), locals()
+
+for _ in range(2):
+    total, names = use_eval(3)
+assert lejit.is_compiled(use_eval)
+assert total == 7, total
+assert names == {"a": 3, "b": 4}, names
+""")
+
+
+def test_replaced_argument_stays_alive():
+    check("""
+freed = []
+
+class Noted:
+    def __del__(self):
+        freed.append(1)
+
+def keep_argument(a):
+    # the old a is only on the stack during the call to len
+    return a, (a := 0), len(freed)
+
+for _ in range(2):
+    before = len(freed)
+    kept, _, count = keep_argument(Noted())
+    assert count == before, "the argument was freed while still in use"
+    del kept
+assert lejit.is_compiled(keep_argument)
+""")
