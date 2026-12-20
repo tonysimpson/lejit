@@ -36,7 +36,7 @@ vinfo_array_t *array_grow1(vinfo_array_t *array, int ncount) {
 }
 
 DEFINEFN
-void vinfo_array_shrink(CompilerState *po, vinfo_t *vi, int ncount) {
+void vinfo_array_shrink(CompilerState *state, vinfo_t *vi, int ncount) {
   vinfo_array_t *array = vi->array;
   int i = array->count;
   if (i <= ncount)
@@ -46,7 +46,7 @@ void vinfo_array_shrink(CompilerState *po, vinfo_t *vi, int ncount) {
     vinfo_t *v1 = array->items[--i];
     if (v1 != NULL) {
       array->items[i] = NULL;
-      vinfo_decref(v1, po);
+      vinfo_decref(v1, state);
     }
   }
   if (ncount == 0)
@@ -98,15 +98,15 @@ vinfo_t *vinfo_copy(vinfo_t *vi) {
 }
 
 DEFINEFN
-void vinfo_release(vinfo_t *vi, CompilerState *po) {
+void vinfo_release(vinfo_t *vi, CompilerState *state) {
   switch (gettime(vi->source)) {
 
   case RunTime:
-    if (po != NULL) {
+    if (state != NULL) {
       if (has_rtref(vi->source)) {
         /* write Py_DECREF() when releasing the last reference to
            a run-time vinfo_t holding a reference to a Python object */
-        psyco_decref_rt(po, vi);
+        psyco_decref_rt(state, vi);
       }
       RTVINFO_RELEASE(vi->source);
     }
@@ -118,11 +118,11 @@ void vinfo_release(vinfo_t *vi, CompilerState *po) {
 
 #if HAVE_CCREG
   case VirtualTime:
-    if (po != NULL) {
+    if (state != NULL) {
       int i;
       for (i = 0; i < HAVE_CCREG; i++)
-        if (vi == po->ccregs[i])
-          po->ccregs[i] = NULL;
+        if (vi == state->ccregs[i])
+          state->ccregs[i] = NULL;
     }
     break;
 #endif
@@ -131,21 +131,21 @@ void vinfo_release(vinfo_t *vi, CompilerState *po) {
   /* must be after the switch because psyco_decref_rt() did use the
      array to extract any available type information to speed up Py_DECREF(). */
   if (vi->array != NullArray)
-    array_delete(vi->array, po);
+    array_delete(vi->array, state);
 
 #if HAVE_CCREG && ALL_CHECKS
-  /* only virtual-time vinfos are allowed in po->ccreg */
-  if (po != NULL) {
+  /* only virtual-time vinfos are allowed in state->ccreg */
+  if (state != NULL) {
     int i;
     for (i = 0; i < HAVE_CCREG; i++)
-      extra_assert(vi != po->ccregs[i]);
+      extra_assert(vi != state->ccregs[i]);
   }
 #endif
   psyco_llfree_vinfo(vi);
 }
 
 DEFINEFN
-void vinfo_move(CompilerState *po, vinfo_t *vtarget, vinfo_t *vsource) {
+void vinfo_move(CompilerState *state, vinfo_t *vtarget, vinfo_t *vsource) {
   Source src = vsource->source;
 
 #if ALL_CHECKS
@@ -166,7 +166,7 @@ void vinfo_move(CompilerState *po, vinfo_t *vtarget, vinfo_t *vsource) {
   extra_assert(vsource->refcount == 1);
   psyco_llfree_vinfo(vsource);
   clear_tmp_marks(vtarget->array);
-  psyco_simplify_array(vtarget->array, po);
+  psyco_simplify_array(vtarget->array, state);
 }
 
 DEFINEFN
@@ -233,7 +233,7 @@ void assert_array_contains_nonct(vinfo_array_t *array, vinfo_t *vi) {
   extra_assert(array_contains(array, vi));
 }
 
-static void coherent_array(vinfo_array_t *source, CompilerState *po, int found[],
+static void coherent_array(vinfo_array_t *source, CompilerState *state, int found[],
                            bool allow_any) {
   int i = source->count;
   while (i--)
@@ -245,7 +245,7 @@ static void coherent_array(vinfo_array_t *source, CompilerState *po, int found[]
         /* test that we don't have an unreasonably high value
            although it might still be correct in limit cases */
         extra_assert(getstack(src) < RunTime_StackMax / 2);
-        RTVINFO_CHECK(po, source->items[i], found);
+        RTVINFO_CHECK(state, source->items[i], found);
         break;
       case CompileTime:
       case VirtualTime:
@@ -256,12 +256,12 @@ static void coherent_array(vinfo_array_t *source, CompilerState *po, int found[]
 #if HAVE_CCREG
       if (psyco_vsource_cc(src) != CC_ALWAYS_FALSE) {
         int index = INDEX_CC(psyco_vsource_cc(src));
-        extra_assert(po->ccregs[index] == source->items[i]);
+        extra_assert(state->ccregs[index] == source->items[i]);
         found[REG_TOTAL + index] = 1;
       }
 #endif
       if (source->items[i]->array != NullArray)
-        coherent_array(source->items[i]->array, po, found,
+        coherent_array(source->items[i]->array, state, found,
                        !is_compiletime(src));
     }
 }
@@ -301,29 +301,29 @@ static vinfo_t *nonnull_refcount(vinfo_array_t *source) {
 }
 
 DEFINEFN
-void psyco_assert_coherent1(CompilerState *po, bool full) {
+void psyco_assert_coherent1(CompilerState *state, bool full) {
   vinfo_array_t *debug_extra_refs = array_new(2);
   int found[REG_TOTAL + HAVE_CCREG];
   int i;
   vinfo_t *err;
   for (i = 0; i < REG_TOTAL + HAVE_CCREG; i++)
     found[i] = 0;
-  debug_extra_refs->items[0] = po->pr.exc; /* normally private to pycompiler.c,*/
-  debug_extra_refs->items[1] = po->pr.val; /* but this is for debugging only */
-  coherent_array(&po->vlocals, po, found, true);
-  coherent_array(debug_extra_refs, po, found, true);
+  debug_extra_refs->items[0] = state->pr.exc; /* normally private to pycompiler.c,*/
+  debug_extra_refs->items[1] = state->pr.val; /* but this is for debugging only */
+  coherent_array(&state->vlocals, state, found, true);
+  coherent_array(debug_extra_refs, state, found, true);
   if (full) {
-    RTVINFO_CHECKED(po, found);
+    RTVINFO_CHECKED(state, found);
 #if HAVE_CCREG
     for (i = 0; i < HAVE_CCREG; i++)
       if (!found[REG_TOTAL + i])
-        extra_assert(po->ccregs[i] == NULL);
+        extra_assert(state->ccregs[i] == NULL);
 #endif
-    hack_refcounts(&po->vlocals, -1, 0);
+    hack_refcounts(&state->vlocals, -1, 0);
     hack_refcounts(debug_extra_refs, -1, 0);
-    err = nonnull_refcount(&po->vlocals);
+    err = nonnull_refcount(&state->vlocals);
     hack_refcounts(debug_extra_refs, +1, 0x10000);
-    hack_refcounts(&po->vlocals, +1, 0x10000);
+    hack_refcounts(&state->vlocals, +1, 0x10000);
     extra_assert(!err); /* see nonnull_refcounts() */
   }
   array_release(debug_extra_refs);
@@ -364,38 +364,38 @@ void duplicate_array(vinfo_array_t *target, vinfo_array_t *source) {
 }
 
 DEFINEFN
-CompilerState *psyco_duplicate(CompilerState *po) {
-  /* Requires that all 'tmp' marks in 'po' are cleared.
+CompilerState *psyco_duplicate(CompilerState *state) {
+  /* Requires that all 'tmp' marks in 'state' are cleared.
      In the new copy all 'tmp' marks will be cleared. */
 
-  CompilerState *result = CompilerState_New(po->vlocals.count);
-  psyco_assert_coherent(po);
-  assert_cleared_tmp_marks(&po->vlocals);
-  duplicate_array(&result->vlocals, &po->vlocals);
+  CompilerState *result = CompilerState_New(state->vlocals.count);
+  psyco_assert_coherent(state);
+  assert_cleared_tmp_marks(&state->vlocals);
+  duplicate_array(&result->vlocals, &state->vlocals);
 
   /* set the register pointers of 'result' to the new vinfo_t's */
-  DUPLICATE_PROCESSOR(result, po);
+  DUPLICATE_PROCESSOR(result, state);
 
   /* the rest of the data is copied with no change */
-  result->respawn_cnt = po->respawn_cnt;
-  result->respawn_proxy = po->respawn_proxy;
-  result->code = po->code;
-  result->codelimit = po->codelimit;
-  pyc_data_duplicate(&result->pr, &po->pr);
+  result->respawn_cnt = state->respawn_cnt;
+  result->respawn_proxy = state->respawn_proxy;
+  result->code = state->code;
+  result->codelimit = state->codelimit;
+  pyc_data_duplicate(&result->pr, &state->pr);
 
   assert_cleared_tmp_marks(&result->vlocals);
   psyco_assert_coherent(result);
   return result;
 }
 
-DEFINEFN void CompilerState_Delete(CompilerState *po) {
-  pyc_data_release(&po->pr);
-  deallocate_array(&po->vlocals, NULL);
-  PyMem_FREE(po);
+DEFINEFN void CompilerState_Delete(CompilerState *state) {
+  pyc_data_release(&state->pr);
+  deallocate_array(&state->vlocals, NULL);
+  PyMem_FREE(state);
 }
 
 DEFINEFN
-bool psyco_limit_nested_weight(CompilerState *po, vinfo_array_t *array,
+bool psyco_limit_nested_weight(CompilerState *state, vinfo_array_t *array,
                                int nw_index, signed char nw_end) {
   signed char nw;
   int i;
@@ -408,14 +408,14 @@ bool psyco_limit_nested_weight(CompilerState *po, vinfo_array_t *array,
         nw -= sv->nested_weight[nw_index];
         if (nw <= 0) {
           /* maximum reached, force out of virtual-time */
-          if (!sv->compute_fn(po, vi))
+          if (!sv->compute_fn(state, vi))
             return false;
           /* vi->array may be modified by compute_fn() */
           continue;
         }
       }
       if (vi->array != NullArray)
-        if (!psyco_limit_nested_weight(po, vi->array, nw_index, nw))
+        if (!psyco_limit_nested_weight(state, vi->array, nw_index, nw))
           return false;
     }
   }
@@ -472,9 +472,9 @@ PyObject *direct_xobj_vinfo(vinfo_t *vi, char *data) {
 
 /*****************************************************************/
 
-PSY_INLINE vinfo_t *field_read(CompilerState *po, vinfo_t *vi, long offset,
+PSY_INLINE vinfo_t *field_read(CompilerState *state, vinfo_t *vi, long offset,
                                vinfo_t *vindex, defield_t df, bool newref) {
-  vinfo_t *result = v_mem_mov(po, NULL, vi, vindex, offset, FIELD_SIZE2(df),
+  vinfo_t *result = v_mem_mov(state, NULL, vi, vindex, offset, FIELD_SIZE2(df),
                               ((long)df & FIELD_UNSIGNED) == 0);
   if ((long)df & FIELD_NONNEG) {
     assert_nonneg(result);
@@ -482,13 +482,13 @@ PSY_INLINE vinfo_t *field_read(CompilerState *po, vinfo_t *vi, long offset,
   if (newref && FIELD_HAS_REF(df)) {
     /* the container 'vi' could be freed while the
        field 'result' is still in use */
-    need_reference(po, result);
+    need_reference(state, result);
   }
   return result;
 }
 
 DEFINEFN
-vinfo_t *psyco_internal_getfld(CompilerState *po, int findex, defield_t df,
+vinfo_t *psyco_internal_getfld(CompilerState *state, int findex, defield_t df,
                                vinfo_t *vi, long offset) {
   bool newref = !((long)df & FIELD_INTL_NOREF);
   vinfo_t *vf;
@@ -496,19 +496,19 @@ vinfo_t *psyco_internal_getfld(CompilerState *po, int findex, defield_t df,
     vf = vinfo_getitem(vi, findex);
     if (vf != NULL)
       goto done;
-    if (!compute_vinfo(vi, po))
+    if (!compute_vinfo(vi, state))
       return NULL;
   }
   if ((long)df & FIELD_MUTABLE) {
     extra_assert(newref);
-    return field_read(po, vi, offset, NULL, df, newref);
+    return field_read(state, vi, offset, NULL, df, newref);
   }
   vf = vinfo_getitem(vi, findex);
   if (vf != NULL)
     goto done;
 
   if (is_runtime(vi->source)) {
-    vf = field_read(po, vi, offset, NULL, df, newref);
+    vf = field_read(state, vi, offset, NULL, df, newref);
   } else {
     long result;
     long sk_flag = 0;
@@ -543,7 +543,7 @@ vinfo_t *psyco_internal_getfld(CompilerState *po, int findex, defield_t df,
   if (((long)df & FIELD_ARRAY) && newref)
     return vf;
   CHECK_FIELD_INDEX(findex);
-  vinfo_setitem(po, vi, findex, vf);
+  vinfo_setitem(state, vi, findex, vf);
 
 done:
   if (newref)
@@ -552,25 +552,25 @@ done:
 }
 
 DEFINEFN
-vinfo_t *psyco_get_field_array(CompilerState *po, vinfo_t *vi, defield_t df,
+vinfo_t *psyco_get_field_array(CompilerState *state, vinfo_t *vi, defield_t df,
                                vinfo_t *vindex) {
   long offset = FIELD_C_OFFSET(df);
-  if (!compute_vinfo(vindex, po))
+  if (!compute_vinfo(vindex, state))
     return NULL;
 
   extra_assert((long)df & FIELD_ARRAY);
   if (is_compiletime(vindex->source)) {
-    return psyco_get_nth_field(po, vi, df,
+    return psyco_get_nth_field(state, vi, df,
                                CompileTime_Get(vindex->source)->value);
   } else {
-    if (!compute_vinfo(vi, po))
+    if (!compute_vinfo(vi, state))
       return NULL;
-    return field_read(po, vi, offset, vindex, df, true);
+    return field_read(state, vi, offset, vindex, df, true);
   }
 }
 
 DEFINEFN
-bool psyco_internal_putfld(CompilerState *po, int findex, defield_t df,
+bool psyco_internal_putfld(CompilerState *state, int findex, defield_t df,
                            vinfo_t *vi, long offset, vinfo_t *value) {
   if (is_virtualtime(vi->source)) {
     vinfo_t *vf = vinfo_getitem(vi, findex);
@@ -578,14 +578,14 @@ bool psyco_internal_putfld(CompilerState *po, int findex, defield_t df,
       /* can only set field virtually if a value was
          previously found */
       vinfo_incref(value);
-      vinfo_setitem(po, vi, findex, value);
+      vinfo_setitem(state, vi, findex, value);
       return true;
     }
-    if (!compute_vinfo(vi, po))
+    if (!compute_vinfo(vi, state))
       return false;
   }
   extra_assert((long)df & FIELD_MUTABLE);
-  if (v_mem_mov(po, value, vi, NULL, offset, FIELD_SIZE2(df),
+  if (v_mem_mov(state, value, vi, NULL, offset, FIELD_SIZE2(df),
                 ((long)df & FIELD_UNSIGNED) == 0) == NULL) {
     return false;
   }
@@ -606,46 +606,46 @@ bool psyco_internal_putfld(CompilerState *po, int findex, defield_t df,
          memory location the next time it is used, but in a
          lot of cases it avoids a Py_INCREF()/Py_DECREF()
          pair, which costs more. */
-      if (decref_create_new_lastref(po, value)) {
-        vinfo_setitem(po, vi, findex, NULL);
+      if (decref_create_new_lastref(state, value)) {
+        vinfo_setitem(state, vi, findex, NULL);
       }
     } else {
       /* common case */
-      decref_create_new_ref(po, value);
+      decref_create_new_ref(state, value);
     }
   }
   return true;
 }
 
 DEFINEFN
-bool psyco_put_field_array(CompilerState *po, vinfo_t *vi, defield_t df,
+bool psyco_put_field_array(CompilerState *state, vinfo_t *vi, defield_t df,
                            vinfo_t *vindex, vinfo_t *value) {
   long offset = FIELD_C_OFFSET(df);
-  if (!compute_vinfo(vindex, po))
+  if (!compute_vinfo(vindex, state))
     return false;
 
   extra_assert((long)df & FIELD_ARRAY);
   if (is_compiletime(vindex->source)) {
-    return psyco_put_nth_field(po, vi, df,
+    return psyco_put_nth_field(state, vi, df,
                                CompileTime_Get(vindex->source)->value, value);
   } else {
-    if (!compute_vinfo(vi, po))
+    if (!compute_vinfo(vi, state))
       return false;
-    if (v_mem_mov(po, value, vi, vindex, offset, FIELD_SIZE2(df),
+    if (v_mem_mov(state, value, vi, vindex, offset, FIELD_SIZE2(df),
                   ((long)df & FIELD_UNSIGNED)) == NULL) {
       return false;
     }
     if (FIELD_HAS_REF(df)) {
       /* 'value' is a PyObject* that wants to
          hold a reference */
-      decref_create_new_ref(po, value);
+      decref_create_new_ref(state, value);
     }
     return true;
   }
 }
 
 DEFINEFN
-void psyco_assert_field(CompilerState *po, vinfo_t *vi, defield_t df,
+void psyco_assert_field(CompilerState *state, vinfo_t *vi, defield_t df,
                         long value) {
   long sk_flag = 0;
   extra_assert(!((long)df & FIELD_MUTABLE));
@@ -653,9 +653,9 @@ void psyco_assert_field(CompilerState *po, vinfo_t *vi, defield_t df,
   if (is_compiletime(vi->source)) {
 #if ALL_CHECKS
     /* check assertion at compile-time */
-    vinfo_t *vf = psyco_get_field(po, vi, df);
+    vinfo_t *vf = psyco_get_field(state, vi, df);
     extra_assert(CompileTime_Get(vf->source)->value == value);
-    vinfo_decref(vf, po);
+    vinfo_decref(vf, state);
 #endif
   } else {
     if (FIELD_HAS_REF(df)) {
@@ -663,7 +663,7 @@ void psyco_assert_field(CompilerState *po, vinfo_t *vi, defield_t df,
       sk_flag = SkFlagPyObj;
     }
     CHECK_FIELD_INDEX(df);
-    vinfo_setitem(po, vi, FIELD_INDEX(df),
+    vinfo_setitem(state, vi, FIELD_INDEX(df),
                   vinfo_new(CompileTime_NewSk(sk_new(value, sk_flag))));
   }
 }
@@ -672,7 +672,7 @@ void psyco_assert_field(CompilerState *po, vinfo_t *vi, defield_t df,
 
 typedef struct {
   CodeBufferObject *self;
-  CompilerState *po;
+  CompilerState *state;
   resume_fn_t resume_fn;
   void *jump_to_fix;
 } coding_pause_t;
@@ -680,7 +680,7 @@ typedef struct {
 static code_t *do_resume_coding(coding_pause_t *cp) {
   /* called when entering a coding_pause (described by 'cp') */
   code_t *target =
-      (cp->resume_fn)(cp->po, cp + 1); /* resume compilation work */
+      (cp->resume_fn)(cp->state, cp + 1); /* resume compilation work */
 
   /* then fix the jump to point to 'target' */
   change_cond_jump_target(cp->jump_to_fix, target);
@@ -694,14 +694,14 @@ static code_t *do_resume_coding(coding_pause_t *cp) {
 
 /* Prepare a 'coding pause', i.e. a short amount of code (proxy) that will be
    called only if the execution actually reaches it to go on with compilation.
-   'po' is the CompilerState corresponding to the proxy.
+   'state' is the CompilerState corresponding to the proxy.
    'jmpcondition' should not be CC_ALWAYS_FALSE.
    The (possibly conditional) jump to the proxy is encoded in 'calling_code'.
    When the execution reaches the proxy, 'resume_fn' is called and the proxy
    destroys itself and replaces the original jump to it by a jump to the newly
    compiled code. */
 DEFINEFN
-void psyco_coding_pause(CompilerState *po, condition_code_t jmpcondition,
+void psyco_coding_pause(CompilerState *state, condition_code_t jmpcondition,
                         resume_fn_t resume_fn, void *extra, size_t extrasize) {
   coding_pause_t *cp;
   code_t *calling_code;
@@ -712,59 +712,59 @@ void psyco_coding_pause(CompilerState *po, condition_code_t jmpcondition,
   /* the proxy contains only a jump to do_resume_coding,
      followed by a coding_pause_t structure, itself followed by the
      'extra' data. */
-  calling_code = po->code;
-  calling_limit = po->codelimit;
-  po->code = insn_code_label(codebuf->codestart);
-  po->codelimit = limit;
+  calling_code = state->code;
+  calling_limit = state->codelimit;
+  state->code = insn_code_label(codebuf->codestart);
+  state->codelimit = limit;
   cp = (coding_pause_t *)psyco_call_code_builder(
-      po, &do_resume_coding, true, SOURCE_DUMMY,
+      state, &do_resume_coding, true, SOURCE_DUMMY,
       sizeof(coding_pause_t) + extrasize);
-  SHRINK_CODE_BUFFER(codebuf, po->code, "coding_pause");
+  SHRINK_CODE_BUFFER(codebuf, state->code, "coding_pause");
   /* fill in the coding_pause_t structure and the following 'extra' data */
-  psyco_resolved_cc(po, jmpcondition); /* jmpcondition is true if we follow
+  psyco_resolved_cc(state, jmpcondition); /* jmpcondition is true if we follow
                                           the branch */
   cp->self = codebuf;
-  cp->po = po;
+  cp->state = state;
   cp->resume_fn = resume_fn;
   memcpy(cp + 1, extra, extrasize);
 
   /* write the jump to the proxy */
-  po->code = calling_code;
-  po->codelimit = calling_limit;
+  state->code = calling_code;
+  state->codelimit = calling_limit;
   cp->jump_to_fix =
-      conditional_jump_to(po, (code_t *)codebuf->codestart, jmpcondition);
+      conditional_jump_to(state, (code_t *)codebuf->codestart, jmpcondition);
 }
 
 /* for psyco_coding_pause(): a resume function that simply resumes compilation.
  */
-static code_t *psyco_resume_compile(CompilerState *po, void *extra) {
+static code_t *psyco_resume_compile(CompilerState *state, void *extra) {
   mergepoint_t *mp =
-      psyco_exact_merge_point(po->pr.merge_points, po->pr.next_instr);
+      psyco_exact_merge_point(state->pr.merge_points, state->pr.next_instr);
   /* check that we are not compiling recursively, or at least not too deeply */
   extra_assert(psyco_locked_buffers() < WARN_TOO_MANY_BUFFERS - 1);
-  return (code_t *)psyco_compile_code(po, mp)->codestart;
+  return (code_t *)psyco_compile_code(state, mp)->codestart;
   /* XXX don't know what to do with the reference returned by
      XXX psyco_compile_code() */
 }
 
 /* Main compiling function. Emit machine code corresponding to the state
-   'po'. The compiler produces its code into 'code' and the return value is
-   the end of the written code. 'po' is freed. */
+   'state'. The compiler produces its code into 'code' and the return value is
+   the end of the written code. 'state' is freed. */
 DEFINEFN
-code_t *psyco_compile(CompilerState *po, mergepoint_t *mp,
+code_t *psyco_compile(CompilerState *state, mergepoint_t *mp,
                       bool continue_compilation) {
-  vcompatible_t *cmp = mp == NULL ? NULL : psyco_compatible(po, &mp->entries);
+  vcompatible_t *cmp = mp == NULL ? NULL : psyco_compatible(state, &mp->entries);
 
-  /*psyco_assert_cleared_tmp_marks(&po->vlocals);  -- not needed -- */
+  /*psyco_assert_cleared_tmp_marks(&state->vlocals);  -- not needed -- */
 
   if (cmp != NULL && cmp->diff == NullArray) /* exact match, jump there */
   {
     CodeBufferObject *oldcodebuf;
-    code_t *code2 = psyco_unify(po, cmp, &oldcodebuf);
+    code_t *code2 = psyco_unify(state, cmp, &oldcodebuf);
     /* XXX store reference to oldcodebuf somewhere */
     return code2;
   } else {
-    if (po->codelimit - po->code <= BUFFER_MARGIN && cmp == NULL) {
+    if (state->codelimit - state->code <= BUFFER_MARGIN && cmp == NULL) {
       /* Running out of space in this buffer. */
 
       /* Instead of going on we stop now and make ready to
@@ -775,16 +775,16 @@ code_t *psyco_compile(CompilerState *po, mergepoint_t *mp,
          while the user sees no progression in the execution of
          her program.
        */
-      psyco_coding_pause(po, CC_ALWAYS_TRUE, &psyco_resume_compile, NULL, 0);
-      return po->code;
+      psyco_coding_pause(state, CC_ALWAYS_TRUE, &psyco_resume_compile, NULL, 0);
+      return state->code;
     }
 
     /* Enough space left, continue in the same buffer. */
     {
       CodeBufferObject *codebuf =
-          psyco_proxy_code_buffer(po, mp != NULL ? &mp->entries : NULL);
+          psyco_proxy_code_buffer(state, mp != NULL ? &mp->entries : NULL);
       /*Py_DECREF(codebuf); XXX cannot loose reference if mp == NULL*/
-      po->code = insn_code_label(codebuf->codestart);
+      state->code = insn_code_label(codebuf->codestart);
     }
 
     if (cmp != NULL) /* partial match */
@@ -792,28 +792,28 @@ code_t *psyco_compile(CompilerState *po, mergepoint_t *mp,
       /* cmp->diff points to an array of vinfo_ts: make them run-time */
       int i;
       for (i = cmp->diff->count; i--;)
-        psyco_unfix(po, cmp->diff->items[i]);
+        psyco_unfix(state, cmp->diff->items[i]);
       psyco_stabilize(cmp);
       /* start over (maybe we have already seen this new state) */
-      return psyco_compile(po, mp, continue_compilation);
+      return psyco_compile(state, mp, continue_compilation);
     }
 
     if (continue_compilation)
       return NULL; /* I won't actually compile myself, let the caller know */
 
     /* call the entry point function which performs the actual compilation */
-    return GLOBAL_ENTRY_POINT(po);
+    return GLOBAL_ENTRY_POINT(state);
   }
 }
 
 DEFINEFN
-void psyco_compile_cond(CompilerState *po, mergepoint_t *mp,
+void psyco_compile_cond(CompilerState *state, mergepoint_t *mp,
                         condition_code_t condition) {
-  CompilerState *po2 = CompilerState_Duplicate(po);
+  CompilerState *branch_state = CompilerState_Duplicate(state);
   vcompatible_t *cmp;
-  psyco_resolved_cc(po2, condition);
-  psyco_resolved_cc(po, INVERT_CC(condition));
-  cmp = mp == NULL ? NULL : psyco_compatible(po2, &mp->entries);
+  psyco_resolved_cc(branch_state, condition);
+  psyco_resolved_cc(state, INVERT_CC(condition));
+  cmp = mp == NULL ? NULL : psyco_compatible(branch_state, &mp->entries);
 
   extra_assert((int)condition < CC_TOTAL);
 
@@ -829,9 +829,9 @@ void psyco_compile_cond(CompilerState *po, mergepoint_t *mp,
     */
     CodeBufferObject *oldcodebuf;
     code_t *codeend;
-    void *extra = setup_conditional_code_bounds(po, po2, condition);
-    codeend = psyco_unify(po2, cmp, &oldcodebuf);
-    make_code_conditional(po, codeend, condition, extra);
+    void *extra = setup_conditional_code_bounds(state, branch_state, condition);
+    codeend = psyco_unify(branch_state, cmp, &oldcodebuf);
+    make_code_conditional(state, codeend, condition, extra);
     /* XXX store reference to oldcodebuf somewhere */
   } else {
     /* Use the conditional-compiling abilities of
@@ -840,24 +840,24 @@ void psyco_compile_cond(CompilerState *po, mergepoint_t *mp,
     */
     if (cmp != NULL)
       psyco_stabilize(cmp);
-    psyco_coding_pause(po2, condition, &psyco_resume_compile, NULL, 0);
-    po->code = po2->code;
+    psyco_coding_pause(branch_state, condition, &psyco_resume_compile, NULL, 0);
+    state->code = branch_state->code;
   }
 }
 
 /* Simplified interface to compile() without using a previously
    existing code buffer. Return a new code buffer. */
 DEFINEFN
-CodeBufferObject *psyco_compile_code(CompilerState *po, mergepoint_t *mp) {
+CodeBufferObject *psyco_compile_code(CompilerState *state, mergepoint_t *mp) {
   code_t *code1;
   CodeBufferObject *codebuf;
   bool compile_now;
-  vcompatible_t *cmp = mp == NULL ? NULL : psyco_compatible(po, &mp->entries);
+  vcompatible_t *cmp = mp == NULL ? NULL : psyco_compatible(state, &mp->entries);
 
-  /*psyco_assert_cleared_tmp_marks(&po->vlocals);  -- not needed -- */
+  /*psyco_assert_cleared_tmp_marks(&state->vlocals);  -- not needed -- */
 
   if (cmp != NULL && cmp->diff == NullArray) /* exact match */
-    return psyco_unify_code(po, cmp);
+    return psyco_unify_code(state, cmp);
 
   /* We compile the new code right now if we have a full mismatch and if
      there are not too many locked big buffers in codemanager.c */
@@ -868,29 +868,29 @@ CodeBufferObject *psyco_compile_code(CompilerState *po, mergepoint_t *mp) {
                   don't register it in mp->entries */
 
   /* Normal case. Start a new buffer */
-  codebuf = psyco_new_code_buffer(po, mp == NULL ? NULL : &mp->entries,
-                                  &po->codelimit);
-  po->code = insn_code_label(codebuf->codestart);
+  codebuf = psyco_new_code_buffer(state, mp == NULL ? NULL : &mp->entries,
+                                  &state->codelimit);
+  state->code = insn_code_label(codebuf->codestart);
 
   if (compile_now) {
     /* call the entry point function which performs the actual compilation
        (this is the usual case) */
-    code1 = GLOBAL_ENTRY_POINT(po);
+    code1 = GLOBAL_ENTRY_POINT(state);
   } else if (cmp != NULL) /* partial match */
   {
     int i;
     for (i = cmp->diff->count; i--;)
-      psyco_unfix(po, cmp->diff->items[i]);
+      psyco_unfix(state, cmp->diff->items[i]);
     psyco_stabilize(cmp);
     /* start over (maybe we have already seen this new state) */
-    code1 = psyco_compile(po, mp, false);
+    code1 = psyco_compile(state, mp, false);
   } else {
     /* detected too many locked buffers. This occurs when compiling a
        function that calls a function that needs compiling, recursively.
        Delay compilation until run-time, when psyco_locked_buffers() will
        be much smaller. */
-    psyco_coding_pause(po, CC_ALWAYS_TRUE, &psyco_resume_compile, NULL, 0);
-    code1 = po->code;
+    psyco_coding_pause(state, CC_ALWAYS_TRUE, &psyco_resume_compile, NULL, 0);
+    code1 = state->code;
   }
 
   /* we have written some code into a new codebuf, now shrink it to
@@ -901,7 +901,7 @@ CodeBufferObject *psyco_compile_code(CompilerState *po, mergepoint_t *mp) {
 
 /*****************************************************************/
 
-static bool computed_do_not_use(CompilerState *po, vinfo_t *vi) {
+static bool computed_do_not_use(CompilerState *state, vinfo_t *vi) {
   fprintf(stderr, "psyco: internal error (computed_do_not_use)\n");
   extra_assert(0); /* stop if debugging */
   vi->source = SOURCE_DUMMY;
@@ -922,11 +922,11 @@ void psyco_compiler_init(void) {
 }
 
 DEFINEFN
-mergepoint_t *CompilerState_Ready(CompilerState *po) {
+mergepoint_t *CompilerState_Ready(CompilerState *state) {
   mergepoint_t *mp;
-  psyco_assert_coherent(po);
-  mp = psyco_first_merge_point(po->pr.merge_points);
-  psyco_delete_unused_vars(po, &mp->entries);
+  psyco_assert_coherent(state);
+  mp = psyco_first_merge_point(state->pr.merge_points);
+  psyco_delete_unused_vars(state, &mp->entries);
   return mp;
 }
 
@@ -934,16 +934,16 @@ DEFINEFN
 CompilerState *CompilerState_FromCode(PyCodeObject *co, PyObject *globals,
                                   PyObject *merge_points, int recursion) {
   int i, argc, extras;
-  CompilerState *po;
+  CompilerState *state;
   Source rsrc;
   vinfo_t *v;
 
   extras = co->co_stacksize + co->co_nlocalsplus;
 
-  po = CompilerState_New(INDEX_LOC_LOCALS_PLUS + extras);
-  po->vlocals.count = INDEX_LOC_LOCALS_PLUS + extras;
-  INIT_PROCESSOR_STATE(po);
-  po->pr.auto_recursion = AUTO_RECURSION(recursion);
+  state = CompilerState_New(INDEX_LOC_LOCALS_PLUS + extras);
+  state->vlocals.count = INDEX_LOC_LOCALS_PLUS + extras;
+  INIT_PROCESSOR_STATE(state);
+  state->pr.auto_recursion = AUTO_RECURSION(recursion);
 
   /* We borrow 'globals' and 'co'. The compiled code only runs in a frame of
      its function, which keeps both alive. */
@@ -959,14 +959,14 @@ CompilerState *CompilerState_FromCode(PyCodeObject *co, PyObject *globals,
   i = co->co_nlocalsplus;
   if (i > co->co_nlocals) {
     while (i > co->co_nlocals) {
-      po->stack_depth += sizeof(long);
+      state->stack_depth += sizeof(long);
       /* borrowed references from the frame object */
-      rsrc = RunTime_NewStack(po->stack_depth, false, false);
+      rsrc = RunTime_NewStack(state->stack_depth, false, false);
       v = vinfo_new(rsrc);
       LOC_LOCALS_PLUS[--i] = v;
     }
     /* skip the unbound local variables */
-    po->stack_depth += sizeof(long) * (i - argc);
+    state->stack_depth += sizeof(long) * (i - argc);
   }
   /* initialize the local variables to zero (unbound) */
   while (i > argc) {
@@ -975,8 +975,8 @@ CompilerState *CompilerState_FromCode(PyCodeObject *co, PyObject *globals,
   }
   /* initialize the keyword arguments dict */
   if (co->co_flags & CO_VARKEYWORDS) {
-    po->stack_depth += sizeof(long);
-    rsrc = RunTime_NewStack(po->stack_depth, false, false);
+    state->stack_depth += sizeof(long);
+    rsrc = RunTime_NewStack(state->stack_depth, false, false);
     v = vinfo_new(rsrc);
     /* known to be a dict */
     /*Psyco_AssertType(NULL, v, &PyDict_Type);*/
@@ -987,8 +987,8 @@ CompilerState *CompilerState_FromCode(PyCodeObject *co, PyObject *globals,
   }
   /* initialize the extra arguments tuple */
   if (co->co_flags & CO_VARARGS) {
-    po->stack_depth += sizeof(long);
-    rsrc = RunTime_NewStack(po->stack_depth, false, false);
+    state->stack_depth += sizeof(long);
+    rsrc = RunTime_NewStack(state->stack_depth, false, false);
     v = vinfo_new(rsrc);
     /* known to be a tuple */
     rsrc = CompileTime_New((long)&PyTuple_Type);
@@ -1000,9 +1000,9 @@ CompilerState *CompilerState_FromCode(PyCodeObject *co, PyObject *globals,
   while (i > 0) {
     /* XXX do something more intelligent for cell and
            free vars */
-    po->stack_depth += sizeof(long);
+    state->stack_depth += sizeof(long);
     /* arguments get borrowed references */
-    rsrc = RunTime_NewStack(po->stack_depth, false, false);
+    rsrc = RunTime_NewStack(state->stack_depth, false, false);
     v = vinfo_new(rsrc);
     LOC_LOCALS_PLUS[--i] = v;
   }
@@ -1010,12 +1010,12 @@ CompilerState *CompilerState_FromCode(PyCodeObject *co, PyObject *globals,
      initialized to NULL by CompilerState_New() */
 
   /* store the code object */
-  po->pr.co = co;
-  pyc_data_build(po, merge_points);
+  state->pr.co = co;
+  pyc_data_build(state, merge_points);
 
   /* set up the CALL return address */
-  po->stack_depth += sizeof(long);
-  rsrc = RunTime_NewStack(po->stack_depth, false, false);
+  state->stack_depth += sizeof(long);
+  rsrc = RunTime_NewStack(state->stack_depth, false, false);
   LOC_CONTINUATION = vinfo_new(rsrc);
-  return po;
+  return state;
 }

@@ -1,16 +1,16 @@
 #include "plongobject.h"
 
 DEFINEFN
-vinfo_t *PsycoLong_AsLong(CompilerState *po, vinfo_t *v) {
+vinfo_t *PsycoLong_AsLong(CompilerState *state, vinfo_t *v) {
   /* XXX implement me */
-  return psyco_generic_call(po, PyLong_AsLong,
+  return psyco_generic_call(state, PyLong_AsLong,
                             CfReturnTypeLong | CfPyErrCheckMinus1, "v", v);
 }
 
 DEFINEFN
-bool PsycoLong_AsDouble(CompilerState *po, vinfo_t *v, vinfo_t **vd) {
+bool PsycoLong_AsDouble(CompilerState *state, vinfo_t *v, vinfo_t **vd) {
   /* XXX implement me */
-  if ((*vd = psyco_generic_call(po, PyLong_AsDouble,
+  if ((*vd = psyco_generic_call(state, PyLong_AsDouble,
                                 CfPyErrCheckMinus1 | CfReturnTypeDouble, "v",
                                 v)) == NULL) {
     return false;
@@ -19,28 +19,28 @@ bool PsycoLong_AsDouble(CompilerState *po, vinfo_t *v, vinfo_t **vd) {
 }
 
 DEFINEFN
-vinfo_t *PsycoLong_FromUnsignedLong(CompilerState *po, vinfo_t *v) {
-  vinfo_t *result = psyco_generic_call(po, PyLong_FromUnsignedLong,
+vinfo_t *PsycoLong_FromUnsignedLong(CompilerState *state, vinfo_t *v) {
+  vinfo_t *result = psyco_generic_call(state, PyLong_FromUnsignedLong,
                                        CfCommonNewRefPyObject, "v", v);
   if (result != NULL)
-    Psyco_AssertType(po, result, &PyLong_Type);
+    Psyco_AssertType(state, result, &PyLong_Type);
   return result;
 }
 
 DEFINEFN
-vinfo_t *PsycoLong_FromLong(CompilerState *po, vinfo_t *v) {
-  vinfo_t *result = psyco_generic_call(po, PyLong_FromLong,
+vinfo_t *PsycoLong_FromLong(CompilerState *state, vinfo_t *v) {
+  vinfo_t *result = psyco_generic_call(state, PyLong_FromLong,
                                        CfCommonNewRefPyObject, "v", v);
   if (result != NULL)
-    Psyco_AssertType(po, result, &PyLong_Type);
+    Psyco_AssertType(state, result, &PyLong_Type);
   return result;
 }
 
 DEFINEFN 
-vinfo_t *PsycoLong_FROM_LONG(CompilerState *po, vinfo_t *v) {
-  vinfo_t *result = PsycoLong_FromLong(po, v);
+vinfo_t *PsycoLong_FROM_LONG(CompilerState *state, vinfo_t *v) {
+  vinfo_t *result = PsycoLong_FromLong(state, v);
   if(result != NULL) {
-    vinfo_decref(v, po);
+    vinfo_decref(v, state);
   }
   return result;
 }
@@ -76,12 +76,12 @@ RETFLOAT(2, plong_true_divide, nb_true_divide)
 #undef RETLONG
 #undef RETFLOAT
 
-static vinfo_t *plong_pow(CompilerState *po, vinfo_t *v1, vinfo_t *v2,
+static vinfo_t *plong_pow(CompilerState *state, vinfo_t *v1, vinfo_t *v2,
                           vinfo_t *v3) {
   /* XXX tony: this is done rather then using a RET* macro because
   nb_power can return PyLongObject or PyFloatObject? Is this true.
    */
-  return psyco_generic_call(po, PyLong_Type.tp_as_number->nb_power,
+  return psyco_generic_call(state, PyLong_Type.tp_as_number->nb_power,
                             CfCommonCheckNotImplemented, "vvv", v1, v2, v3);
 }
 

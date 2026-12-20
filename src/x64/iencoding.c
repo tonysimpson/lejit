@@ -28,7 +28,7 @@ DEFINEVAR reg_t RegistersLoop[REG_TOTAL] = {
     /* R15 > */ REG_X64_RBX};
 
 DEFINEFN void *
-psyco_call_code_builder(CompilerState *po, void *fn, int restore,
+psyco_call_code_builder(CompilerState *state, void *fn, int restore,
                         RunTimeSource extraarg, size_t block_size)
 {
     code_t *block_start;
@@ -43,7 +43,7 @@ psyco_call_code_builder(CompilerState *po, void *fn, int restore,
     /* XXX tony: Need to preserve RAX because we can be here from
     run_time_result_check and we don't decided to put RAX in a compiler
     tracked location until run_time_result. */
-    psyco_inc_stackdepth(po);
+    psyco_inc_stackdepth(state);
     BEGIN_CALL(extraarg != SOURCE_DUMMY ? 2 : 1);
     if (extraarg != SOURCE_DUMMY) {
         CALL_SET_ARG_FROM_RT(extraarg, 1);
@@ -52,7 +52,7 @@ psyco_call_code_builder(CompilerState *po, void *fn, int restore,
     END_CALL_I(fn);
     MOV_R_R(REG_TRANSIENT_1, REG_FUNCTIONS_RETURN);
     POP_R(REG_FUNCTIONS_RETURN); /* Restore RAX */
-    psyco_dec_stackdepth(po);
+    psyco_dec_stackdepth(state);
     JMP_R(REG_TRANSIENT_1);
     END_CODE
     return (void *)block_start;
@@ -76,7 +76,7 @@ minus_1_bits(int flags)
 }
 
 static vinfo_t *
-compile_time_check(CompilerState *po, long result, int flags)
+compile_time_check(CompilerState *state, long result, int flags)
 {
     switch (flags & CfPyErrMask) {
         case CfPyErrDontCheck:
@@ -129,7 +129,7 @@ compile_time_check(CompilerState *po, long result, int flags)
     }
     return VINFO_OK;
 error:
-    psyco_virtualize_exception(po);
+    psyco_virtualize_exception(state);
     return NULL;
 }
 
@@ -206,14 +206,14 @@ var_call(void *c_function, int flags, int arg_count, char argtags[],
 }
 
 DEFINEFN vinfo_t *
-compile_time_call(CompilerState *po, void *c_function, int flags, int arg_count,
+compile_time_call(CompilerState *state, void *c_function, int flags, int arg_count,
                   char argtags[], long args[])
 {
     vinfo_t *vresult;
     long result;
 
     result = var_call(c_function, flags, arg_count, argtags, args);
-    vresult = compile_time_check(po, result, flags);
+    vresult = compile_time_check(state, result, flags);
     if (vresult != VINFO_OK) {
         /* error */
         return vresult;
@@ -233,7 +233,7 @@ compile_time_call(CompilerState *po, void *c_function, int flags, int arg_count,
 }
 
 static vinfo_t *
-run_time_result_check(CompilerState *po, int flags)
+run_time_result_check(CompilerState *state, int flags)
 {
     condition_code_t error_cc;
 #define CMP_RETURN_MINUS_1()                                 \
@@ -289,7 +289,7 @@ run_time_result_check(CompilerState *po, int flags)
             BEGIN_CODE
             CMP_I_R((long)Py_NotImplemented, REG_FUNCTIONS_RETURN);
             END_CODE
-            if (runtime_condition_f(po, CC_E)) {
+            if (runtime_condition_f(state, CC_E)) {
                 BEGIN_CODE
                 DEC_OB_REFCNT(REG_FUNCTIONS_RETURN);
                 END_CODE
@@ -301,15 +301,15 @@ run_time_result_check(CompilerState *po, int flags)
         case CfPyErrIterNext: /* specially for tp_iternext slots */
             TEST_RETURN();
             error_cc = CC_E;
-            if (!runtime_condition_f(po, error_cc)) {
+            if (!runtime_condition_f(state, error_cc)) {
                 break; /* PyObject* not NULL so OK */
             }
-            if (runtime_condition_f(po, PsycoErr_Occurred(po))) {
+            if (runtime_condition_f(state, PsycoErr_Occurred(state))) {
                 goto error;
             }
             /* NULL result with no error set; it is the end of the
                iteration. Raise a pseudo PyErr_StopIteration. */
-            PycException_SetVInfo(po, PyExc_StopIteration, psyco_vi_None());
+            PycException_SetVInfo(state, PyExc_StopIteration, psyco_vi_None());
             return NULL;
         case CfPyErrAlways: /* always set an exception */
             goto error;
@@ -318,31 +318,31 @@ run_time_result_check(CompilerState *po, int flags)
     }
     return VINFO_OK;
 test_condition_and_pyerr_occured:
-    if (!runtime_condition_f(po, error_cc)) {
+    if (!runtime_condition_f(state, error_cc)) {
         return VINFO_OK;
     }
-    error_cc = PsycoErr_Occurred(po);
+    error_cc = PsycoErr_Occurred(state);
 test_condition:
-    if (!runtime_condition_f(po, error_cc)) {
+    if (!runtime_condition_f(state, error_cc)) {
         return VINFO_OK;
     }
 error:
-    PycException_Raise(po, vinfo_new(VirtualTime_New(&ERtPython)), NULL);
+    PycException_Raise(state, vinfo_new(VirtualTime_New(&ERtPython)), NULL);
     return NULL;
 }
 #undef FORGET_REF
 
 /* run-time vinfo_t creation */
 PSY_INLINE vinfo_t *
-new_rtvinfo(CompilerState *po, reg_t reg, bool ref, bool nonneg)
+new_rtvinfo(CompilerState *state, reg_t reg, bool ref, bool nonneg)
 {
     vinfo_t *vi = vinfo_new(RunTime_New(reg, ref, nonneg));
-    REG_NUMBER(po, reg) = vi;
+    REG_NUMBER(state, reg) = vi;
     return vi;
 }
 
 static vinfo_t *
-run_time_result(CompilerState *po, int flags)
+run_time_result(CompilerState *state, int flags)
 {
     reg_t rg;
     BEGIN_CODE
@@ -363,19 +363,19 @@ run_time_result(CompilerState *po, int flags)
         MOV_R_R(rg, REG_X64_RAX);
     }
     END_CODE
-    return new_rtvinfo(po, rg, flags & CfNewRef, flags & CfNotNegative);
+    return new_rtvinfo(state, rg, flags & CfNewRef, flags & CfNotNegative);
 }
 
 DEFINEFN vinfo_t *
-run_time_call(CompilerState *po, void *c_function, int flags, int arg_count,
+run_time_call(CompilerState *state, void *c_function, int flags, int arg_count,
               char argtags[], long args[], int total_output_array_size)
 {
     int stackbase, i, double_arg_count, double_arg_i, int_arg_i;
     vinfo_t *vresult;
     BEGIN_CODE
     NEED_CC();
-    stackbase = po->stack_depth;
-    po->stack_depth += total_output_array_size;
+    stackbase = state->stack_depth;
+    state->stack_depth += total_output_array_size;
     STACK_CORRECTION(total_output_array_size);
     for (i = 0, double_arg_count = 0; i < arg_count; i++) {
         if (argtags[i] == 'd' || argtags[i] == 'D') {
@@ -436,7 +436,7 @@ run_time_call(CompilerState *po, void *c_function, int flags, int arg_count,
         MOVQ_QR_XMM(REG_X64_RAX, REG_X64_XMM0);
     }
     END_CODE
-    vresult = run_time_result_check(po, flags);
+    vresult = run_time_result_check(state, flags);
     if (vresult != VINFO_OK) {
         return vresult;
     }
@@ -448,12 +448,12 @@ run_time_call(CompilerState *po, void *c_function, int flags, int arg_count,
         }
         return VINFO_OK;
     }
-    return run_time_result(po, flags);
+    return run_time_result(state, flags);
 }
 
 DEFINEFN
 vinfo_t *
-psyco_call_psyco(CompilerState *po, CodeBufferObject *codebuf,
+psyco_call_psyco(CompilerState *state, CodeBufferObject *codebuf,
                  Source argsources[], int argcount)
 {
     /* this is a simplified version of psyco_generic_call() which
@@ -467,16 +467,16 @@ psyco_call_psyco(CompilerState *po, CodeBufferObject *codebuf,
     BEGIN_CODE
     /* cannot use NEED_CC(): it might clobber one of the registers
        mentioned in argsources */
-    ccflags = HAS_CCREG(po);
+    ccflags = HAS_CCREG(state);
     if (ccflags)
         PUSH_CC();
 
     /* PUSH RTs with reg set */
     for (i = 0; i < REG_TOTAL; i++) {
-        vinfo_t *content = REG_NUMBER(po, i);
+        vinfo_t *content = REG_NUMBER(state, i);
         if (content != NULL) {
             PUSH_R(i);
-            psyco_inc_stackdepth(po);
+            psyco_inc_stackdepth(state);
         }
     }
 
@@ -486,10 +486,10 @@ psyco_call_psyco(CompilerState *po, CodeBufferObject *codebuf,
             (16 - (((argcount * sizeof(long)) + STACK_DEPTH_SINCE_CALL()) % 16)) %
             16;
         STACK_CORRECTION(stack_correction);
-        po->stack_depth += stack_correction;
+        state->stack_depth += stack_correction;
     } while (0);
 
-    initial_stack_depth = po->stack_depth;
+    initial_stack_depth = state->stack_depth;
     /* We assume that compiler register state is not changed by the call macros
      */
     /* note that we are not using C calling convention here */
@@ -502,22 +502,22 @@ psyco_call_psyco(CompilerState *po, CodeBufferObject *codebuf,
         else {
             PUSH_R(getreg(source));
         }
-        psyco_inc_stackdepth(po);
+        psyco_inc_stackdepth(state);
     }
-    po->stack_depth += stack_correction;
+    state->stack_depth += stack_correction;
 
     CALL_I(codebuf->codestart);
     /* psyco callees remove args :| */
-    po->stack_depth = initial_stack_depth;
+    state->stack_depth = initial_stack_depth;
     /* remove stack correction */
     STACK_CORRECTION(-stack_correction);
-    po->stack_depth -= stack_correction;
+    state->stack_depth -= stack_correction;
     /* POP RTs with reg set */
     for (i = REG_TOTAL - 1; i >= 0; i--) {
-        vinfo_t *content = REG_NUMBER(po, i);
+        vinfo_t *content = REG_NUMBER(state, i);
         if (content != NULL) {
             POP_R(i);
-            psyco_dec_stackdepth(po);
+            psyco_dec_stackdepth(state);
         }
     }
 
@@ -525,11 +525,11 @@ psyco_call_psyco(CompilerState *po, CodeBufferObject *codebuf,
         POP_CC();
 
     END_CODE
-    vresult = run_time_result_check(po, CfCommonNewRefPyObject);
+    vresult = run_time_result_check(state, CfCommonNewRefPyObject);
     if (vresult != VINFO_OK) {
         return vresult;
     }
-    return run_time_result(po, CfCommonNewRefPyObject);
+    return run_time_result(state, CfCommonNewRefPyObject);
 }
 
 /* internal, see NEED_CC() */
@@ -538,14 +538,14 @@ cc_from_vsource(Source source); /* in codegen.c */
 
 DEFINEFN
 code_t *
-psyco_compute_cc(CompilerState *po, code_t *code, reg_t reserved)
+psyco_compute_cc(CompilerState *state, code_t *code, reg_t reserved)
 {
     int i;
     vinfo_t *v;
     condition_code_t cc;
     reg_t rg;
     for (i = 0; i < 2; i++) {
-        v = po->ccregs[i];
+        v = state->ccregs[i];
         if (v == NULL)
             continue;
         cc = cc_from_vsource(v->source);
@@ -554,8 +554,8 @@ psyco_compute_cc(CompilerState *po, code_t *code, reg_t reserved)
         LOAD_REG_FROM_CONDITION(rg, cc);
 
         v->source = RunTime_New(rg, false, true);
-        REG_NUMBER(po, rg) = v;
-        po->ccregs[i] = NULL;
+        REG_NUMBER(state, rg) = v;
+        state->ccregs[i] = NULL;
     }
     return code;
 }
@@ -565,7 +565,7 @@ psyco_compute_cc(CompilerState *po, code_t *code, reg_t reserved)
 
 DEFINEFN
 vinfo_t *
-bininstrgrp(CompilerState *po, int group, bool ovf, bool nonneg, vinfo_t *v1,
+bininstrgrp(CompilerState *state, int group, bool ovf, bool nonneg, vinfo_t *v1,
             vinfo_t *v2)
 {
     reg_t rg;
@@ -574,14 +574,14 @@ bininstrgrp(CompilerState *po, int group, bool ovf, bool nonneg, vinfo_t *v1,
     COPY_IN_REG(v1, rg);                      /* MOV rg, (v1) */
     COMMON_INSTR_FROM(group, rg, v2->source); /* XXX rg, (v2) */
     END_CODE
-    if (ovf && runtime_condition_f(po, CC_O))
+    if (ovf && runtime_condition_f(state, CC_O))
         return NULL; /* if overflow */
-    return new_rtvinfo(po, rg, false, nonneg);
+    return new_rtvinfo(state, rg, false, nonneg);
 }
 
 DEFINEFN
 vinfo_t *
-bint_add_i(CompilerState *po, vinfo_t *rt1, long value2, bool unsafe)
+bint_add_i(CompilerState *state, vinfo_t *rt1, long value2, bool unsafe)
 {
     reg_t rg, dst;
     extra_assert(is_runtime(rt1->source));
@@ -601,7 +601,7 @@ bint_add_i(CompilerState *po, vinfo_t *rt1, long value2, bool unsafe)
         LOAD_REG_FROM_REG_PLUS_IMMED(dst, rg, value2);
     }
     END_CODE
-    return new_rtvinfo(po, dst, false,
+    return new_rtvinfo(state, dst, false,
                        unsafe && value2 >= 0 && is_rtnonneg(rt1->source));
 }
 
@@ -614,12 +614,12 @@ bint_add_i(CompilerState *po, vinfo_t *rt1, long value2, bool unsafe)
         COPY_IN_REG(v1, rg);                             \
         rtmacro(rg, counter);                            \
         END_CODE                                         \
-        return new_rtvinfo(po, rg, false, nonneg);       \
+        return new_rtvinfo(state, rg, false, nonneg);       \
     }
 
 DEFINEFN
 vinfo_t *
-bininstrshift(CompilerState *po, int group, bool nonneg, vinfo_t *v1,
+bininstrshift(CompilerState *state, int group, bool nonneg, vinfo_t *v1,
               vinfo_t *v2)
 {
     reg_t rg;
@@ -633,22 +633,22 @@ bininstrshift(CompilerState *po, int group, bool nonneg, vinfo_t *v1,
     COPY_IN_REG(v1, rg);
     SHIFT_GENERICCL(rg, group); /* SHx rg, CL */
     END_CODE
-    return new_rtvinfo(po, rg, false, nonneg);
+    return new_rtvinfo(state, rg, false, nonneg);
 }
 
 DEFINEFN
 vinfo_t *
-bint_lshift_i(CompilerState *po, vinfo_t *v1,
+bint_lshift_i(CompilerState *state, vinfo_t *v1,
               int counter) GENERIC_SHIFT_BY(SHIFT_LEFT_BY, false)
 
-    DEFINEFN vinfo_t *bint_rshift_i(CompilerState *po, vinfo_t *v1, int counter)
+    DEFINEFN vinfo_t *bint_rshift_i(CompilerState *state, vinfo_t *v1, int counter)
         GENERIC_SHIFT_BY(SHIFT_SIGNED_RIGHT_BY, is_nonneg(v1->source))
 
-            DEFINEFN vinfo_t *bint_urshift_i(CompilerState *po, vinfo_t *v1,
+            DEFINEFN vinfo_t *bint_urshift_i(CompilerState *state, vinfo_t *v1,
                                              int counter)
                 GENERIC_SHIFT_BY(SHIFT_RIGHT_BY, true)
 
-                    DEFINEFN vinfo_t *bint_mul_i(CompilerState *po, vinfo_t *v1,
+                    DEFINEFN vinfo_t *bint_mul_i(CompilerState *state, vinfo_t *v1,
                                                  long value2, bool ovf)
 {
     reg_t rg;
@@ -657,15 +657,15 @@ bint_lshift_i(CompilerState *po, vinfo_t *v1,
     NEED_FREE_REG(rg);
     IMUL_IMMED_FROM_RT(v1->source, value2, rg);
     END_CODE
-    if (ovf && runtime_condition_f(po, CC_O))
+    if (ovf && runtime_condition_f(state, CC_O))
         return NULL;
-    return new_rtvinfo(po, rg, false,
+    return new_rtvinfo(state, rg, false,
                        ovf && value2 >= 0 && is_rtnonneg(v1->source));
 }
 
 DEFINEFN
 vinfo_t *
-bininstrmul(CompilerState *po, bool ovf, bool nonneg, vinfo_t *v1, vinfo_t *v2)
+bininstrmul(CompilerState *state, bool ovf, bool nonneg, vinfo_t *v1, vinfo_t *v2)
 {
     reg_t rg;
     BEGIN_CODE
@@ -673,14 +673,14 @@ bininstrmul(CompilerState *po, bool ovf, bool nonneg, vinfo_t *v1, vinfo_t *v2)
     COPY_IN_REG(v1, rg);              /* MOV rg, (v1) */
     IMUL_REG_FROM_RT(v2->source, rg); /* IMUL rg, (v2) */
     END_CODE
-    if (ovf && runtime_condition_f(po, CC_O))
+    if (ovf && runtime_condition_f(state, CC_O))
         return NULL; /* if overflow */
-    return new_rtvinfo(po, rg, false, nonneg);
+    return new_rtvinfo(state, rg, false, nonneg);
 }
 
 DEFINEFN
 vinfo_t *
-unaryinstrgrp(CompilerState *po, int group, bool ovf, bool nonneg, vinfo_t *v1)
+unaryinstrgrp(CompilerState *state, int group, bool ovf, bool nonneg, vinfo_t *v1)
 {
     reg_t rg;
     BEGIN_CODE
@@ -688,15 +688,15 @@ unaryinstrgrp(CompilerState *po, int group, bool ovf, bool nonneg, vinfo_t *v1)
     COPY_IN_REG(v1, rg);           /* MOV rg, (v1) */
     UNARY_INSTR_ON_REG(group, rg); /* XXX rg       */
     END_CODE
-    if (ovf && runtime_condition_f(po, CC_O))
+    if (ovf && runtime_condition_f(state, CC_O))
         return NULL; /* if overflow */
-    return new_rtvinfo(po, rg, false, nonneg);
+    return new_rtvinfo(state, rg, false, nonneg);
 }
 
 /* XXX assumes RAX is free to trash */
 DEFINEFN
 vinfo_t *
-unaryinstrabs(CompilerState *po, bool ovf, bool nonneg, vinfo_t *v1)
+unaryinstrabs(CompilerState *state, bool ovf, bool nonneg, vinfo_t *v1)
 {
     reg_t rg;
     BEGIN_CODE
@@ -709,7 +709,7 @@ unaryinstrabs(CompilerState *po, bool ovf, bool nonneg, vinfo_t *v1)
     }
     NEED_FREE_REG_COND(rg, (rg != REG_X64_RAX && rg != REG_X64_RDX &&
                             rg != getreg(v1->source)));
-    if (REG_NUMBER(po, REG_X64_RDX) != NULL) {
+    if (REG_NUMBER(state, REG_X64_RDX) != NULL) {
         MOV_R_R(rg, REG_X64_RDX);
     }
     /* ABS RAX */
@@ -717,15 +717,15 @@ unaryinstrabs(CompilerState *po, bool ovf, bool nonneg, vinfo_t *v1)
     ADD_R_R(REG_X64_RAX, REG_X64_RDX);
     XOR_R_R(REG_X64_RAX, REG_X64_RDX);
     /*     */
-    if (REG_NUMBER(po, REG_X64_RDX) != NULL) {
+    if (REG_NUMBER(state, REG_X64_RDX) != NULL) {
         MOV_R_R(REG_X64_RDX, rg);
     }
     MOV_R_R(rg, REG_X64_RAX);
     END_CODE
     /* if number is negative we overflowed */
-    if (ovf && runtime_condition_f(po, CC_S))
+    if (ovf && runtime_condition_f(state, CC_S))
         return NULL;
-    return new_rtvinfo(po, rg, false, nonneg);
+    return new_rtvinfo(state, rg, false, nonneg);
 }
 
 static const condition_code_t direct_results[16] = {
@@ -750,7 +750,7 @@ static const condition_code_t direct_results[16] = {
 
 DEFINEFN
 condition_code_t
-bint_cmp_i(CompilerState *po, int base_py_op, vinfo_t *rt1, long immed2)
+bint_cmp_i(CompilerState *state, int base_py_op, vinfo_t *rt1, long immed2)
 {
     BEGIN_CODE
     NEED_CC();
@@ -761,7 +761,7 @@ bint_cmp_i(CompilerState *po, int base_py_op, vinfo_t *rt1, long immed2)
 
 DEFINEFN
 condition_code_t
-bininstrcmp(CompilerState *po, int base_py_op, vinfo_t *v1, vinfo_t *v2)
+bininstrcmp(CompilerState *state, int base_py_op, vinfo_t *v1, vinfo_t *v2)
 {
     BEGIN_CODE
     NEED_CC();
@@ -773,7 +773,7 @@ bininstrcmp(CompilerState *po, int base_py_op, vinfo_t *v1, vinfo_t *v2)
 
 DEFINEFN
 vinfo_t *
-bininstrcond(CompilerState *po, condition_code_t cc, long immed_true,
+bininstrcond(CompilerState *state, condition_code_t cc, long immed_true,
              long immed_false)
 {
     reg_t rg;
@@ -784,31 +784,31 @@ bininstrcond(CompilerState *po, condition_code_t cc, long immed_true,
     LOAD_REG_FROM_IMMED(rg, immed_false);
     END_SHORT_JUMP(1);
     END_CODE
-    return new_rtvinfo(po, rg, false, immed_true >= 0 && immed_false >= 0);
+    return new_rtvinfo(state, rg, false, immed_true >= 0 && immed_false >= 0);
 }
 
 DEFINEFN
 vinfo_t *
-make_runtime_copy(CompilerState *po, vinfo_t *v)
+make_runtime_copy(CompilerState *state, vinfo_t *v)
 {
     reg_t rg;
-    if (!compute_vinfo(v, po))
+    if (!compute_vinfo(v, state))
         return NULL;
     BEGIN_CODE
     NEED_FREE_REG(rg);
     LOAD_REG_FROM(v->source, rg);
     END_CODE
-    return new_rtvinfo(po, rg, false, is_nonneg(v->source));
+    return new_rtvinfo(state, rg, false, is_nonneg(v->source));
 }
 
 #if 0
 DEFINEFN   -- unused --
-vinfo_t* integer_and_i(CompilerState* po, vinfo_t* v1, long value2)
+vinfo_t* integer_and_i(CompilerState* state, vinfo_t* v1, long value2)
      GENERIC_BINARY_INSTR_2(4, a & b,    /* AND */
 			    value2>=0 || is_rtnonneg(v1->source))
 #define GENERIC_BINARY_INSTR_2(group, c_code, nonneg)                   \
     {                                                                   \
-        if (!compute_vinfo(v1, po))                                     \
+        if (!compute_vinfo(v1, state))                                     \
             return NULL;                                                \
         if (is_compiletime(v1->source)) {                               \
             long a = CompileTime_Get(v1->source)->value;                \
@@ -823,19 +823,19 @@ vinfo_t* integer_and_i(CompilerState* po, vinfo_t* v1, long value2)
             COPY_IN_REG(v1, rg);                   /* MOV rg, (v1) */   \
             COMMON_INSTR_IMMED(group, rg, value2); /* XXX rg, value2 */ \
             END_CODE                                                    \
-            return new_rtvinfo(po, rg, false, nonneg);                  \
+            return new_rtvinfo(state, rg, false, nonneg);                  \
         }                                                               \
     }
 #endif
 
 #if 0
 DEFINEFN      (not used)
-vinfo_t* integer_seqindex(CompilerState* po, vinfo_t* vi, vinfo_t* vn, bool ovf)
+vinfo_t* integer_seqindex(CompilerState* state, vinfo_t* vi, vinfo_t* vn, bool ovf)
 {
   NonVirtualSource vns, vis;
-  vns = vinfo_compute(vn, po);
+  vns = vinfo_compute(vn, state);
   if (vns == SOURCE_ERROR) return NULL;
-  vis = vinfo_compute(vi, po);
+  vis = vinfo_compute(vi, state);
   if (vis == SOURCE_ERROR) return NULL;
   
   if (!is_compiletime(vis))
@@ -862,9 +862,9 @@ vinfo_t* integer_seqindex(CompilerState* po, vinfo_t* vi, vinfo_t* vn, bool ovf)
       COMMON_INSTR_FROM(0, rg, vns);
       END_CODE
 
-      if (ovf && runtime_condition_f(po, CC_NB))  /* if out of range */
+      if (ovf && runtime_condition_f(state, CC_NB))  /* if out of range */
         return NULL;
-      return new_rtvinfo(po, rg, false...);
+      return new_rtvinfo(state, rg, false...);
     }
   else
     {
@@ -878,8 +878,8 @@ vinfo_t* integer_seqindex(CompilerState* po, vinfo_t* vi, vinfo_t* vn, bool ovf)
         {
           /* test for out of range index -- more precisely, test that the
              length is not large enough for the known index */
-          condition_code_t cc = integer_cmp_i(po, vn, reqlength, Py_LE);
-          if (cc == CC_ERROR || runtime_condition_f(po, cc))
+          condition_code_t cc = integer_cmp_i(state, vn, reqlength, Py_LE);
+          if (cc == CC_ERROR || runtime_condition_f(state, cc))
             return NULL;
         }
       if (index >= 0)
@@ -888,7 +888,7 @@ vinfo_t* integer_seqindex(CompilerState* po, vinfo_t* vi, vinfo_t* vn, bool ovf)
           return vi;
         }
       else
-        return integer_add_i(po, vn, index...);
+        return integer_add_i(state, vn, index...);
     }
 }
 #endif /* 0 */

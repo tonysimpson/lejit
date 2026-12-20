@@ -112,45 +112,45 @@ PyCFunction Psyco_DefineModuleC(PyObject *module, char *meth_name,
 }
 
 DEFINEFN
-vinfo_t *Psyco_Meta1x(CompilerState *po, void *c_function, int flags,
+vinfo_t *Psyco_Meta1x(CompilerState *state, void *c_function, int flags,
                       const char *arguments, long a1) {
   void *psyco_fn = Psyco_Lookup(c_function);
   if (psyco_fn == NULL) {
-    return psyco_generic_call(po, c_function, flags, arguments, a1);
+    return psyco_generic_call(state, c_function, flags, arguments, a1);
   } else
-    return ((vinfo_t * (*)(CompilerState *, long))(psyco_fn))(po, a1);
+    return ((vinfo_t * (*)(CompilerState *, long))(psyco_fn))(state, a1);
 }
 
 DEFINEFN
-vinfo_t *Psyco_Meta2x(CompilerState *po, void *c_function, int flags,
+vinfo_t *Psyco_Meta2x(CompilerState *state, void *c_function, int flags,
                       const char *arguments, long a1, long a2) {
   void *psyco_fn = Psyco_Lookup(c_function);
   if (psyco_fn == NULL)
-    return psyco_generic_call(po, c_function, flags, arguments, a1, a2);
+    return psyco_generic_call(state, c_function, flags, arguments, a1, a2);
   else
-    return ((vinfo_t * (*)(CompilerState *, long, long))(psyco_fn))(po, a1, a2);
+    return ((vinfo_t * (*)(CompilerState *, long, long))(psyco_fn))(state, a1, a2);
 }
 
 DEFINEFN
-vinfo_t *Psyco_Meta3x(CompilerState *po, void *c_function, int flags,
+vinfo_t *Psyco_Meta3x(CompilerState *state, void *c_function, int flags,
                       const char *arguments, long a1, long a2, long a3) {
   void *psyco_fn = Psyco_Lookup(c_function);
   if (psyco_fn == NULL)
-    return psyco_generic_call(po, c_function, flags, arguments, a1, a2, a3);
+    return psyco_generic_call(state, c_function, flags, arguments, a1, a2, a3);
   else
-    return ((vinfo_t * (*)(CompilerState *, long, long, long))(psyco_fn))(po, a1,
+    return ((vinfo_t * (*)(CompilerState *, long, long, long))(psyco_fn))(state, a1,
                                                                         a2, a3);
 }
 
 DEFINEFN
-int psyco_pyobj_atcompiletime_mega(CompilerState *po, vinfo_t *vi,
+int psyco_pyobj_atcompiletime_mega(CompilerState *state, vinfo_t *vi,
                                    PyObject **out) {
-  if (!compute_vinfo(vi, po))
+  if (!compute_vinfo(vi, state))
     return -1;
   if (is_runtime(vi->source)) {
     if (vi->source & RunTime_Megamorphic)
       return 0;
-    PycException_Promote(po, vi, &psyco_nonfixed_pyobj_promotion_mega);
+    PycException_Promote(state, vi, &psyco_nonfixed_pyobj_promotion_mega);
     return -1;
   } else {
     source_known_t *sk = CompileTime_Get(vi->source);
@@ -164,17 +164,17 @@ int psyco_pyobj_atcompiletime_mega(CompilerState *po, vinfo_t *vi,
 /***   pyc_data_t                                            ***/
 
 DEFINEFN
-void pyc_data_build(CompilerState *po, PyObject *merge_points) {
+void pyc_data_build(CompilerState *state, PyObject *merge_points) {
   /* rebuild the data in the pyc_data_t */
   int i;
-  PyCodeObject *co = po->pr.co;
-  int stack_base = po->vlocals.count - co->co_stacksize;
-  for (i = stack_base; i < po->vlocals.count; i++)
-    if (po->vlocals.items[i] == NULL)
+  PyCodeObject *co = state->pr.co;
+  int stack_base = state->vlocals.count - co->co_stacksize;
+  for (i = stack_base; i < state->vlocals.count; i++)
+    if (state->vlocals.items[i] == NULL)
       break;
-  po->pr.stack_base = stack_base;
-  po->pr.stack_level = i - stack_base;
-  po->pr.merge_points = merge_points;
+  state->pr.stack_base = stack_base;
+  state->pr.stack_level = i - stack_base;
+  state->pr.merge_points = merge_points;
 }
 
 /*****************************************************************/
@@ -185,34 +185,34 @@ DEFINEVAR source_virtual_t EReturn;   /* 'return' statement */
 DEFINEVAR source_virtual_t EInline;   /* request to inline a function */
 
 DEFINEFN
-void PycException_SetString(CompilerState *po, PyObject *e, const char *text) {
+void PycException_SetString(CompilerState *state, PyObject *e, const char *text) {
   PyObject *s = PyUnicode_FromString(text);
   if (s == NULL)
     OUT_OF_MEMORY();
-  PycException_SetObject(po, e, s);
+  PycException_SetObject(state, e, s);
 }
 
 DEFINEFN
-void PycException_SetObject(CompilerState *po, PyObject *e, PyObject *v) {
+void PycException_SetObject(CompilerState *state, PyObject *e, PyObject *v) {
   PycException_Raise(
-      po, vinfo_new(CompileTime_New((long)e)),
+      state, vinfo_new(CompileTime_New((long)e)),
       vinfo_new(CompileTime_NewSk(sk_new((long)v, SkFlagPyObj))));
 }
 
 DEFINEFN
-void PycException_SetVInfo(CompilerState *po, PyObject *e, vinfo_t *v) {
-  PycException_Raise(po, vinfo_new(CompileTime_New((long)e)), v);
+void PycException_SetVInfo(CompilerState *state, PyObject *e, vinfo_t *v) {
+  PycException_Raise(state, vinfo_new(CompileTime_New((long)e)), v);
 }
 
 DEFINEFN
-void PycException_Promote(CompilerState *po, vinfo_t *vi,
+void PycException_Promote(CompilerState *state, vinfo_t *vi,
                           c_promotion_t *promotion) {
   vinfo_incref(vi);
-  PycException_Raise(po, vinfo_new(VirtualTime_New(&promotion->header)), vi);
+  PycException_Raise(state, vinfo_new(VirtualTime_New(&promotion->header)), vi);
 }
 
 DEFINEFN
-void PycException_SetFormat(CompilerState *po, PyObject *e, const char *fmt,
+void PycException_SetFormat(CompilerState *state, PyObject *e, const char *fmt,
                             ...) {
   PyObject *s;
   va_list vargs;
@@ -223,50 +223,50 @@ void PycException_SetFormat(CompilerState *po, PyObject *e, const char *fmt,
 
   if (s == NULL)
     OUT_OF_MEMORY();
-  PycException_SetObject(po, e, s);
+  PycException_SetObject(state, e, s);
 }
 
 DEFINEFN
-vinfo_t *PycException_Matches(CompilerState *po, PyObject *e) {
+vinfo_t *PycException_Matches(CompilerState *state, PyObject *e) {
   vinfo_t *result;
-  if (PycException_Is(po, &ERtPython)) {
+  if (PycException_Is(state, &ERtPython)) {
     /* Exception raised by Python, emit a call to
        PyErr_ExceptionMatches() */
-    result = psyco_generic_call(po, PyErr_ExceptionMatches, CfReturnTypeInt,
+    result = psyco_generic_call(state, PyErr_ExceptionMatches, CfReturnTypeInt,
                                 "l", (long)e);
-  } else if (PycException_IsPython(po)) {
+  } else if (PycException_IsPython(state)) {
     /* Exception virtually set, that is, present in the CompilerState
        but not actually set at run-time by Python's PyErr_SetXxx */
     result =
-        psyco_generic_call(po, PyErr_GivenExceptionMatches,
-                           CfPure | CfReturnTypeInt, "vl", po->pr.exc, (long)e);
+        psyco_generic_call(state, PyErr_GivenExceptionMatches,
+                           CfPure | CfReturnTypeInt, "vl", state->pr.exc, (long)e);
   } else { /* pseudo exceptions don't match real Python ones */
     result = psyco_vi_Zero();
   }
   return result;
 }
 
-PSY_INLINE void clear_pseudo_exception(CompilerState *po) {
-  extra_assert(PycException_Occurred(po));
-  if (po->pr.val != NULL) {
-    vinfo_decref(po->pr.val, po);
-    po->pr.val = NULL;
+PSY_INLINE void clear_pseudo_exception(CompilerState *state) {
+  extra_assert(PycException_Occurred(state));
+  if (state->pr.val != NULL) {
+    vinfo_decref(state->pr.val, state);
+    state->pr.val = NULL;
   }
-  vinfo_decref(po->pr.exc, po);
-  po->pr.exc = NULL;
+  vinfo_decref(state->pr.exc, state);
+  state->pr.exc = NULL;
 }
 
 DEFINEFN
-void PycException_Clear(CompilerState *po) {
-  if (PycException_Is(po, &ERtPython)) {
+void PycException_Clear(CompilerState *state) {
+  if (PycException_Is(state, &ERtPython)) {
     /* Clear the Python exception set at run-time */
-    psyco_generic_call(po, PyErr_Clear, CfNoReturnValue, "");
+    psyco_generic_call(state, PyErr_Clear, CfNoReturnValue, "");
   }
-  clear_pseudo_exception(po);
+  clear_pseudo_exception(state);
 }
 
 DEFINEFN
-void psyco_virtualize_exception(CompilerState *po) {
+void psyco_virtualize_exception(CompilerState *state) {
   /* fetch a Python exception set at compile-time (that is, now)
      and turn into a pseudo-exception (typically to be re-raised
      at run-time). Only its class and arguments are kept, so that
@@ -276,19 +276,19 @@ void psyco_virtualize_exception(CompilerState *po) {
   extra_assert(raised != NULL);
 
   args = PyException_GetArgs(raised);
-  PycException_SetObject(po, (PyObject *)Py_TYPE(raised), args);
+  PycException_SetObject(state, (PyObject *)Py_TYPE(raised), args);
   Py_DECREF(raised);
 }
 
 /* If the current Python exception is virtual, raise it for real */
-static bool raise_virtual_exception(CompilerState *po) {
-  if (!PycException_Is(po, &ERtPython)) {
-    if (psyco_generic_call(po, PyErr_SetObject, CfNoReturnValue,
-                           po->pr.val == NULL ? "vl" : "vv", po->pr.exc,
-                           po->pr.val) == NULL)
+static bool raise_virtual_exception(CompilerState *state) {
+  if (!PycException_Is(state, &ERtPython)) {
+    if (psyco_generic_call(state, PyErr_SetObject, CfNoReturnValue,
+                           state->pr.val == NULL ? "vl" : "vv", state->pr.exc,
+                           state->pr.val) == NULL)
       return false;
-    clear_pseudo_exception(po);
-    PycException_Raise(po, vinfo_new(VirtualTime_New(&ERtPython)), NULL);
+    clear_pseudo_exception(state);
+    PycException_Raise(state, vinfo_new(VirtualTime_New(&ERtPython)), NULL);
   }
   return true;
 }
@@ -309,10 +309,10 @@ static void cimpl_add_traceback(PyCodeObject *code, PyObject *globals,
 }
 
 /* record a traceback entry for the current Python exception */
-PSY_INLINE void PsycoTraceBack_Here(CompilerState *po, int lasti) {
-  if (raise_virtual_exception(po))
-    psyco_generic_call(po, cimpl_add_traceback, CfNoReturnValue, "lvl",
-                       (long)po->pr.co, LOC_GLOBALS, (long)lasti);
+PSY_INLINE void PsycoTraceBack_Here(CompilerState *state, int lasti) {
+  if (raise_virtual_exception(state))
+    psyco_generic_call(state, cimpl_add_traceback, CfNoReturnValue, "lvl",
+                       (long)state->pr.co, LOC_GLOBALS, (long)lasti);
 }
 
 /***************************************************************/
@@ -355,23 +355,23 @@ void psyco_pycompiler_init(void) {
 /***************************************************************/
 
 #define CHKSTACK(n)                                                            \
-  extra_assert(0 <= po->pr.stack_level + (n) &&                                \
-               po->pr.stack_base + po->pr.stack_level + (n) <                  \
-                   po->vlocals.count)
+  extra_assert(0 <= state->pr.stack_level + (n) &&                                \
+               state->pr.stack_base + state->pr.stack_level + (n) <                  \
+                   state->vlocals.count)
 
-#define PUSH(v) (CHKSTACK(0), stack_a[po->pr.stack_level++] = v)
+#define PUSH(v) (CHKSTACK(0), stack_a[state->pr.stack_level++] = v)
 #define POP(targ) do {                                          \
   CHKSTACK(-1);                                                 \
-  targ = stack_a[--po->pr.stack_level];                         \
-  stack_a[po->pr.stack_level] = NULL;                           \
+  targ = stack_a[--state->pr.stack_level];                         \
+  stack_a[state->pr.stack_level] = NULL;                           \
 } while(0)
-#define NTOP(n) (CHKSTACK(-(n)), stack_a[po->pr.stack_level - (n)])
+#define NTOP(n) (CHKSTACK(-(n)), stack_a[state->pr.stack_level - (n)])
 #define TOP() NTOP(1)
 #define POP_DECREF()                                                           \
   do {                                                                         \
     vinfo_t *v1;                                                               \
     POP(v1);                                                                   \
-    vinfo_decref(v1, po);                                                      \
+    vinfo_decref(v1, state);                                                      \
   } while (0)
 
 /*#define GETCODEOBJ()    ((PyCodeObject*)(KNOWN_SOURCE(LOC_CODE)->value))*/
@@ -381,28 +381,28 @@ void psyco_pycompiler_init(void) {
 #define GETLOCAL(i) (LOC_LOCALS_PLUS[i])
 #define SETLOCAL(i, v)                                                         \
   do {                                                                         \
-    vinfo_decref(GETLOCAL(i), po);                                             \
+    vinfo_decref(GETLOCAL(i), state);                                             \
     GETLOCAL(i) = v;                                                           \
   } while (0)
 
-#define STACK_POINTER() (stack_a + po->pr.stack_level)
+#define STACK_POINTER() (stack_a + state->pr.stack_level)
 #define INSTR_OFFSET() (next_instr)
-#define STACK_LEVEL() (po->pr.stack_level)
+#define STACK_LEVEL() (state->pr.stack_level)
 
-#define SAVE_NEXT_INSTR(nextinstr1) (po->pr.next_instr = (nextinstr1))
+#define SAVE_NEXT_INSTR(nextinstr1) (state->pr.next_instr = (nextinstr1))
 
 /***************************************************************/
  /***   LOAD_GLOBAL tricks                                    ***/
 
 
-static void mark_varying(CompilerState* po, PyObject* key)
+static void mark_varying(CompilerState* state, PyObject* key)
 {
-        if (po->pr.changing_globals == NULL) {
-                po->pr.changing_globals = PyDict_New();
-                if (po->pr.changing_globals == NULL)
+        if (state->pr.changing_globals == NULL) {
+                state->pr.changing_globals = PyDict_New();
+                if (state->pr.changing_globals == NULL)
                         OUT_OF_MEMORY();
         }
-        if (PyDict_SetItem(po->pr.changing_globals, key, Py_True))
+        if (PyDict_SetItem(state->pr.changing_globals, key, Py_True))
                 OUT_OF_MEMORY();
 }
 
@@ -597,70 +597,70 @@ static vinfo_t *(*const binary_ops[])(CompilerState *, vinfo_t *, vinfo_t *) = {
 /***                         Main loop                         ***/
 /***************************************************************/
 
-static code_t *exit_function(CompilerState *po) {
+static code_t *exit_function(CompilerState *state) {
   vinfo_t **locals_plus;
   vinfo_t **pp;
   Source retsource;
-  extra_assert(!po->pr.is_inlining);
+  extra_assert(!state->pr.is_inlining);
 
   /* clear the stack and the locals */
   locals_plus = LOC_LOCALS_PLUS;
-  for (pp = po->vlocals.items + po->vlocals.count; --pp >= locals_plus;)
+  for (pp = state->vlocals.items + state->vlocals.count; --pp >= locals_plus;)
     if (*pp != NULL) {
-      vinfo_decref(*pp, po);
+      vinfo_decref(*pp, state);
       *pp = NULL;
     }
 
-  if (PycException_Is(po, &EReturn)) {
+  if (PycException_Is(state, &EReturn)) {
     /* load the return value */
-    vinfo_t *retval = po->pr.val;
+    vinfo_t *retval = state->pr.val;
     extra_assert(retval != NULL);
-    if (!compute_vinfo(retval, po))
+    if (!compute_vinfo(retval, state))
       return NULL;
     /* return a new reference */
-    consume_reference(po, retval);
+    consume_reference(state, retval);
     if (retval->array->count > 0) {
-      array_delete(retval->array, po);
+      array_delete(retval->array, state);
       retval->array = NullArray;
     }
     retsource = retval->source;
   } else {
-    if (!raise_virtual_exception(po))
+    if (!raise_virtual_exception(state))
       return NULL;
-    clear_pseudo_exception(po);
+    clear_pseudo_exception(state);
     sk_incref(&psyco_skZero);
     retsource = CompileTime_NewSk(&psyco_skZero); /*to return NULL */
   }
 
-  return psyco_finish_return(po, retsource);
+  return psyco_finish_return(state, retsource);
 }
 
 /***************************************************************/
 /***   the main loop of the interpreter/compiler.            ***/
 
 /* psyco_pycompiler_mainloop() compiles the function,
-   writing function entry and exit points if needed, and destroys 'po' when
+   writing function entry and exit points if needed, and destroys 'state' when
    it is done */
 /* When a conditional jump jumps. True and False are tested by pointer, as the
    value is always a bool. */
-static condition_code_t jump_condition(CompilerState *po, int opcode,
+static condition_code_t jump_condition(CompilerState *state, int opcode,
                                        vinfo_t *value) {
   switch (opcode) {
   case POP_JUMP_IF_FALSE:
-    return integer_cmp_i(po, value, (long)Py_False, Py_EQ);
+    return integer_cmp_i(state, value, (long)Py_False, Py_EQ);
   case POP_JUMP_IF_TRUE:
-    return integer_cmp_i(po, value, (long)Py_True, Py_EQ);
+    return integer_cmp_i(state, value, (long)Py_True, Py_EQ);
   case POP_JUMP_IF_NONE:
-    return integer_cmp_i(po, value, (long)Py_None, Py_EQ);
+    return integer_cmp_i(state, value, (long)Py_None, Py_EQ);
   default: /* POP_JUMP_IF_NOT_NONE */
-    return integer_cmp_i(po, value, (long)Py_None, Py_NE);
+    return integer_cmp_i(state, value, (long)Py_None, Py_NE);
   }
 }
 
 DEFINEFN
-code_t *psyco_pycompiler_mainloop(CompilerState *po) {
+code_t *psyco_pycompiler_mainloop(CompilerState *state) {
   /* 'stack_a' is the Python stack base pointer */
-  vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
+  vinfo_t **stack_a = state->vlocals.items + state->pr.stack_base;
   instruction_t instr;
   code_t *code1;
   int saved_rec_limit;
@@ -673,27 +673,27 @@ code_t *psyco_pycompiler_mainloop(CompilerState *po) {
   saved_rec_limit = Py_GetRecursionLimit();
   Py_SetRecursionLimit(saved_rec_limit + 50);
 
-  if (po->pr.next_instr < -1) {
+  if (state->pr.next_instr < -1) {
     /* there is a pending POP operation to be done */
     POP_DECREF();
-    po->pr.next_instr &= ~NEXT_INSTR_POP;
+    state->pr.next_instr &= ~NEXT_INSTR_POP;
   }
 
   while (1) {
     /* 'co' is the code object we are interpreting/compiling */
-    PyCodeObject *co = po->pr.co;
+    PyCodeObject *co = state->pr.co;
     const unsigned char *bytecode = get_bytecode(co);
     condition_code_t cc;
     /* 'next_instr' is the position in the byte-code of the next instr */
-    int next_instr = po->pr.next_instr;
+    int next_instr = state->pr.next_instr;
     mergepoint_t *mp =
-        psyco_next_merge_point(po->pr.merge_points, next_instr + 1);
+        psyco_next_merge_point(state->pr.merge_points, next_instr + 1);
 
     /* main loop */
     while (1) {
 
-      extra_assert(!PycException_Occurred(po));
-      psyco_assert_coherent(po); /* this test is expensive */
+      extra_assert(!PycException_Occurred(state));
+      psyco_assert_coherent(state); /* this test is expensive */
 
       /* are we potentially running out of stack space? */
       CHECK_STACK_SPACE();
@@ -747,7 +747,7 @@ code_t *psyco_pycompiler_mainloop(CompilerState *po) {
       }
 
       case UNARY_NEGATIVE: {
-        vinfo_t *result = PsycoNumber_Negative(po, TOP());
+        vinfo_t *result = PsycoNumber_Negative(state, TOP());
         if (result == NULL)
           break;
         POP_DECREF();
@@ -756,9 +756,9 @@ code_t *psyco_pycompiler_mainloop(CompilerState *po) {
       }
 
       case TO_BOOL: {
-        if (Psyco_NeedType(po, TOP()) == NULL)
+        if (Psyco_NeedType(state, TOP()) == NULL)
           break;
-        vinfo_t *result = PsycoBool_FromObject(po, TOP());
+        vinfo_t *result = PsycoBool_FromObject(state, TOP());
         if (result == NULL)
           break;
         POP_DECREF();
@@ -768,17 +768,17 @@ code_t *psyco_pycompiler_mainloop(CompilerState *po) {
 
       case UNARY_NOT: {
         /* the value is always a bool */
-        cc = integer_cmp_i(po, TOP(), (long)Py_False, Py_EQ);
+        cc = integer_cmp_i(state, TOP(), (long)Py_False, Py_EQ);
         if (cc == CC_ERROR)
           break;
-        vinfo_t *result = PsycoBool_FromCondition(po, cc);
+        vinfo_t *result = PsycoBool_FromCondition(state, cc);
         POP_DECREF();
         PUSH(result);
         goto fine;
       }
 
       case UNARY_INVERT: {
-        vinfo_t *result = PsycoNumber_Invert(po, TOP());
+        vinfo_t *result = PsycoNumber_Invert(state, TOP());
         if (result == NULL)
           break;
         POP_DECREF();
@@ -789,7 +789,7 @@ code_t *psyco_pycompiler_mainloop(CompilerState *po) {
       case BINARY_OP: {
         vinfo_t *left = NTOP(2);
         vinfo_t *right = NTOP(1);
-        vinfo_t *result = binary_ops[instr.oparg](po, left, right);
+        vinfo_t *result = binary_ops[instr.oparg](state, left, right);
         if (result == NULL)
           break;
         POP_DECREF();
@@ -801,7 +801,7 @@ code_t *psyco_pycompiler_mainloop(CompilerState *po) {
       case LIST_APPEND: {
         vinfo_t *item = NTOP(1);
         vinfo_t *list = NTOP(1 + instr.oparg);
-        if (!PsycoList_Append(po, list, item))
+        if (!PsycoList_Append(state, list, item))
           break;
         POP_DECREF();
         goto fine;
@@ -811,7 +811,7 @@ code_t *psyco_pycompiler_mainloop(CompilerState *po) {
         vinfo_t *key = NTOP(1);
         vinfo_t *container = NTOP(2);
         vinfo_t *value = NTOP(3);
-        if (!PsycoObject_SetItem(po, container, key, value))
+        if (!PsycoObject_SetItem(state, container, key, value))
           break;
         POP_DECREF();
         POP_DECREF();
@@ -822,7 +822,7 @@ code_t *psyco_pycompiler_mainloop(CompilerState *po) {
       case DELETE_SUBSCR: {
         vinfo_t *key = NTOP(1);
         vinfo_t *container = NTOP(2);
-        if (!PsycoObject_SetItem(po, container, key, NULL))
+        if (!PsycoObject_SetItem(state, container, key, NULL))
           break;
         POP_DECREF();
         POP_DECREF();
@@ -832,19 +832,19 @@ code_t *psyco_pycompiler_mainloop(CompilerState *po) {
       case RAISE_VARARGS:
         switch (instr.oparg) {
         case 0:
-          psyco_generic_call(po, cimpl_reraise, CfPyErrAlways, "lvl", (long)co,
-                             LOC_GLOBALS, (long)po->pr.next_instr);
+          psyco_generic_call(state, cimpl_reraise, CfPyErrAlways, "lvl", (long)co,
+                             LOC_GLOBALS, (long)state->pr.next_instr);
           break;
         case 1:
-          psyco_generic_call(po, cimpl_raise, CfPyErrAlways, "vl", NTOP(1),
+          psyco_generic_call(state, cimpl_raise, CfPyErrAlways, "vl", NTOP(1),
                              NULL);
           break;
         case 2:
-          psyco_generic_call(po, cimpl_raise, CfPyErrAlways, "vv", NTOP(2),
+          psyco_generic_call(state, cimpl_raise, CfPyErrAlways, "vv", NTOP(2),
                              NTOP(1));
           break;
         default:
-          PycException_SetString(po, PyExc_SystemError,
+          PycException_SetString(state, PyExc_SystemError,
                                  "bad RAISE_VARARGS oparg");
         }
         break;
@@ -852,7 +852,7 @@ code_t *psyco_pycompiler_mainloop(CompilerState *po) {
       case RETURN_VALUE: {
         vinfo_t *value;
         POP(value);
-        PycException_Raise(po, vinfo_new(VirtualTime_New(&EReturn)), value);
+        PycException_Raise(state, vinfo_new(VirtualTime_New(&EReturn)), value);
         break;
       }
 
@@ -865,7 +865,7 @@ code_t *psyco_pycompiler_mainloop(CompilerState *po) {
         int i;
         void *cimpl_unpack;
         vinfo_t *sequence = TOP();
-        PyTypeObject *type = Psyco_NeedType(po, sequence);
+        PyTypeObject *type = Psyco_NeedType(state, sequence);
         if (type == NULL)
           break;
 
@@ -880,20 +880,20 @@ code_t *psyco_pycompiler_mainloop(CompilerState *po) {
                load the size, compare it with oparg,
                and if they match proceed by loading the
                tuple item by item into the stack. */
-            vinfo_t *size = psyco_get_const(po, sequence, FIX_size);
+            vinfo_t *size = psyco_get_const(state, sequence, FIX_size);
             if (size == NULL)
               break;
 
             /* check the size */
-            cc = integer_cmp_i(po, size, instr.oparg, Py_NE);
+            cc = integer_cmp_i(state, size, instr.oparg, Py_NE);
             if (cc == CC_ERROR)
               break;
-            if (runtime_condition_f(po, cc))
+            if (runtime_condition_f(state, cc))
               goto unpack; /* raises the error */
 
             /* make sure the tuple data is loaded */
             for (i = instr.oparg; i--;) {
-              if (psyco_get_nth_const(po, sequence, TUPLE_ob_item, i) == NULL)
+              if (psyco_get_nth_const(state, sequence, TUPLE_ob_item, i) == NULL)
                 break;
             }
             if (i >= 0)
@@ -907,9 +907,9 @@ code_t *psyco_pycompiler_mainloop(CompilerState *po) {
             PUSH(item);
             /* in case the tuple is freed while its items
                are still in use: */
-            need_reference(po, item);
+            need_reference(state, item);
           }
-          vinfo_decref(sequence, po);
+          vinfo_decref(sequence, state);
           goto fine;
         }
 
@@ -918,7 +918,7 @@ code_t *psyco_pycompiler_mainloop(CompilerState *po) {
 
       unpack: {
           vinfo_array_t *array = array_new(instr.oparg);
-          if (!psyco_generic_call(po, cimpl_unpack, CfCommonIntZeroOk, "vlA",
+          if (!psyco_generic_call(state, cimpl_unpack, CfCommonIntZeroOk, "vlA",
                                   sequence, instr.oparg, array)) {
             array_release(array);
             break;
@@ -937,8 +937,8 @@ code_t *psyco_pycompiler_mainloop(CompilerState *po) {
         bool ok;
         vinfo_t *name =
             vinfo_new(CompileTime_New(((long)GETNAMEV(instr.oparg))));
-        ok = PsycoObject_SetAttr(po, object, name, value);
-        vinfo_decref(name, po);
+        ok = PsycoObject_SetAttr(state, object, name, value);
+        vinfo_decref(name, state);
         if (!ok)
           break;
         POP_DECREF();
@@ -950,8 +950,8 @@ code_t *psyco_pycompiler_mainloop(CompilerState *po) {
         bool ok;
         vinfo_t *name =
             vinfo_new(CompileTime_New(((long)GETNAMEV(instr.oparg))));
-        ok = PsycoObject_SetAttr(po, TOP(), name, NULL);
-        vinfo_decref(name, po);
+        ok = PsycoObject_SetAttr(state, TOP(), name, NULL);
+        vinfo_decref(name, state);
         if (!ok)
           break;
         POP_DECREF();
@@ -965,8 +965,8 @@ code_t *psyco_pycompiler_mainloop(CompilerState *po) {
         /* fall through */
       case STORE_GLOBAL: {
         PyObject *name = GETNAMEV(instr.oparg);
-        mark_varying(po, name);
-        if (!psyco_generic_call(po, PyDict_SetItem, CfCommonIntZeroOk, "vlv",
+        mark_varying(state, name);
+        if (!psyco_generic_call(state, PyDict_SetItem, CfCommonIntZeroOk, "vlv",
                                 LOC_GLOBALS, name, TOP()))
           break;
         POP_DECREF();
@@ -980,11 +980,11 @@ code_t *psyco_pycompiler_mainloop(CompilerState *po) {
         /* fall through */
       case DELETE_GLOBAL: {
         PyObject *name = GETNAMEV(instr.oparg);
-        mark_varying(po, name);
-        if (runtime_NON_NULL_f(po, psyco_generic_call(po, PyDict_DelItem,
+        mark_varying(state, name);
+        if (runtime_NON_NULL_f(state, psyco_generic_call(state, PyDict_DelItem,
                                                       CfReturnTypeInt, "vl",
                                                       LOC_GLOBALS, name))) {
-          PycException_SetFormat(po, PyExc_NameError, GLOBAL_NAME_ERROR_MSG,
+          PycException_SetFormat(state, PyExc_NameError, GLOBAL_NAME_ERROR_MSG,
                                  PyUnicode_AsUTF8(name));
           break;
         }
@@ -1036,7 +1036,7 @@ code_t *psyco_pycompiler_mainloop(CompilerState *po) {
           shadowing of global variables, I think? */
 
         /* else { Globals dict is unknown at compile-time } */
-        value = psyco_generic_call(po, cimpl_load_global,
+        value = psyco_generic_call(state, cimpl_load_global,
                                    CfCommonNewRefPyObject, "vl", LOC_GLOBALS,
                                    name);
         if (value == NULL)
@@ -1055,7 +1055,7 @@ code_t *psyco_pycompiler_mainloop(CompilerState *po) {
         if (psyco_knowntobe(value, 0)) {
           PyObject *name =
               PyTuple_GET_ITEM(co->co_localsplusnames, instr.oparg);
-          PycException_SetFormat(po, PyExc_UnboundLocalError,
+          PycException_SetFormat(state, PyExc_UnboundLocalError,
                                  UNBOUNDLOCAL_ERROR_MSG,
                                  PyUnicode_AsUTF8(name));
           break;
@@ -1112,7 +1112,7 @@ code_t *psyco_pycompiler_mainloop(CompilerState *po) {
         if (psyco_knowntobe(value, 0)) {
           PyObject *name =
               PyTuple_GET_ITEM(co->co_localsplusnames, instr.oparg);
-          PycException_SetFormat(po, PyExc_UnboundLocalError,
+          PycException_SetFormat(state, PyExc_UnboundLocalError,
                                  UNBOUNDLOCAL_ERROR_MSG,
                                  PyUnicode_AsUTF8(name));
           break;
@@ -1133,7 +1133,7 @@ code_t *psyco_pycompiler_mainloop(CompilerState *po) {
 
       case BUILD_LIST: {
         vinfo_t *list =
-            PsycoList_New(po, instr.oparg, STACK_POINTER() - instr.oparg);
+            PsycoList_New(state, instr.oparg, STACK_POINTER() - instr.oparg);
         if (list == NULL)
           break;
         while (instr.oparg--)
@@ -1145,7 +1145,7 @@ code_t *psyco_pycompiler_mainloop(CompilerState *po) {
       case BUILD_MAP: {
         int i;
         int stack_items = 2 * instr.oparg; /* keys and values */
-        vinfo_t *dict = PsycoDict_FromPairs(po, instr.oparg,
+        vinfo_t *dict = PsycoDict_FromPairs(state, instr.oparg,
                                             STACK_POINTER() - stack_items);
         if (dict == NULL)
           break;
@@ -1159,7 +1159,7 @@ code_t *psyco_pycompiler_mainloop(CompilerState *po) {
         vinfo_t *key = NTOP(1);
         vinfo_t *value = NTOP(2);
         vinfo_t *dict = NTOP(2 + instr.oparg);
-        if (!PsycoDict_SetItem(po, dict, key, value))
+        if (!PsycoDict_SetItem(state, dict, key, value))
           break;
         POP_DECREF();
         POP_DECREF();
@@ -1169,8 +1169,8 @@ code_t *psyco_pycompiler_mainloop(CompilerState *po) {
       case LOAD_ATTR: {
         vinfo_t *name =
             vinfo_new(CompileTime_New(((long)GETNAMEV(instr.oparg))));
-        vinfo_t *value = PsycoObject_GetAttr(po, TOP(), name);
-        vinfo_decref(name, po);
+        vinfo_t *value = PsycoObject_GetAttr(state, TOP(), name);
+        vinfo_decref(name, state);
         if (value == NULL)
           break;
         POP_DECREF();
@@ -1180,13 +1180,13 @@ code_t *psyco_pycompiler_mainloop(CompilerState *po) {
 
       case COMPARE_OP: {
         int op = instr.oparg >> COMPARE_OP_SHIFT;
-        vinfo_t *result = PsycoObject_RichCompare(po, NTOP(2), NTOP(1), op);
+        vinfo_t *result = PsycoObject_RichCompare(state, NTOP(2), NTOP(1), op);
         if (result == NULL)
           break;
         if (instr.oparg & COMPARE_OP_TO_BOOL) {
           vinfo_t *compared = result;
-          result = PsycoBool_FromObject(po, compared);
-          vinfo_decref(compared, po);
+          result = PsycoBool_FromObject(state, compared);
+          vinfo_decref(compared, state);
           if (result == NULL)
             break;
         }
@@ -1198,10 +1198,10 @@ code_t *psyco_pycompiler_mainloop(CompilerState *po) {
 
       case IS_OP: {
         int op = instr.oparg ? Py_NE : Py_EQ;
-        cc = integer_cmp(po, NTOP(2), NTOP(1), op);
+        cc = integer_cmp(state, NTOP(2), NTOP(1), op);
         if (cc == CC_ERROR)
           break;
-        vinfo_t *result = PsycoBool_FromCondition(po, cc);
+        vinfo_t *result = PsycoBool_FromCondition(state, cc);
         POP_DECREF();
         POP_DECREF();
         PUSH(result);
@@ -1209,13 +1209,13 @@ code_t *psyco_pycompiler_mainloop(CompilerState *po) {
       }
 
       case CONTAINS_OP: {
-        cc = integer_NON_NULL(po,
-                              PsycoSequence_Contains(po, NTOP(1), NTOP(2)));
+        cc = integer_NON_NULL(state,
+                              PsycoSequence_Contains(state, NTOP(1), NTOP(2)));
         if (cc == CC_ERROR)
           break;
         if (instr.oparg) /* not in */
           cc = INVERT_CC(cc);
-        vinfo_t *result = PsycoBool_FromCondition(po, cc);
+        vinfo_t *result = PsycoBool_FromCondition(state, cc);
         POP_DECREF();
         POP_DECREF();
         PUSH(result);
@@ -1227,7 +1227,7 @@ code_t *psyco_pycompiler_mainloop(CompilerState *po) {
         vinfo_t *fromlist = NTOP(1);
         vinfo_t *level = NTOP(2);
         vinfo_t *module = psyco_generic_call(
-            po, cimpl_import_name, CfCommonNewRefPyObject, "vlvv", LOC_GLOBALS,
+            state, cimpl_import_name, CfCommonNewRefPyObject, "vlvv", LOC_GLOBALS,
             name, fromlist, level);
         if (module == NULL)
           break;
@@ -1240,16 +1240,16 @@ code_t *psyco_pycompiler_mainloop(CompilerState *po) {
       case IMPORT_FROM: {
         PyObject *name = GETNAMEV(instr.oparg);
         vinfo_t *vname = vinfo_new(CompileTime_New(((long)name)));
-        vinfo_t *value = PsycoObject_GetAttr(po, TOP(), vname);
-        vinfo_decref(vname, po);
+        vinfo_t *value = PsycoObject_GetAttr(state, TOP(), vname);
+        vinfo_decref(vname, state);
         if (value == NULL) {
           vinfo_t *matches;
-          extra_assert(PycException_Occurred(po));
+          extra_assert(PycException_Occurred(state));
 
           /* catch PyExc_AttributeError */
-          matches = PycException_Matches(po, PyExc_AttributeError);
-          if (runtime_NON_NULL_t(po, matches) == true) {
-            PycException_SetFormat(po, PyExc_ImportError,
+          matches = PycException_Matches(state, PyExc_AttributeError);
+          if (runtime_NON_NULL_t(state, matches) == true) {
+            PycException_SetFormat(state, PyExc_ImportError,
                                    "cannot import name %.230s",
                                    PyUnicode_AsUTF8(name));
           }
@@ -1260,14 +1260,14 @@ code_t *psyco_pycompiler_mainloop(CompilerState *po) {
       }
 
       case JUMP_BACKWARD:
-        if (runtime_condition_f(po, eval_breaker_is_set(po)) &&
-            psyco_generic_call(po, cimpl_handle_pending, CfCommonIntZeroOk,
+        if (runtime_condition_f(state, eval_breaker_is_set(state)) &&
+            psyco_generic_call(state, cimpl_handle_pending, CfCommonIntZeroOk,
                                "") == NULL)
           break;
         /* fall through */
       case JUMP_FORWARD:
         next_instr = jump_target(instr);
-        mp = psyco_next_merge_point(po->pr.merge_points, next_instr);
+        mp = psyco_next_merge_point(state->pr.merge_points, next_instr);
         goto fine;
 
       case POP_JUMP_IF_FALSE:
@@ -1278,7 +1278,7 @@ code_t *psyco_pycompiler_mainloop(CompilerState *po) {
            interpreter's, because we generally do not know the
            value being tested. So we must be prepared to
            have to compile the two possible paths. */
-        cc = jump_condition(po, instr.opcode, TOP());
+        cc = jump_condition(state, instr.opcode, TOP());
         if (cc == CC_ERROR)
           break;
         if ((int)cc < CC_TOTAL) {
@@ -1289,13 +1289,13 @@ code_t *psyco_pycompiler_mainloop(CompilerState *po) {
           next_instr |= NEXT_INSTR_POP;
           SAVE_NEXT_INSTR(next_instr);
           psyco_compile_cond(
-              po, psyco_exact_merge_point(po->pr.merge_points, next_instr), cc);
+              state, psyco_exact_merge_point(state->pr.merge_points, next_instr), cc);
           next_instr = current_instr;
         } else if (cc == CC_ALWAYS_TRUE) {
           next_instr = jump_target(instr); /* always jump */
           /* this is the case where we jump */
           POP_DECREF();
-          mp = psyco_next_merge_point(po->pr.merge_points, next_instr);
+          mp = psyco_next_merge_point(state->pr.merge_points, next_instr);
           goto fine;
         } else
           ; /* never jump */
@@ -1304,7 +1304,7 @@ code_t *psyco_pycompiler_mainloop(CompilerState *po) {
         goto fine;
 
       case GET_ITER: {
-        vinfo_t *iterator = PsycoObject_GetIter(po, TOP());
+        vinfo_t *iterator = PsycoObject_GetIter(state, TOP());
         if (iterator == NULL)
           break;
         POP_DECREF();
@@ -1313,22 +1313,22 @@ code_t *psyco_pycompiler_mainloop(CompilerState *po) {
       }
 
       case FOR_ITER: {
-        vinfo_t *item = PsycoIter_Next(po, TOP());
+        vinfo_t *item = PsycoIter_Next(state, TOP());
         if (item != NULL) {
           /* iterator not exhausted */
           PUSH(item);
         } else {
           vinfo_t *matches;
-          extra_assert(PycException_Occurred(po));
+          extra_assert(PycException_Occurred(state));
 
           /* catch PyExc_StopIteration */
-          matches = PycException_Matches(po, PyExc_StopIteration);
-          if (runtime_NON_NULL_t(po, matches) == true) {
+          matches = PycException_Matches(state, PyExc_StopIteration);
+          if (runtime_NON_NULL_t(state, matches) == true) {
             /* iterator ended normally */
-            PycException_Clear(po);
+            PycException_Clear(state);
             POP_DECREF();
             next_instr = jump_target(instr);
-            mp = psyco_next_merge_point(po->pr.merge_points, next_instr);
+            mp = psyco_next_merge_point(state->pr.merge_points, next_instr);
           } else
             break; /* any other exception, or error in
                       runtime_NON_NULL_t() */
@@ -1355,9 +1355,9 @@ code_t *psyco_pycompiler_mainloop(CompilerState *po) {
         }
         args_tuple = PsycoTuple_New(arg_count, args); /* virtual tuple */
         no_keywords = psyco_vi_Zero();
-        result = PsycoObject_Call(po, callable, args_tuple, no_keywords);
-        vinfo_decref(args_tuple, po);
-        vinfo_decref(no_keywords, po);
+        result = PsycoObject_Call(state, callable, args_tuple, no_keywords);
+        vinfo_decref(args_tuple, state);
+        vinfo_decref(no_keywords, state);
         if (result == NULL)
           break;
 
@@ -1372,31 +1372,31 @@ code_t *psyco_pycompiler_mainloop(CompilerState *po) {
         vinfo_t *qualname = NTOP(1);
         vinfo_t *code = NTOP(2);
         vinfo_t *function =
-            PsycoFunction_NewWithQualName(po, code, LOC_GLOBALS, qualname);
+            PsycoFunction_NewWithQualName(state, code, LOC_GLOBALS, qualname);
         POP_DECREF();
         POP_DECREF();
         if (function == NULL)
           break;
         if (instr.oparg & 0x08) {
           POP(function->array->items[iFUNC_CLOSURE]);
-          if (!psyco_forking(po, function->array->items[iFUNC_CLOSURE]->array))
+          if (!psyco_forking(state, function->array->items[iFUNC_CLOSURE]->array))
             break;
         }
         if (instr.oparg & 0x04) {
           POP(function->array->items[iFUNC_ANNOTATIONS]);
-          if (!psyco_forking(po,
+          if (!psyco_forking(state,
                              function->array->items[iFUNC_ANNOTATIONS]->array))
             break;
         }
         if (instr.oparg & 0x02) {
           POP(function->array->items[iFUNC_KWDEFAULTS]);
-          if (!psyco_forking(po,
+          if (!psyco_forking(state,
                              function->array->items[iFUNC_KWDEFAULTS]->array))
             break;
         }
         if (instr.oparg & 0x01) {
           POP(function->array->items[iFUNC_DEFAULTS]);
-          if (!psyco_forking(po, function->array->items[iFUNC_DEFAULTS]->array))
+          if (!psyco_forking(state, function->array->items[iFUNC_DEFAULTS]->array))
             break;
         }
 
@@ -1415,13 +1415,13 @@ code_t *psyco_pycompiler_mainloop(CompilerState *po) {
           stop = NTOP(1);
           start = NTOP(2);
         }
-        slice = psyco_generic_call(po, PySlice_New, CfCommonNewRefPyObject,
+        slice = psyco_generic_call(state, PySlice_New, CfCommonNewRefPyObject,
                                    "vvv", start, stop, step);
         if (instr.oparg != 3)
-          vinfo_decref(step, po);
+          vinfo_decref(step, state);
         if (slice == NULL)
           break;
-        Psyco_AssertType(po, slice, &PySlice_Type);
+        Psyco_AssertType(state, slice, &PySlice_Type);
         if (instr.oparg == 3)
           POP_DECREF(); /* step */
         POP_DECREF();   /* stop */
@@ -1437,21 +1437,21 @@ code_t *psyco_pycompiler_mainloop(CompilerState *po) {
       } /* switch (opcode) */
 
       /* Exit if an error occurred */
-      if (PycException_Occurred(po))
+      if (PycException_Occurred(state))
         break;
 
     fine:
-      extra_assert(!PycException_Occurred(po));
+      extra_assert(!PycException_Occurred(state));
       extra_assert(mp ==
-                   psyco_next_merge_point(po->pr.merge_points, next_instr));
+                   psyco_next_merge_point(state->pr.merge_points, next_instr));
 
       /* are we running out of space in the current code buffer? */
-      if ((po->codelimit - po->code) < BUFFER_MARGIN) {
-        if (is_respawning(po)) {
+      if ((state->codelimit - state->code) < BUFFER_MARGIN) {
+        if (is_respawning(state)) {
           /* when respawning, just forget everything we
              wrote so far and come back to the beginning
              again */
-          CompilerState_EmergencyCodeRoom(po);
+          CompilerState_EmergencyCodeRoom(state);
         } else {
           /* normal case: save the current position, and
              stop compilation. When this point is reached
@@ -1460,94 +1460,94 @@ code_t *psyco_pycompiler_mainloop(CompilerState *po) {
           SAVE_NEXT_INSTR(next_instr);
           if (mp->bytecode_position != next_instr)
             mp = NULL;
-          code1 = psyco_compile(po, mp, false);
+          code1 = psyco_compile(state, mp, false);
           goto finished;
         }
       }
 
       /* mark merge points via a call to psyco_compile() */
       if (mp->bytecode_position == next_instr) {
-        extra_assert(!is_respawning(po));
+        extra_assert(!is_respawning(state));
         SAVE_NEXT_INSTR(next_instr);
-        /* simplify the po->vlocals array */
-        if (!psyco_limit_nested_weight(po, &po->vlocals, NWI_NORMAL,
+        /* simplify the state->vlocals array */
+        if (!psyco_limit_nested_weight(state, &state->vlocals, NWI_NORMAL,
                                        NESTED_WEIGHT_END))
           break;
-        psyco_delete_unused_vars(po, &mp->entries);
-        code1 = psyco_compile(po, mp, true);
+        psyco_delete_unused_vars(state, &mp->entries);
+        code1 = psyco_compile(state, mp, true);
         if (code1 != NULL)
           goto finished;
         mp++;
       }
     } /* end of the main loop, exit if pseudo-exception */
 
-    psyco_assert_coherent(po);
+    psyco_assert_coherent(state);
 
     /* check for the 'promotion' pseudo-exception.
        This is the only case in which the instruction
        causing the exception is restarted. */
-    if (is_virtualtime(po->pr.exc->source) &&
-        psyco_vsource_is_promotion(po->pr.exc->source)) {
+    if (is_virtualtime(state->pr.exc->source) &&
+        psyco_vsource_is_promotion(state->pr.exc->source)) {
       c_promotion_t *promotion =
-          (c_promotion_t *)VirtualTime_Get(po->pr.exc->source);
-      vinfo_t *promote_me = po->pr.val;
+          (c_promotion_t *)VirtualTime_Get(state->pr.exc->source);
+      vinfo_t *promote_me = state->pr.val;
       /* NOTE: we assume that 'promote_me' is a member of the
-         'po->vlocals' arrays, so that we can safely DECREF it
+         'state->vlocals' arrays, so that we can safely DECREF it
          now without actually releasing it. If this assumption
          is false, the psyco_finish_xxx() calls below will give
          unexpected results. */
-      assert_array_contains_nonct(&po->vlocals, promote_me);
-      clear_pseudo_exception(po);
-      code1 = psyco_finish_promotion(po, promote_me, promotion->pflags);
+      assert_array_contains_nonct(&state->vlocals, promote_me);
+      clear_pseudo_exception(state);
+      code1 = psyco_finish_promotion(state, promote_me, promotion->pflags);
       goto finished;
     }
 
     /* check for the 'inline' pseudo-exception. */
-    if (PycException_Is(po, &EInline)) {
+    if (PycException_Is(state, &EInline)) {
       vinfo_t *v;
 
-      /* po->pr.val->array contains the new sub-frame that we
+      /* state->pr.val->array contains the new sub-frame that we
          should now start to compile, inlined into the parent frame */
-      extra_assert(!po->pr.is_inlining);
-      /* store po->vlocals away */
-      v = psyco_save_inline_po(po);
-      /* copy po->pr.val->array to po->vlocals */
-      po = psyco_restore_inline_po(po, &po->pr.val->array);
-      stack_a = po->vlocals.items + po->pr.stack_base;
-      /* save the copy of the previous po->vlocals to LOC_INLINING */
+      extra_assert(!state->pr.is_inlining);
+      /* store state->vlocals away */
+      v = psyco_save_inline_state(state);
+      /* copy state->pr.val->array to state->vlocals */
+      state = psyco_restore_inline_state(state, &state->pr.val->array);
+      stack_a = state->vlocals.items + state->pr.stack_base;
+      /* save the copy of the previous state->vlocals to LOC_INLINING */
       extra_assert(LOC_INLINING == NULL);
       LOC_INLINING = v;
-      po->pr.is_inlining = true;
+      state->pr.is_inlining = true;
       /* go on with compilation */
-      clear_pseudo_exception(po);
+      clear_pseudo_exception(state);
       continue;
     }
 
     /* At this point, we got a real pseudo-exception. */
 
-    if (PycException_IsPython(po) &&
+    if (PycException_IsPython(state) &&
         !(instr.opcode == RAISE_VARARGS && instr.oparg == 0)) {
       /* log traceback info for real Python exceptions;
          cimpl_reraise() does its own */
-      PsycoTraceBack_Here(po, po->pr.next_instr);
+      PsycoTraceBack_Here(state, state->pr.next_instr);
     }
 
     /* All exceptions raised inside an inlined frame are passed to the
        parent (neither exception handlers nor loops are allowed in
        inlinable code objects). */
-    if (po->pr.is_inlining) {
+    if (state->pr.is_inlining) {
       /* unwind the inlined frame by restoring the parent one */
       vinfo_t *v = LOC_INLINING;
       LOC_INLINING = NULL;
-      po = psyco_restore_inline_po(po, &v->array);
-      stack_a = po->vlocals.items + po->pr.stack_base;
-      vinfo_decref(v, po);
-      po->pr.is_inlining = false;
+      state = psyco_restore_inline_state(state, &v->array);
+      stack_a = state->vlocals.items + state->pr.stack_base;
+      vinfo_decref(v, state);
+      state->pr.is_inlining = false;
 
-      if (PycException_Is(po, &EReturn)) {
+      if (PycException_Is(state, &EReturn)) {
         /* caught EReturn from the inlined frame */
 
-        /* 'po' is now in the parent frame, pointing to the instruction
+        /* 'state' is now in the parent frame, pointing to the instruction
            (typically CALL) which triggered the inline
            compilation in the first place.  We restart this instruction
            entierely.  With almost no code emitted we should reach the
@@ -1558,16 +1558,16 @@ code_t *psyco_pycompiler_mainloop(CompilerState *po) {
            again in some cases; this hopefully corresponds to cases
            that can never occur at run-time.  The waste of code is
            minimal. */
-        LOC_INLINING = po->pr.val;
-        po->pr.val = NULL;
-        clear_pseudo_exception(po);
-        need_reference(po, LOC_INLINING); /* see test5.makeSelection() */
+        LOC_INLINING = state->pr.val;
+        state->pr.val = NULL;
+        clear_pseudo_exception(state);
+        need_reference(state, LOC_INLINING); /* see test5.makeSelection() */
         continue;
       }
 
       /* the exception goes on in the parent frame */
-      if (PycException_IsPython(po))
-        PsycoTraceBack_Here(po, po->pr.next_instr);
+      if (PycException_IsPython(state))
+        PsycoTraceBack_Here(state, state->pr.next_instr);
     }
 
     /* End the function */
@@ -1575,7 +1575,7 @@ code_t *psyco_pycompiler_mainloop(CompilerState *po) {
   }
 
   /* function return (either by RETURN or by exception). */
-  while ((code1 = exit_function(po)) == NULL) {
+  while ((code1 = exit_function(state)) == NULL) {
     /* If LOC_EXCEPTION is still set after exit_function(), it
        means an exception was raised while handling the function
        return... In this case, we do a function return again,

@@ -44,33 +44,33 @@ struct CompilerSnapshot_s {
 
 
 /* construction */
-PSY_INLINE void CompilerSnapshot_MarkNew(CompilerSnapshot* fpo) {
-	fpo->fz_respawned_cnt = 0;
-	fpo->fz_respawned_from = NULL;
+PSY_INLINE void CompilerSnapshot_MarkNew(CompilerSnapshot* snapshot) {
+	snapshot->fz_respawned_cnt = 0;
+	snapshot->fz_respawned_from = NULL;
 }
-PSY_INLINE void CompilerSnapshot_MarkUnused(CompilerSnapshot* fpo) {
+PSY_INLINE void CompilerSnapshot_MarkUnused(CompilerSnapshot* snapshot) {
 #if VLOCALS_OPC
-	fpo->fz_vlocals_opc = NULL;
+	snapshot->fz_vlocals_opc = NULL;
 #else
-	fpo->fz_vlocals = NullArray;
+	snapshot->fz_vlocals = NullArray;
 #endif
-	fpo->fz_pyc_data = NULL;
+	snapshot->fz_pyc_data = NULL;
 }
-EXTERNFN void CompilerSnapshot_Build(CompilerSnapshot* fpo, CompilerState* po);
-EXTERNFN void CompilerSnapshot_Release(CompilerSnapshot* fpo);
+EXTERNFN void CompilerSnapshot_Build(CompilerSnapshot* snapshot, CompilerState* state);
+EXTERNFN void CompilerSnapshot_Release(CompilerSnapshot* snapshot);
 
 /* build a 'live' CompilerState from frozen snapshot */
-EXTERNFN CompilerState* CompilerSnapshot_Unfreeze(CompilerSnapshot* fpo);
+EXTERNFN CompilerState* CompilerSnapshot_Unfreeze(CompilerSnapshot* snapshot);
 
 /* inspection */
-PSY_INLINE int get_stack_depth(CompilerSnapshot* fpo) {
-	return fpo->fz_stuff.fz_stack_depth;
+PSY_INLINE int get_stack_depth(CompilerSnapshot* snapshot) {
+	return snapshot->fz_stuff.fz_stack_depth;
 }
 
 /* psyco_compatible():
    search in the given global_entries_t for a match to the live CompilerState.
    Return NULL if no match is found, or a vcompatible_t structure otherwise.
-   The returned 'diff' is an array of the 'vinfo_t*' of 'po' which are
+   The returned 'diff' is an array of the 'vinfo_t*' of 'state' which are
    compile-time but should be un-promoted to run-time. In particular, the
    array is empty (==NullArray) if an exact match is found.
 
@@ -82,7 +82,7 @@ typedef struct {
   CodeBufferObject* matching;   /* best match */
   vinfo_array_t* diff;          /* array of differences */
 } vcompatible_t;
-EXTERNFN vcompatible_t* psyco_compatible(CompilerState* po,
+EXTERNFN vcompatible_t* psyco_compatible(CompilerState* state,
                                          global_entries_t* pattern);
 
 EXTERNFN void psyco_stabilize(vcompatible_t* lastmatch);
@@ -135,32 +135,32 @@ PSY_INLINE void psyco_ge_unused_var(global_entries_t* ge, int num)
 		OUT_OF_MEMORY();
 }
 
-EXTERNFN void psyco_delete_unused_vars(CompilerState* po, global_entries_t* ge);
+EXTERNFN void psyco_delete_unused_vars(CompilerState* state, global_entries_t* ge);
 
 
 /*****************************************************************/
  /***   Unification                                             ***/
 
-/* Update 'po' to match 'lastmatch', then jump to 'lastmatch'.
+/* Update 'state' to match 'lastmatch', then jump to 'lastmatch'.
    For the conversion we might have to emit some code.
-   If po->code == NULL or there is not enough room between code and
-   po->codelimit, a new code buffer is created. A new reference to
+   If state->code == NULL or there is not enough room between code and
+   state->codelimit, a new code buffer is created. A new reference to
    the new or target code buffer is returned in 'target'.
-   If po->code != NULL, the return value points at the end of the
+   If state->code != NULL, the return value points at the end of the
    code that has been written there; otherwise, the return value is
    undefined (but not NULL).
-   'po' and 'lastmatch' are released.
+   'state' and 'lastmatch' are released.
 */
-EXTERNFN code_t* psyco_unify(CompilerState* po, vcompatible_t* lastmatch,
+EXTERNFN code_t* psyco_unify(CompilerState* state, vcompatible_t* lastmatch,
                              CodeBufferObject** target);
 
 /* Simplified interface to psyco_unify() without using a previously
-   existing code buffer (i.e. 'po->code' is uninitialized). If needed,
+   existing code buffer (i.e. 'state->code' is uninitialized). If needed,
    return a new buffer with the necessary code followed by a JMP to
    'lastmatch'. If no code is needed, just return a new reference to
    'lastmatch->matching'.
 */
-EXTERNFN CodeBufferObject* psyco_unify_code(CompilerState* po,
+EXTERNFN CodeBufferObject* psyco_unify_code(CompilerState* state,
                                             vcompatible_t* lastmatch);
 
 /* To "simplify" recursively a vinfo_array_t. The simplification done
@@ -170,17 +170,17 @@ EXTERNFN CodeBufferObject* psyco_unify_code(CompilerState* po,
    Returns the number of run-time values left.
    This assumes that all 'tmp' marks are cleared in 'array'. */
 EXTERNFN int psyco_simplify_array(vinfo_array_t* array,
-                                  CompilerState* po);  /* 'po' may be NULL */
+                                  CompilerState* state);  /* 'state' may be NULL */
 
 /* Emit the code to prepare for Psyco code calling Psyco code in
    a compiled function call */
-PSY_INLINE bool psyco_forking(CompilerState* po, vinfo_array_t* array) {
+PSY_INLINE bool psyco_forking(CompilerState* state, vinfo_array_t* array) {
 	/* Some virtual-time objects cannot remain virtualized across calls,
 	   because if the called function pulls them out of virtual-time,
 	   the caller will not know it.  This is unacceptable for
 	   mutable Python objects.  We hope it does not hurt in other cases,
 	   but could be defeated by the "is" operator. */
-	return psyco_limit_nested_weight(po, array, NWI_FUNCALL,
+	return psyco_limit_nested_weight(state, array, NWI_FUNCALL,
                                          NESTED_WEIGHT_END);
 }
 
@@ -192,41 +192,41 @@ PSY_INLINE bool psyco_forking(CompilerState* po, vinfo_array_t* array) {
    promotes the run-time variable 'fix' to compile-time. This
    usually means the compiler will be called back again, at the
    given entry point.
-   Note: Releases 'po'.
+   Note: Releases 'state'.
 */
-EXTERNFN code_t* psyco_finish_promotion(CompilerState* po, vinfo_t* fix,
+EXTERNFN code_t* psyco_finish_promotion(CompilerState* state, vinfo_t* fix,
                                         int pflags);
 
 
 /* Un-Promotion from non-fixed compile-time into run-time.
-   Note: this does not release 'po'. Un-promoting is easy and
+   Note: this does not release 'state'. Un-promoting is easy and
    don't require encoding calls to the dispatcher.
 */
-EXTERNFN void psyco_unfix(CompilerState* po, vinfo_t* vi);
+EXTERNFN void psyco_unfix(CompilerState* state, vinfo_t* vi);
 
 
 /*****************************************************************/
  /***   Respawning                                              ***/
 
 /* internal use */
-EXTERNFN void* psyco_prepare_respawn_ex(CompilerState* po,
+EXTERNFN void* psyco_prepare_respawn_ex(CompilerState* state,
                                         condition_code_t jmpcondition,
                                         void* fn, size_t extrasize);
-EXTERNFN bool psyco_prepare_respawn(CompilerState* po,
+EXTERNFN bool psyco_prepare_respawn(CompilerState* state,
                                     condition_code_t jmpcondition);
 EXTERNFN code_t* psyco_do_respawn(void* arg, int extrasize);
 EXTERNFN code_t* psyco_dont_respawn(void* arg, int extrasize);
-EXTERNFN void psyco_respawn_detected(CompilerState* po);
-#define detect_respawn_ex(po)  (!++(po)->respawn_cnt)
-PSY_INLINE bool detect_respawn(CompilerState* po) {
-	if (detect_respawn_ex(po)) {
-		psyco_respawn_detected(po);
+EXTERNFN void psyco_respawn_detected(CompilerState* state);
+#define detect_respawn_ex(state)  (!++(state)->respawn_cnt)
+PSY_INLINE bool detect_respawn(CompilerState* state) {
+	if (detect_respawn_ex(state)) {
+		psyco_respawn_detected(state);
 		return true;
 	}
 	else
 		return false;
 }
-PSY_INLINE bool is_respawning(CompilerState* po) { return po->respawn_cnt < 0; }
+PSY_INLINE bool is_respawning(CompilerState* state) { return state->respawn_cnt < 0; }
 
 /* the following powerful function stands for 'if the processor flag (cond) is
    set at run-time, then...'. Of course we do not know yet if this will be
@@ -234,17 +234,17 @@ PSY_INLINE bool is_respawning(CompilerState* po) { return po->respawn_cnt < 0; }
    respawns if needed. 'cond' may be CC_ALWAYS_xxx or a real processor flag.
    runtime_condition_f() assumes the outcome is generally false,
    runtime_condition_t() assumes the outcome is generally true. */
-PSY_INLINE bool runtime_condition_f(CompilerState* po, condition_code_t cond) {
+PSY_INLINE bool runtime_condition_f(CompilerState* state, condition_code_t cond) {
 	extra_assert(cond != CC_ERROR);
 	if (cond == CC_ALWAYS_FALSE) return false;
 	if (cond == CC_ALWAYS_TRUE) return true;
-        return psyco_prepare_respawn(po, cond);
+        return psyco_prepare_respawn(state, cond);
 }
-PSY_INLINE bool runtime_condition_t(CompilerState* po, condition_code_t cond) {
+PSY_INLINE bool runtime_condition_t(CompilerState* state, condition_code_t cond) {
 	extra_assert(cond != CC_ERROR);
 	if (cond == CC_ALWAYS_TRUE) return true;
 	if (cond == CC_ALWAYS_FALSE) return false;
-        return !psyco_prepare_respawn(po, INVERT_CC(cond));
+        return !psyco_prepare_respawn(state, INVERT_CC(cond));
 }
 /* extreme care is needed when using the runtime_condition_x() functions:
    they must *always* get called in a sequence that doesn't depend on external
@@ -258,12 +258,12 @@ PSY_INLINE bool runtime_condition_t(CompilerState* po, condition_code_t cond) {
    Uses integer_NON_NULL() and so accepts 'vi==NULL' and !!consumes a ref!!
    *Do not use* for values that might hold a reference to a PyObject;
    use object_non_null() in this case. */
-EXTERNFN int runtime_NON_NULL_f(CompilerState* po, vinfo_t* vi);
-EXTERNFN int runtime_NON_NULL_t(CompilerState* po, vinfo_t* vi);
+EXTERNFN int runtime_NON_NULL_f(CompilerState* state, vinfo_t* vi);
+EXTERNFN int runtime_NON_NULL_t(CompilerState* state, vinfo_t* vi);
 
 /* check if an integer is between the given *inclusive* bounds.
    Same return values as above.  Does not consume a ref. */
-EXTERNFN int runtime_in_bounds(CompilerState* po, vinfo_t* vi,
+EXTERNFN int runtime_in_bounds(CompilerState* state, vinfo_t* vi,
                                long lowbound, long highbound);
 
 

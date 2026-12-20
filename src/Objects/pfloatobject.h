@@ -42,22 +42,22 @@ PSY_INLINE vinfo_t* PsycoFloat_FromDouble(vinfo_t* vdouble)
 	return PsycoFloat_FROM_DOUBLE(vdouble);
 }
 
-EXTERNFN vinfo_t* PsycoFloat_FromFloat(CompilerState* po, vinfo_t* vfloat);
+EXTERNFN vinfo_t* PsycoFloat_FromFloat(CompilerState* state, vinfo_t* vfloat);
 
-PSY_INLINE vinfo_t* PsycoFloat_AS_DOUBLE(CompilerState* po, vinfo_t* v)
+PSY_INLINE vinfo_t* PsycoFloat_AS_DOUBLE(CompilerState* state, vinfo_t* v)
 {	/* no type check; does not return a new reference. */
-	return psyco_get_const(po, v, FLOAT_ob_fval);
+	return psyco_get_const(state, v, FLOAT_ob_fval);
 }
 
 /* return a new ref */
-EXTERNFN bool PsycoFloat_AsDouble(CompilerState* po, vinfo_t* v, vinfo_t** vd);
+EXTERNFN bool PsycoFloat_AsDouble(CompilerState* state, vinfo_t* v, vinfo_t** vd);
 
 /* return true if successful, false if error or promotion, or
    -1 if the convertion is impossible */
-EXTERNFN int psyco_convert_to_double(CompilerState* po, vinfo_t* vobj,
+EXTERNFN int psyco_convert_to_double(CompilerState* state, vinfo_t* vobj,
                                      vinfo_t** pv);
 
-/*EXTERNFN condition_code_t float_cmp(CompilerState* po, vinfo_t* a1, vinfo_t* a2, 
+/*EXTERNFN condition_code_t float_cmp(CompilerState* state, vinfo_t* a1, vinfo_t* a2, 
   vinfo_t* b1, vinfo_t* b2, int op);*/
 
 

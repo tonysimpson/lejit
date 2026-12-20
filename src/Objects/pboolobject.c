@@ -1,15 +1,15 @@
 #include "pboolobject.h"
 
 DEFINEFN
-vinfo_t *PsycoBool_FromCondition(CompilerState *po, condition_code_t cc) {
+vinfo_t *PsycoBool_FromCondition(CompilerState *state, condition_code_t cc) {
   vinfo_t *result =
-      integer_conditional(po, cc, (long)Py_True, (long)Py_False);
-  Psyco_AssertType(po, result, &PyBool_Type);
+      integer_conditional(state, cc, (long)Py_True, (long)Py_False);
+  Psyco_AssertType(state, result, &PyBool_Type);
   return result;
 }
 
 DEFINEFN
-vinfo_t *PsycoBool_FromObject(CompilerState *po, vinfo_t *object) {
+vinfo_t *PsycoBool_FromObject(CompilerState *state, vinfo_t *object) {
   PyTypeObject *type = Psyco_KnownType(object);
   vinfo_t *is_true;
   condition_code_t cc;
@@ -19,13 +19,13 @@ vinfo_t *PsycoBool_FromObject(CompilerState *po, vinfo_t *object) {
   }
   if (type == NULL)
     is_true =
-        psyco_generic_call(po, PyObject_IsTrue, CfCommonInquiry, "v", object);
+        psyco_generic_call(state, PyObject_IsTrue, CfCommonInquiry, "v", object);
   else
-    is_true = PsycoObject_IsTrue(po, object);
-  cc = integer_NON_NULL(po, is_true);
+    is_true = PsycoObject_IsTrue(state, object);
+  cc = integer_NON_NULL(state, is_true);
   if (cc == CC_ERROR)
     return NULL;
-  return PsycoBool_FromCondition(po, cc);
+  return PsycoBool_FromCondition(state, cc);
 }
 
 INITIALIZATIONFN

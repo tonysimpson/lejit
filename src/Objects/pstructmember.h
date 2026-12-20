@@ -10,7 +10,7 @@
 
 
 EXTERNFN
-vinfo_t* PsycoMember_GetOne(CompilerState* po, vinfo_t* addr, PyMemberDef* l);
+vinfo_t* PsycoMember_GetOne(CompilerState* state, vinfo_t* addr, PyMemberDef* l);
 
 
 #endif /* _PSY_STRUCTMEMBER_H */

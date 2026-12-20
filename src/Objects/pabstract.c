@@ -14,71 +14,71 @@
 
 /* Shorthand to return certain errors */
 
-static vinfo_t *type_error(CompilerState *po, const char *msg) {
-  PycException_SetString(po, PyExc_TypeError, msg);
+static vinfo_t *type_error(CompilerState *state, const char *msg) {
+  PycException_SetString(state, PyExc_TypeError, msg);
   return NULL;
 }
 
 DEFINEFN
-vinfo_t *PsycoObject_Call(CompilerState *po, vinfo_t *callable_object,
+vinfo_t *PsycoObject_Call(CompilerState *state, vinfo_t *callable_object,
                           vinfo_t *args,
                           vinfo_t *kw) { /* 'kw' may not be NULL */
   ternaryfunc call;
-  PyTypeObject *tp = Psyco_NeedType(po, callable_object);
+  PyTypeObject *tp = Psyco_NeedType(state, callable_object);
   if (tp == NULL)
     return NULL;
 
   if ((call = tp->tp_call) != NULL) {
-    return Psyco_META3(po, call, CfCommonNewRefPyObject, "vvv", callable_object,
+    return Psyco_META3(state, call, CfCommonNewRefPyObject, "vvv", callable_object,
                        args, kw);
   }
-  PycException_SetFormat(po, PyExc_TypeError,
+  PycException_SetFormat(state, PyExc_TypeError,
                          "object of type '%.100s' is not callable",
                          tp->tp_name);
   return NULL;
 }
 
 DEFINEFN
-vinfo_t *PsycoObject_GetItem(CompilerState *po, vinfo_t *o, vinfo_t *key) {
+vinfo_t *PsycoObject_GetItem(CompilerState *state, vinfo_t *o, vinfo_t *key) {
   PyMappingMethods *m;
-  PyTypeObject *tp = Psyco_NeedType(po, o);
+  PyTypeObject *tp = Psyco_NeedType(state, o);
   if (tp == NULL)
     return NULL;
   if (Psyco_TypeCanChange(tp))
-    return psyco_generic_call(po, PyObject_GetItem, CfCommonNewRefPyObject,
+    return psyco_generic_call(state, PyObject_GetItem, CfCommonNewRefPyObject,
                               "vv", o, key);
 
   m = tp->tp_as_mapping;
   if (m && m->mp_subscript)
-    return Psyco_META2(po, m->mp_subscript, CfCommonNewRefPyObject, "vv", o,
+    return Psyco_META2(state, m->mp_subscript, CfCommonNewRefPyObject, "vv", o,
                        key);
 
   if (tp->tp_as_sequence) {
     /* TypeSwitch */
-    PyTypeObject *ktp = Psyco_NeedType(po, key);
+    PyTypeObject *ktp = Psyco_NeedType(state, key);
     if (ktp == NULL)
       return NULL;
 
     if (PyType_TypeCheck(ktp, &PyLong_Type)) {
       vinfo_t *result;
-      vinfo_t *key_value = PsycoLong_AsLong(po, key);
+      vinfo_t *key_value = PsycoLong_AsLong(state, key);
       if (key_value == NULL)
         return NULL;
-      result = PsycoSequence_GetItem(po, o, key_value);
-      vinfo_decref(key_value, po);
+      result = PsycoSequence_GetItem(state, o, key_value);
+      vinfo_decref(key_value, state);
       return result;
     }
   }
 
-  return psyco_generic_call(po, PyObject_GetItem, CfCommonNewRefPyObject, "vv",
+  return psyco_generic_call(state, PyObject_GetItem, CfCommonNewRefPyObject, "vv",
                             o, key);
 }
 
 DEFINEFN
-bool PsycoObject_SetItem(CompilerState *po, vinfo_t *o, vinfo_t *key,
+bool PsycoObject_SetItem(CompilerState *state, vinfo_t *o, vinfo_t *key,
                          vinfo_t *value) {
   PyMappingMethods *m;
-  PyTypeObject *tp = Psyco_NeedType(po, o);
+  PyTypeObject *tp = Psyco_NeedType(state, o);
   if (tp == NULL)
     return false;
   if (Psyco_TypeCanChange(tp))
@@ -87,40 +87,40 @@ bool PsycoObject_SetItem(CompilerState *po, vinfo_t *o, vinfo_t *key,
   m = tp->tp_as_mapping;
   if (m && m->mp_ass_subscript) {
     char *vargs = (value != NULL) ? "vvv" : "vvl";
-    return Psyco_META3(po, m->mp_ass_subscript, CfCommonIntZeroOk, vargs, o,
+    return Psyco_META3(state, m->mp_ass_subscript, CfCommonIntZeroOk, vargs, o,
                        key, value) != NULL;
   }
 
   if (tp->tp_as_sequence) {
     /* TypeSwitch */
-    PyTypeObject *ktp = Psyco_NeedType(po, key);
+    PyTypeObject *ktp = Psyco_NeedType(state, key);
     if (ktp == NULL)
       return false;
 
     if (PyType_TypeCheck(ktp, &PyLong_Type)) {
       bool result;
-      vinfo_t *key_value = PsycoLong_AsLong(po, key);
+      vinfo_t *key_value = PsycoLong_AsLong(state, key);
       if (key_value == NULL)
         return false;
-      result = PsycoSequence_SetItem(po, o, key_value, value);
-      vinfo_decref(key_value, po);
+      result = PsycoSequence_SetItem(state, o, key_value, value);
+      vinfo_decref(key_value, state);
       return result;
     }
   }
 
 generic:
   if (value == NULL)
-    return psyco_generic_call(po, PyObject_DelItem, CfCommonIntZeroOk, "vv", o,
+    return psyco_generic_call(state, PyObject_DelItem, CfCommonIntZeroOk, "vv", o,
                               key) != NULL;
-  return psyco_generic_call(po, PyObject_SetItem, CfCommonIntZeroOk, "vvv", o,
+  return psyco_generic_call(state, PyObject_SetItem, CfCommonIntZeroOk, "vvv", o,
                             key, value) != NULL;
 }
 
 DEFINEFN
-vinfo_t *PsycoObject_Size(CompilerState *po, vinfo_t *vi) {
+vinfo_t *PsycoObject_Size(CompilerState *state, vinfo_t *vi) {
   PySequenceMethods *m;
   void *f;
-  PyTypeObject *tp = Psyco_NeedType(po, vi);
+  PyTypeObject *tp = Psyco_NeedType(state, vi);
   if (tp == NULL)
     return NULL;
 
@@ -132,26 +132,26 @@ vinfo_t *PsycoObject_Size(CompilerState *po, vinfo_t *vi) {
     if (m2 && m2->mp_length)
       f = m2->mp_length;
     else
-      return type_error(po, "len() of unsized object");
+      return type_error(state, "len() of unsized object");
   }
 
-  return Psyco_META1(po, f, CfCommonPySSizeTResult, "v", vi);
+  return Psyco_META1(state, f, CfCommonPySSizeTResult, "v", vi);
 }
 
 DEFINEFN
-vinfo_t *psyco_generic_immut_ob_size(CompilerState *po, vinfo_t *vi) {
-  return psyco_get_field(po, vi, FIX_size);
+vinfo_t *psyco_generic_immut_ob_size(CompilerState *state, vinfo_t *vi) {
+  return psyco_get_field(state, vi, FIX_size);
 }
 
 DEFINEFN
-vinfo_t *psyco_generic_mut_ob_size(CompilerState *po, vinfo_t *vi) {
-  return psyco_get_field(po, vi, VAR_size);
+vinfo_t *psyco_generic_mut_ob_size(CompilerState *state, vinfo_t *vi) {
+  return psyco_get_field(state, vi, VAR_size);
 }
 
 DEFINEFN
-vinfo_t *PsycoSequence_GetItem(CompilerState *po, vinfo_t *o, vinfo_t *i) {
+vinfo_t *PsycoSequence_GetItem(CompilerState *state, vinfo_t *o, vinfo_t *i) {
   PySequenceMethods *m;
-  PyTypeObject *tp = Psyco_NeedType(po, o);
+  PyTypeObject *tp = Psyco_NeedType(state, o);
   if (tp == NULL)
     return NULL;
 
@@ -160,34 +160,34 @@ vinfo_t *PsycoSequence_GetItem(CompilerState *po, vinfo_t *o, vinfo_t *i) {
     vinfo_t *result;
     vinfo_t *release_me = NULL;
     if (m->sq_length) {
-      condition_code_t cc = integer_cmp_i(po, i, 0, Py_LT);
+      condition_code_t cc = integer_cmp_i(state, i, 0, Py_LT);
       if (cc == CC_ERROR)
         return NULL;
-      if (runtime_condition_f(po, cc)) {
+      if (runtime_condition_f(state, cc)) {
         vinfo_t *l =
-            Psyco_META1(po, m->sq_length, CfCommonPySSizeTResult, "v", o);
+            Psyco_META1(state, m->sq_length, CfCommonPySSizeTResult, "v", o);
         if (l == NULL)
           return NULL;
-        release_me = i = integer_add(po, i, l, false);
-        vinfo_decref(l, po);
+        release_me = i = integer_add(state, i, l, false);
+        vinfo_decref(l, state);
         if (i == NULL)
           return NULL;
       } else
         assert_nonneg(i);
     }
-    result = Psyco_META2(po, m->sq_item, CfCommonNewRefPyObject, "vv", o, i);
-    vinfo_xdecref(release_me, po);
+    result = Psyco_META2(state, m->sq_item, CfCommonNewRefPyObject, "vv", o, i);
+    vinfo_xdecref(release_me, state);
     return result;
   }
 
-  return type_error(po, "unindexable object");
+  return type_error(state, "unindexable object");
 }
 
 DEFINEFN
-bool PsycoSequence_SetItem(CompilerState *po, vinfo_t *o, vinfo_t *i,
+bool PsycoSequence_SetItem(CompilerState *state, vinfo_t *o, vinfo_t *i,
                            vinfo_t *value) {
   PySequenceMethods *m;
-  PyTypeObject *tp = Psyco_NeedType(po, o);
+  PyTypeObject *tp = Psyco_NeedType(state, o);
   if (tp == NULL)
     return false;
 
@@ -197,60 +197,60 @@ bool PsycoSequence_SetItem(CompilerState *po, vinfo_t *o, vinfo_t *i,
     char *vargs;
     vinfo_t *release_me = NULL;
     if (m->sq_length) {
-      condition_code_t cc = integer_cmp_i(po, i, 0, Py_LT);
+      condition_code_t cc = integer_cmp_i(state, i, 0, Py_LT);
       if (cc == CC_ERROR)
         return false;
-      if (runtime_condition_f(po, cc)) {
+      if (runtime_condition_f(state, cc)) {
         vinfo_t *l =
-            Psyco_META1(po, m->sq_length, CfCommonPySSizeTResult, "v", o);
+            Psyco_META1(state, m->sq_length, CfCommonPySSizeTResult, "v", o);
         if (l == NULL)
           return false;
-        release_me = i = integer_add(po, i, l, false);
-        vinfo_decref(l, po);
+        release_me = i = integer_add(state, i, l, false);
+        vinfo_decref(l, state);
         if (i == NULL)
           return false;
       } else
         assert_nonneg(i);
     }
     vargs = (value != NULL) ? "vvv" : "vvl";
-    result = Psyco_META3(po, m->sq_ass_item, CfCommonIntZeroOk, vargs, o, i,
+    result = Psyco_META3(state, m->sq_ass_item, CfCommonIntZeroOk, vargs, o, i,
                          value) != NULL;
-    vinfo_xdecref(release_me, po);
+    vinfo_xdecref(release_me, state);
     return result;
   }
 
-  type_error(po, (value != NULL) ? "object doesn't support item assignment"
+  type_error(state, (value != NULL) ? "object doesn't support item assignment"
                                  : "object doesn't support item deletion");
   return false;
 }
 
 DEFINEFN
-vinfo_t *PsycoSequence_Contains(CompilerState *po, vinfo_t *seq, vinfo_t *ob) {
+vinfo_t *PsycoSequence_Contains(CompilerState *state, vinfo_t *seq, vinfo_t *ob) {
   PySequenceMethods *sqm;
-  PyTypeObject *tp = Psyco_NeedType(po, seq);
+  PyTypeObject *tp = Psyco_NeedType(state, seq);
   if (tp == NULL)
     return NULL;
 
   sqm = tp->tp_as_sequence;
   if (!Psyco_TypeCanChange(tp) && sqm != NULL && sqm->sq_contains != NULL)
-    return Psyco_META2(po, sqm->sq_contains, CfCommonIntBoolOrError, "vv", seq,
+    return Psyco_META2(state, sqm->sq_contains, CfCommonIntBoolOrError, "vv", seq,
                        ob);
 
   /* XXX implement me */
-  return psyco_generic_call(po, PySequence_Contains, CfCommonIntBoolOrError,
+  return psyco_generic_call(state, PySequence_Contains, CfCommonIntBoolOrError,
                             "vv", seq, ob);
 }
 
 DEFINEFN
-vinfo_t *PsycoSequence_Tuple(CompilerState *po, vinfo_t *seq) {
+vinfo_t *PsycoSequence_Tuple(CompilerState *state, vinfo_t *seq) {
   /* XXX implement me */
-  vinfo_t *v = psyco_generic_call(po, PySequence_Tuple, CfCommonNewRefPyObject,
+  vinfo_t *v = psyco_generic_call(state, PySequence_Tuple, CfCommonNewRefPyObject,
                                   "v", seq);
   if (v == NULL)
     return NULL;
 
   /* the result is a tuple */
-  Psyco_AssertType(po, v, &PyTuple_Type);
+  Psyco_AssertType(state, v, &PyTuple_Type);
   return v;
 }
 
@@ -263,23 +263,23 @@ vinfo_t *PsycoSequence_Tuple(CompilerState *po, vinfo_t *seq) {
 /* In the functions below, 'python_op' is Python's own function for the
    operation. We call it if a class could be given new methods later. */
 
-static vinfo_t *unary_op(CompilerState *po, vinfo_t *vi, const int op_slot,
+static vinfo_t *unary_op(CompilerState *state, vinfo_t *vi, const int op_slot,
                          unaryfunc python_op) {
-  PyTypeObject *tp = Psyco_NeedType(po, vi);
+  PyTypeObject *tp = Psyco_NeedType(state, vi);
   if (tp == NULL)
     return NULL;
 
   if (!Psyco_TypeCanChange(tp) && tp->tp_as_number != NULL) {
     unaryfunc slot = *NB_UNARYOP(tp->tp_as_number, op_slot);
     if (slot != NULL)
-      return Psyco_META1(po, slot, CfCommonNewRefPyObject, "v", vi);
+      return Psyco_META1(state, slot, CfCommonNewRefPyObject, "v", vi);
   }
-  return psyco_generic_call(po, python_op, CfCommonNewRefPyObject, "v", vi);
+  return psyco_generic_call(state, python_op, CfCommonNewRefPyObject, "v", vi);
 }
 
 #define UNARY_FUNC(name, op)                                                   \
-  DEFINEFN vinfo_t *PsycoNumber_##name(CompilerState *po, vinfo_t *vi) {         \
-    return unary_op(po, vi, NB_SLOT(op), PyNumber_##name);                     \
+  DEFINEFN vinfo_t *PsycoNumber_##name(CompilerState *state, vinfo_t *vi) {         \
+    return unary_op(state, vi, NB_SLOT(op), PyNumber_##name);                     \
   }
 
 UNARY_FUNC(Positive, nb_positive)
@@ -287,7 +287,7 @@ UNARY_FUNC(Negative, nb_negative)
 UNARY_FUNC(Invert, nb_invert)
 UNARY_FUNC(Absolute, nb_absolute)
 
-static vinfo_t *binary_op1(CompilerState *po, vinfo_t *v, vinfo_t *w,
+static vinfo_t *binary_op1(CompilerState *state, vinfo_t *v, vinfo_t *w,
                            const int op_slot, binaryfunc python_op) {
   vinfo_t *x;
   binaryfunc slotv = NULL;
@@ -295,14 +295,14 @@ static vinfo_t *binary_op1(CompilerState *po, vinfo_t *v, vinfo_t *w,
 
   PyTypeObject *vtp;
   PyTypeObject *wtp;
-  vtp = Psyco_NeedType(po, v);
+  vtp = Psyco_NeedType(state, v);
   if (vtp == NULL)
     return NULL;
-  wtp = Psyco_NeedType(po, w);
+  wtp = Psyco_NeedType(state, w);
   if (wtp == NULL)
     return NULL;
   if (Psyco_TypeCanChange(vtp) || Psyco_TypeCanChange(wtp))
-    return psyco_generic_call(po, python_op, CfCommonNewRefPyObject, "vv", v,
+    return psyco_generic_call(state, python_op, CfCommonNewRefPyObject, "vv", v,
                               w);
 
   if (vtp->tp_as_number != NULL)
@@ -314,49 +314,49 @@ static vinfo_t *binary_op1(CompilerState *po, vinfo_t *v, vinfo_t *w,
   }
   if (slotv) {
     if (slotw && PyType_IsSubtype(wtp, vtp)) {
-      x = Psyco_META2(po, slotw, CfCommonCheckNotImplemented, "vv", v, w);
+      x = Psyco_META2(state, slotw, CfCommonCheckNotImplemented, "vv", v, w);
       if (IS_IMPLEMENTED(x))
         return x;          /* may be NULL */
-      vinfo_decref(x, po); /* can't do it */
+      vinfo_decref(x, state); /* can't do it */
       slotw = NULL;
     }
-    x = Psyco_META2(po, slotv, CfCommonCheckNotImplemented, "vv", v, w);
+    x = Psyco_META2(state, slotv, CfCommonCheckNotImplemented, "vv", v, w);
     if (IS_IMPLEMENTED(x))
       return x;
-    vinfo_decref(x, po); /* can't do it */
+    vinfo_decref(x, state); /* can't do it */
   }
   if (slotw) {
-    x = Psyco_META2(po, slotw, CfCommonCheckNotImplemented, "vv", v, w);
+    x = Psyco_META2(state, slotw, CfCommonCheckNotImplemented, "vv", v, w);
     if (IS_IMPLEMENTED(x))
       return x;
-    vinfo_decref(x, po); /* can't do it */
+    vinfo_decref(x, state); /* can't do it */
   }
   return psyco_vi_NotImplemented();
 }
 
-static vinfo_t *binop_type_error(CompilerState *po, vinfo_t *v, vinfo_t *w,
+static vinfo_t *binop_type_error(CompilerState *state, vinfo_t *v, vinfo_t *w,
                                  const char *op_name) {
   PycException_SetFormat(
-      po, PyExc_TypeError, "unsupported operand type(s) for %s: '%s' and '%s'",
+      state, PyExc_TypeError, "unsupported operand type(s) for %s: '%s' and '%s'",
       op_name, Psyco_FastType(v)->tp_name, Psyco_FastType(w)->tp_name);
   return NULL;
 }
 
-static vinfo_t *binary_op(CompilerState *po, vinfo_t *v, vinfo_t *w,
+static vinfo_t *binary_op(CompilerState *state, vinfo_t *v, vinfo_t *w,
                           const int op_slot, binaryfunc python_op,
                           const char *op_name) {
-  vinfo_t *result = binary_op1(po, v, w, op_slot, python_op);
+  vinfo_t *result = binary_op1(state, v, w, op_slot, python_op);
   if (!IS_IMPLEMENTED(result)) {
-    vinfo_decref(result, po);
-    return binop_type_error(po, v, w, op_name);
+    vinfo_decref(result, state);
+    return binop_type_error(state, v, w, op_name);
   }
   return result;
 }
 
 #define BINARY_FUNC(name, op, op_name)                                         \
-  DEFINEFN vinfo_t *PsycoNumber_##name(CompilerState *po, vinfo_t *v,            \
+  DEFINEFN vinfo_t *PsycoNumber_##name(CompilerState *state, vinfo_t *v,            \
                                        vinfo_t *w) {                           \
-    return binary_op(po, v, w, NB_SLOT(op), PyNumber_##name, op_name);         \
+    return binary_op(state, v, w, NB_SLOT(op), PyNumber_##name, op_name);         \
   }
 
 BINARY_FUNC(Or, nb_or, "|")
@@ -373,65 +373,65 @@ BINARY_FUNC(TrueDivide, nb_true_divide, "/")
 BINARY_FUNC(Remainder, nb_remainder, "%")
 
 DEFINEFN
-vinfo_t *PsycoNumber_Add(CompilerState *po, vinfo_t *v, vinfo_t *w) {
-  vinfo_t *result = binary_op1(po, v, w, NB_SLOT(nb_add), PyNumber_Add);
+vinfo_t *PsycoNumber_Add(CompilerState *state, vinfo_t *v, vinfo_t *w) {
+  vinfo_t *result = binary_op1(state, v, w, NB_SLOT(nb_add), PyNumber_Add);
   if (!IS_IMPLEMENTED(result)) {
     PySequenceMethods *m;
-    vinfo_decref(result, po);
+    vinfo_decref(result, state);
     m = Psyco_FastType(v)->tp_as_sequence;
     if (m && m->sq_concat) {
       result =
-          Psyco_META2(po, m->sq_concat, CfCommonNewRefPyObject, "vv", v, w);
+          Psyco_META2(state, m->sq_concat, CfCommonNewRefPyObject, "vv", v, w);
     } else {
-      return binop_type_error(po, v, w, "+");
+      return binop_type_error(state, v, w, "+");
     }
   }
   return result;
 }
 
-static vinfo_t *psequence_repeat(CompilerState *po, void *repeatfunc,
+static vinfo_t *psequence_repeat(CompilerState *state, void *repeatfunc,
                                  vinfo_t *vseq, vinfo_t *vn) {
   PyTypeObject *tp = Psyco_FastType(vn);
   vinfo_t *vcount;
   vinfo_t *result;
 
   if (PyType_TypeCheck(tp, &PyLong_Type)) {
-    vcount = PsycoLong_AsLong(po, vn);
+    vcount = PsycoLong_AsLong(state, vn);
   } else if (PsycoIndex_Check(tp)) {
-    vcount = psyco_generic_call(po, PyNumber_AsSsize_t, CfCommonPySSizeTResult,
+    vcount = psyco_generic_call(state, PyNumber_AsSsize_t, CfCommonPySSizeTResult,
                                 "vl", vn, (long)PyExc_OverflowError);
   } else {
-    return type_error(po, "can't multiply sequence to non-int");
+    return type_error(state, "can't multiply sequence to non-int");
   }
   if (vcount == NULL)
     return NULL;
 
   result =
-      Psyco_META2(po, repeatfunc, CfCommonNewRefPyObject, "vv", vseq, vcount);
-  vinfo_decref(vcount, po);
+      Psyco_META2(state, repeatfunc, CfCommonNewRefPyObject, "vv", vseq, vcount);
+  vinfo_decref(vcount, state);
   return result;
 }
 
 DEFINEFN
-vinfo_t *PsycoNumber_Multiply(CompilerState *po, vinfo_t *v, vinfo_t *w) {
+vinfo_t *PsycoNumber_Multiply(CompilerState *state, vinfo_t *v, vinfo_t *w) {
   vinfo_t *result =
-      binary_op1(po, v, w, NB_SLOT(nb_multiply), PyNumber_Multiply);
+      binary_op1(state, v, w, NB_SLOT(nb_multiply), PyNumber_Multiply);
   if (!IS_IMPLEMENTED(result)) {
     PySequenceMethods *mv = Psyco_FastType(v)->tp_as_sequence;
     PySequenceMethods *mw = Psyco_FastType(w)->tp_as_sequence;
-    vinfo_decref(result, po);
+    vinfo_decref(result, state);
     if (mv && mv->sq_repeat) {
-      return psequence_repeat(po, mv->sq_repeat, v, w);
+      return psequence_repeat(state, mv->sq_repeat, v, w);
     } else if (mw && mw->sq_repeat) {
-      return psequence_repeat(po, mw->sq_repeat, w, v);
+      return psequence_repeat(state, mw->sq_repeat, w, v);
     }
-    result = binop_type_error(po, v, w, "*");
+    result = binop_type_error(state, v, w, "*");
   }
   return result;
 }
 
 DEFINEFN
-vinfo_t *PsycoNumber_Power(CompilerState *po, vinfo_t *v1, vinfo_t *v2,
+vinfo_t *PsycoNumber_Power(CompilerState *state, vinfo_t *v1, vinfo_t *v2,
                            vinfo_t *v3) {
   /* limited support -- the goal is only to support
      (long or float) ** (long or float) */
@@ -439,12 +439,12 @@ vinfo_t *PsycoNumber_Power(CompilerState *po, vinfo_t *v1, vinfo_t *v2,
   PyTypeObject *vtp;
   PyTypeObject *wtp;
   ternaryfunc f = NULL;
-  vtp = Psyco_NeedType(po, v1);
+  vtp = Psyco_NeedType(state, v1);
   if (vtp == NULL)
     return NULL;
   if (vtp != &PyLong_Type && vtp != &PyFloat_Type)
     goto fallback;
-  wtp = Psyco_NeedType(po, v2);
+  wtp = Psyco_NeedType(state, v2);
   if (wtp == NULL)
     return NULL;
   if (wtp != &PyLong_Type && wtp != &PyFloat_Type)
@@ -456,33 +456,33 @@ vinfo_t *PsycoNumber_Power(CompilerState *po, vinfo_t *v1, vinfo_t *v2,
   if (f == NULL) {
     goto fallback;
   }
-  x = Psyco_META3(po, f, CfCommonNewRefPyObject, "vvv", v1, v2, v3);
+  x = Psyco_META3(state, f, CfCommonNewRefPyObject, "vvv", v1, v2, v3);
   if (IS_IMPLEMENTED(x))
     return x; /* may be NULL */
-  vinfo_decref(x, po);
+  vinfo_decref(x, state);
 
 fallback:
-  return psyco_generic_call(po, PyNumber_Power, CfCommonNewRefPyObject, "vvv",
+  return psyco_generic_call(state, PyNumber_Power, CfCommonNewRefPyObject, "vvv",
                             v1, v2, v3);
 }
 
 DEFINEFN
-vinfo_t *PsycoNumber_PowerNoMod(CompilerState *po, vinfo_t *v, vinfo_t *w) {
+vinfo_t *PsycoNumber_PowerNoMod(CompilerState *state, vinfo_t *v, vinfo_t *w) {
   vinfo_t *none = psyco_vi_None();
-  vinfo_t *result = PsycoNumber_Power(po, v, w, none);
-  vinfo_decref(none, po);
+  vinfo_t *result = PsycoNumber_Power(state, v, w, none);
+  vinfo_decref(none, state);
   return result;
 }
 
-static vinfo_t *binary_iop1(CompilerState *po, vinfo_t *v, vinfo_t *w,
+static vinfo_t *binary_iop1(CompilerState *state, vinfo_t *v, vinfo_t *w,
                             const int iop_slot, const int op_slot,
                             binaryfunc python_op) {
   PyNumberMethods *mv;
-  PyTypeObject *vtp = Psyco_NeedType(po, v);
+  PyTypeObject *vtp = Psyco_NeedType(state, v);
   if (vtp == NULL)
     return NULL;
   if (Psyco_TypeCanChange(vtp))
-    return psyco_generic_call(po, python_op, CfCommonNewRefPyObject, "vv", v,
+    return psyco_generic_call(state, python_op, CfCommonNewRefPyObject, "vv", v,
                               w);
 
   mv = vtp->tp_as_number;
@@ -490,30 +490,30 @@ static vinfo_t *binary_iop1(CompilerState *po, vinfo_t *v, vinfo_t *w,
     binaryfunc slot = *NB_BINOP(mv, iop_slot);
     if (slot) {
       vinfo_t *x =
-          Psyco_META2(po, slot, CfCommonCheckNotImplemented, "vv", v, w);
+          Psyco_META2(state, slot, CfCommonCheckNotImplemented, "vv", v, w);
       if (IS_IMPLEMENTED(x))
         return x;
-      vinfo_decref(x, po);
+      vinfo_decref(x, state);
     }
   }
-  return binary_op1(po, v, w, op_slot, python_op);
+  return binary_op1(state, v, w, op_slot, python_op);
 }
 
-static vinfo_t *binary_iop(CompilerState *po, vinfo_t *v, vinfo_t *w,
+static vinfo_t *binary_iop(CompilerState *state, vinfo_t *v, vinfo_t *w,
                            const int iop_slot, const int op_slot,
                            binaryfunc python_op, const char *op_name) {
-  vinfo_t *result = binary_iop1(po, v, w, iop_slot, op_slot, python_op);
+  vinfo_t *result = binary_iop1(state, v, w, iop_slot, op_slot, python_op);
   if (!IS_IMPLEMENTED(result)) {
-    vinfo_decref(result, po);
-    return binop_type_error(po, v, w, op_name);
+    vinfo_decref(result, state);
+    return binop_type_error(state, v, w, op_name);
   }
   return result;
 }
 
 #define INPLACE_BINOP(name, iop, op, op_name)                                  \
-  DEFINEFN vinfo_t *PsycoNumber_##name(CompilerState *po, vinfo_t *v,            \
+  DEFINEFN vinfo_t *PsycoNumber_##name(CompilerState *state, vinfo_t *v,            \
                                        vinfo_t *w) {                           \
-    return binary_iop(po, v, w, NB_SLOT(iop), NB_SLOT(op), PyNumber_##name,    \
+    return binary_iop(state, v, w, NB_SLOT(iop), NB_SLOT(op), PyNumber_##name,    \
                       op_name);                                                \
   }
 
@@ -529,172 +529,172 @@ INPLACE_BINOP(InPlaceTrueDivide, nb_inplace_true_divide, nb_true_divide, "/=")
 INPLACE_BINOP(InPlaceRemainder, nb_inplace_remainder, nb_remainder, "%=")
 
 DEFINEFN
-vinfo_t *PsycoNumber_InPlaceAdd(CompilerState *po, vinfo_t *v, vinfo_t *w) {
+vinfo_t *PsycoNumber_InPlaceAdd(CompilerState *state, vinfo_t *v, vinfo_t *w) {
   vinfo_t *result =
-      binary_iop1(po, v, w, NB_SLOT(nb_inplace_add), NB_SLOT(nb_add),
+      binary_iop1(state, v, w, NB_SLOT(nb_inplace_add), NB_SLOT(nb_add),
                   PyNumber_InPlaceAdd);
   if (!IS_IMPLEMENTED(result)) {
     PyTypeObject *vtp = Psyco_FastType(v);
     PySequenceMethods *m = vtp->tp_as_sequence;
-    vinfo_decref(result, po);
+    vinfo_decref(result, state);
     if (m != NULL) {
       binaryfunc f = m->sq_inplace_concat;
       if (f == NULL)
         f = m->sq_concat;
       if (f != NULL)
-        return Psyco_META2(po, f, CfCommonNewRefPyObject, "vv", v, w);
+        return Psyco_META2(state, f, CfCommonNewRefPyObject, "vv", v, w);
     }
-    result = binop_type_error(po, v, w, "+=");
+    result = binop_type_error(state, v, w, "+=");
   }
   return result;
 }
 
 DEFINEFN
-vinfo_t *PsycoNumber_InPlaceMultiply(CompilerState *po, vinfo_t *v, vinfo_t *w) {
+vinfo_t *PsycoNumber_InPlaceMultiply(CompilerState *state, vinfo_t *v, vinfo_t *w) {
   vinfo_t *result =
-      binary_iop1(po, v, w, NB_SLOT(nb_inplace_multiply), NB_SLOT(nb_multiply),
+      binary_iop1(state, v, w, NB_SLOT(nb_inplace_multiply), NB_SLOT(nb_multiply),
                   PyNumber_InPlaceMultiply);
   if (!IS_IMPLEMENTED(result)) {
     PyTypeObject *vtp = Psyco_FastType(v);
     PyTypeObject *wtp = Psyco_FastType(w);
     PySequenceMethods *mv = vtp->tp_as_sequence;
     PySequenceMethods *mw = wtp->tp_as_sequence;
-    vinfo_decref(result, po);
+    vinfo_decref(result, state);
     if (mv != NULL) {
       void *f = NULL;
       f = mv->sq_inplace_repeat;
       if (f == NULL)
         f = mv->sq_repeat;
       if (f != NULL)
-        return psequence_repeat(po, f, v, w);
+        return psequence_repeat(state, f, v, w);
     } else if (mw != NULL) {
       /* Note that the right hand operand should not be
        * mutated in this case so sq_inplace_repeat is not
        * used. */
       if (mw->sq_repeat)
-        return psequence_repeat(po, mw->sq_repeat, w, v);
+        return psequence_repeat(state, mw->sq_repeat, w, v);
     }
-    result = binop_type_error(po, v, w, "*=");
+    result = binop_type_error(state, v, w, "*=");
   }
   return result;
 }
 
 DEFINEFN
-vinfo_t *PsycoNumber_InPlacePower(CompilerState *po, vinfo_t *v1, vinfo_t *v2,
+vinfo_t *PsycoNumber_InPlacePower(CompilerState *state, vinfo_t *v1, vinfo_t *v2,
                                   vinfo_t *v3) {
   /* XXX implement the ternary operators */
-  return psyco_generic_call(po, PyNumber_InPlacePower, CfCommonNewRefPyObject,
+  return psyco_generic_call(state, PyNumber_InPlacePower, CfCommonNewRefPyObject,
                             "vvv", v1, v2, v3);
 }
 
 DEFINEFN
-vinfo_t *PsycoNumber_InPlacePowerNoMod(CompilerState *po, vinfo_t *v,
+vinfo_t *PsycoNumber_InPlacePowerNoMod(CompilerState *state, vinfo_t *v,
                                        vinfo_t *w) {
   vinfo_t *none = psyco_vi_None();
-  vinfo_t *result = PsycoNumber_InPlacePower(po, v, w, none);
-  vinfo_decref(none, po);
+  vinfo_t *result = PsycoNumber_InPlacePower(state, v, w, none);
+  vinfo_decref(none, state);
   return result;
 }
 
 DEFINEFN
-vinfo_t *PsycoNumber_MatrixMultiply(CompilerState *po, vinfo_t *v, vinfo_t *w) {
-  return psyco_generic_call(po, PyNumber_MatrixMultiply, CfCommonNewRefPyObject,
+vinfo_t *PsycoNumber_MatrixMultiply(CompilerState *state, vinfo_t *v, vinfo_t *w) {
+  return psyco_generic_call(state, PyNumber_MatrixMultiply, CfCommonNewRefPyObject,
                             "vv", v, w);
 }
 
 DEFINEFN
-vinfo_t *PsycoNumber_InPlaceMatrixMultiply(CompilerState *po, vinfo_t *v,
+vinfo_t *PsycoNumber_InPlaceMatrixMultiply(CompilerState *state, vinfo_t *v,
                                            vinfo_t *w) {
-  return psyco_generic_call(po, PyNumber_InPlaceMatrixMultiply,
+  return psyco_generic_call(state, PyNumber_InPlaceMatrixMultiply,
                             CfCommonNewRefPyObject, "vv", v, w);
 }
 
 DEFINEFN
-vinfo_t *PsycoObject_GetIter(CompilerState *po, vinfo_t *vi) {
+vinfo_t *PsycoObject_GetIter(CompilerState *state, vinfo_t *vi) {
   getiterfunc f;
-  PyTypeObject *t = Psyco_NeedType(po, vi);
+  PyTypeObject *t = Psyco_NeedType(state, vi);
   if (t == NULL)
     return NULL;
   f = t->tp_iter;
   if (f == NULL) {
     if (PsycoSequence_Check(t))
-      return PsycoSeqIter_New(po, vi);
-    PycException_SetString(po, PyExc_TypeError, "iteration over non-sequence");
+      return PsycoSeqIter_New(state, vi);
+    PycException_SetString(state, PyExc_TypeError, "iteration over non-sequence");
     return NULL;
   } else {
-    return Psyco_META1(po, f, CfCommonNewRefPyObject, "v", vi);
+    return Psyco_META1(state, f, CfCommonNewRefPyObject, "v", vi);
   }
 }
 
 DEFINEFN
-vinfo_t *PsycoIter_Next(CompilerState *po, vinfo_t *iter) {
-  PyTypeObject *tp = Psyco_NeedType(po, iter);
+vinfo_t *PsycoIter_Next(CompilerState *state, vinfo_t *iter) {
+  PyTypeObject *tp = Psyco_NeedType(state, iter);
   if (tp == NULL)
     return NULL;
   if (!PsycoIter_Check(tp)) {
-    PycException_SetFormat(po, PyExc_TypeError,
+    PycException_SetFormat(state, PyExc_TypeError,
                            "'%.100s' object is not an iterator", tp->tp_name);
     return NULL;
   }
-  return Psyco_META1(po, tp->tp_iternext, CfCommonIterNext, "v", iter);
+  return Psyco_META1(state, tp->tp_iternext, CfCommonIterNext, "v", iter);
 }
 
 DEFINEFN
-vinfo_t *psyco_generic_subscript(CompilerState *po, vinfo_t *o, vinfo_t *key) {
+vinfo_t *psyco_generic_subscript(CompilerState *state, vinfo_t *o, vinfo_t *key) {
   /* This is the meta-implementation of the mapping item assignment
      for sequences, which is called for any expression of the
      form a[n]. It expects n to be an integer or a slice object. */
 
   /* TypeSwitch */
-  PyTypeObject *ktp = Psyco_NeedType(po, key);
+  PyTypeObject *ktp = Psyco_NeedType(state, key);
   if (ktp == NULL)
     return NULL;
 
   if (PyType_TypeCheck(ktp, &PyLong_Type)) {
     vinfo_t *result;
-    vinfo_t *key_value = PsycoLong_AsLong(po, key);
+    vinfo_t *key_value = PsycoLong_AsLong(state, key);
     if (key_value == NULL)
       return NULL;
-    result = PsycoSequence_GetItem(po, o, key_value);
-    vinfo_decref(key_value, po);
+    result = PsycoSequence_GetItem(state, o, key_value);
+    vinfo_decref(key_value, state);
     return result;
   } else {
-    PyTypeObject *tp = Psyco_NeedType(po, o);
+    PyTypeObject *tp = Psyco_NeedType(state, o);
     if (tp == NULL)
       return NULL;
     extra_assert(tp->tp_as_mapping != NULL);
     extra_assert(tp->tp_as_mapping->mp_subscript != NULL);
-    return psyco_generic_call(po, tp->tp_as_mapping->mp_subscript,
+    return psyco_generic_call(state, tp->tp_as_mapping->mp_subscript,
                               CfCommonNewRefPyObject, "vv", o, key);
   }
 }
 
 DEFINEFN
-vinfo_t *psyco_generic_ass_subscript(CompilerState *po, vinfo_t *o, vinfo_t *key,
+vinfo_t *psyco_generic_ass_subscript(CompilerState *state, vinfo_t *o, vinfo_t *key,
                                      vinfo_t *value) {
   /* see psyco_generic_subscript() for comments */
 
   /* TypeSwitch */
-  PyTypeObject *ktp = Psyco_NeedType(po, key);
+  PyTypeObject *ktp = Psyco_NeedType(state, key);
   if (ktp == NULL)
     return NULL;
 
   if (PyType_TypeCheck(ktp, &PyLong_Type)) {
     bool result;
-    vinfo_t *key_value = PsycoLong_AsLong(po, key);
+    vinfo_t *key_value = PsycoLong_AsLong(state, key);
     if (key_value == NULL)
       return NULL;
-    result = PsycoSequence_SetItem(po, o, key_value, value);
-    vinfo_decref(key_value, po);
+    result = PsycoSequence_SetItem(state, o, key_value, value);
+    vinfo_decref(key_value, state);
     return result ? VINFO_OK : NULL;
   } else {
     char *vargs = (value != NULL) ? "vvv" : "vvl";
-    PyTypeObject *tp = Psyco_NeedType(po, o);
+    PyTypeObject *tp = Psyco_NeedType(state, o);
     if (tp == NULL)
       return NULL;
     extra_assert(tp->tp_as_mapping != NULL);
     extra_assert(tp->tp_as_mapping->mp_ass_subscript != NULL);
-    return psyco_generic_call(po, tp->tp_as_mapping->mp_ass_subscript,
+    return psyco_generic_call(state, tp->tp_as_mapping->mp_ass_subscript,
                               CfCommonIntZeroOk, vargs, o, key, value);
   }
 }

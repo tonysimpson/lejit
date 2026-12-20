@@ -21,13 +21,13 @@ PSY_INLINE int vlist_length(vinfo_t* v)
 	return len;
 }
 
-static bool compute_vlist(CompilerState* po, vinfo_t* v)
+static bool compute_vlist(CompilerState* state, vinfo_t* v)
 {
 	int length = vlist_length(v);
 	vinfo_t* newobj;
         vinfo_t* ob_item;
 
-	newobj = psyco_generic_call(po, PyList_New,
+	newobj = psyco_generic_call(state, PyList_New,
 				    CfCommonNewRefPyObject,
 				    "l", (long) length);
 	if (newobj == NULL)
@@ -36,44 +36,44 @@ static bool compute_vlist(CompilerState* po, vinfo_t* v)
 	/* write the storing of the objects in the list */
 	if (length > 0) {
 		int i;
-		ob_item = psyco_get_field(po, newobj, LIST_ob_item);
+		ob_item = psyco_get_field(state, newobj, LIST_ob_item);
 		if (ob_item == NULL)
 			goto fail;
 
 		for (i=0; i<length; i++) {
 			vinfo_t* vi = v->array->items[VLIST_ITEMS + i];
 			extra_assert(vi != NULL);
-			if (!psyco_put_nth_field(po, ob_item,
+			if (!psyco_put_nth_field(state, ob_item,
 						 FPYREF(LIST_itemsarray),
 						 i, vi))
 				goto fail2;
 		}
-                vinfo_decref(ob_item, po);
+                vinfo_decref(ob_item, state);
 	}
 
 	/* forget fields that were only relevant in virtual-time */
-	vinfo_array_shrink(po, v, LIST_TOTAL);
-	psyco_forget_field(po, v, VAR_size);
+	vinfo_array_shrink(state, v, LIST_TOTAL);
+	psyco_forget_field(state, v, VAR_size);
 
 	/* move the resulting non-virtual Python object back into 'v' */
-	vinfo_move(po, v, newobj);
+	vinfo_move(state, v, newobj);
 	return true;
 
  fail2:
-        vinfo_decref(ob_item, po);
+        vinfo_decref(ob_item, state);
  fail:
-	vinfo_decref(newobj, po);
+	vinfo_decref(newobj, state);
 	return false;
 }
 
-PSY_INLINE vinfo_t* list_maybe_compute(CompilerState* po, vinfo_t* v)
+PSY_INLINE vinfo_t* list_maybe_compute(CompilerState* state, vinfo_t* v)
 {
 	/* force a list out of virtual-time if it is too long.
 	   decref v in case of error. */
 	if (vlist_length(v) > VLIST_LENGTH_MAX) {
-		if (!compute_vinfo(v, po)) {
+		if (!compute_vinfo(v, state)) {
 			/* error */
-			vinfo_decref(v, po);
+			vinfo_decref(v, state);
 			v = NULL;
 		}
 	}
@@ -95,7 +95,7 @@ PSY_INLINE vinfo_t* PsycoList_NEW(int size)
 }
 
 DEFINEFN
-vinfo_t* PsycoList_New(CompilerState* po, int size, vinfo_t** source)
+vinfo_t* PsycoList_New(CompilerState* state, int size, vinfo_t** source)
 {
 	vinfo_t* v;
 	int i;
@@ -106,7 +106,7 @@ vinfo_t* PsycoList_New(CompilerState* po, int size, vinfo_t** source)
 		vinfo_incref(v);
 		r->array->items[VLIST_ITEMS + i] = v;
 	}
-	return list_maybe_compute(po, r);
+	return list_maybe_compute(state, r);
 }
 
 DEFINEFN
@@ -133,24 +133,24 @@ int PsycoList_Load(vinfo_t* list)
   /*** list objects meta-implementation                        ***/
 
 DEFINEFN
-vinfo_t* plist_item(CompilerState* po, vinfo_t* a, vinfo_t* i)
+vinfo_t* plist_item(CompilerState* state, vinfo_t* a, vinfo_t* i)
 {
 	condition_code_t cc;
 	vinfo_t* vlen;
 	vinfo_t* ob_item;
 	vinfo_t* result;
 
-	vlen = psyco_get_field(po, a, VAR_size);
+	vlen = psyco_get_field(state, a, VAR_size);
 	if (vlen == NULL)
 		return NULL;
 	
-	cc = integer_cmp(po, i, vlen, Py_GE|COMPARE_UNSIGNED);
-	vinfo_decref(vlen, po);
+	cc = integer_cmp(state, i, vlen, Py_GE|COMPARE_UNSIGNED);
+	vinfo_decref(vlen, state);
 	if (cc == CC_ERROR)
 		return NULL;
 
-	if (runtime_condition_f(po, cc)) {
-		PycException_SetString(po, PyExc_IndexError,
+	if (runtime_condition_f(state, cc)) {
+		PycException_SetString(state, PyExc_IndexError,
 				       "list index out of range");
 		return NULL;
 	}
@@ -164,20 +164,20 @@ vinfo_t* plist_item(CompilerState* po, vinfo_t* a, vinfo_t* i)
 				       CompileTime_Get(i->source)->value);
 		extra_assert(result != NULL);
                 vinfo_incref(result);
-		need_reference(po, result);
+		need_reference(state, result);
 		return result;
 	}
 
-	ob_item = psyco_get_field(po, a, LIST_ob_item);
+	ob_item = psyco_get_field(state, a, LIST_ob_item);
 	if (ob_item == NULL)
 		return NULL;
 
-	result = psyco_get_field_array(po, ob_item, FPYREF(LIST_itemsarray), i);
-	vinfo_decref(ob_item, po);
+	result = psyco_get_field_array(state, ob_item, FPYREF(LIST_itemsarray), i);
+	vinfo_decref(ob_item, state);
 	return result;
 }
 
-static vinfo_t* plist_ass_item(CompilerState* po, vinfo_t* a, vinfo_t* i, vinfo_t* v)
+static vinfo_t* plist_ass_item(CompilerState* state, vinfo_t* a, vinfo_t* i, vinfo_t* v)
 {
 	condition_code_t cc;
 	vinfo_t* vlen;
@@ -187,23 +187,23 @@ static vinfo_t* plist_ass_item(CompilerState* po, vinfo_t* a, vinfo_t* i, vinfo_
 
 	if (v == NULL) {
 		/* XXX implement item deletion */
-		return psyco_generic_call(po, PyList_Type.tp_as_sequence->
+		return psyco_generic_call(state, PyList_Type.tp_as_sequence->
 					  sq_ass_item,
 					  CfCommonIntZeroOk,
 					  "vvl", a, i, (long) NULL);
 	}
 
-	vlen = psyco_get_field(po, a, VAR_size);
+	vlen = psyco_get_field(state, a, VAR_size);
 	if (vlen == NULL)
 		return NULL;
 	
-	cc = integer_cmp(po, i, vlen, Py_GE|COMPARE_UNSIGNED);
-        vinfo_decref(vlen, po);
+	cc = integer_cmp(state, i, vlen, Py_GE|COMPARE_UNSIGNED);
+        vinfo_decref(vlen, state);
 	if (cc == CC_ERROR)
 		return NULL;
 
-	if (runtime_condition_f(po, cc)) {
-		PycException_SetString(po, PyExc_IndexError,
+	if (runtime_condition_f(state, cc)) {
+		PycException_SetString(state, PyExc_IndexError,
 				       "list assignment index out of range");
 		return NULL;
 	}
@@ -215,30 +215,30 @@ static vinfo_t* plist_ass_item(CompilerState* po, vinfo_t* a, vinfo_t* i, vinfo_
 		/* optimize virtual lists */
 		vlist_length(a);  /* for the assert()s */
 		vinfo_incref(v);
-		vinfo_setitem(po, a, VLIST_ITEMS +
+		vinfo_setitem(state, a, VLIST_ITEMS +
 			      CompileTime_Get(i->source)->value, v);
 		return VINFO_OK;
 	}
 
-	ob_item = psyco_get_field(po, a, LIST_ob_item);
+	ob_item = psyco_get_field(state, a, LIST_ob_item);
 	if (ob_item == NULL)
 		return NULL;
 
-	old_value = psyco_get_field_array(po, ob_item, LIST_itemsarray, i);
+	old_value = psyco_get_field_array(state, ob_item, LIST_itemsarray, i);
 	ok = (old_value != NULL) &&
-	      psyco_put_field_array(po, ob_item, FPYREF(LIST_itemsarray), i, v);
+	      psyco_put_field_array(state, ob_item, FPYREF(LIST_itemsarray), i, v);
 
-	vinfo_decref(ob_item, po);
-	if (ok) psyco_decref_v(po, old_value);
-	vinfo_xdecref(old_value, po);
+	vinfo_decref(ob_item, state);
+	if (ok) psyco_decref_v(state, old_value);
+	vinfo_xdecref(old_value, state);
 
 	return ok ? VINFO_OK : NULL;
 }
 
 DEFINEFN
-vinfo_t* psyco_plist_concat(CompilerState* po, vinfo_t* a, vinfo_t* b)
+vinfo_t* psyco_plist_concat(CompilerState* state, vinfo_t* a, vinfo_t* b)
 {
-	PyTypeObject* btp = Psyco_NeedType(po, b);
+	PyTypeObject* btp = Psyco_NeedType(state, b);
 	if (btp == NULL)
 		return NULL;
 
@@ -261,33 +261,33 @@ vinfo_t* psyco_plist_concat(CompilerState* po, vinfo_t* a, vinfo_t* b)
 				memcpy(buffer + alen,
 				       b->array->items + VLIST_ITEMS,
 				       blen * sizeof(vinfo_t*));
-				return PsycoList_New(po, alen+blen, buffer);
+				return PsycoList_New(state, alen+blen, buffer);
 			}
 			else if (blen == 1) {
 				/* XXX - fallback to an append ? */
 			}
 		}
 		/* fallback - but we still know that the result is a list */
-		r = psyco_generic_call(po,
+		r = psyco_generic_call(state,
 				       PyList_Type.tp_as_sequence->sq_concat,
 				       CfCommonNewRefPyObject,
 				       "vv", a, b);
 		if (r != NULL)
-			Psyco_AssertType(po, r, &PyList_Type);
+			Psyco_AssertType(state, r, &PyList_Type);
 		return r;
 	}
 
 	/* fallback */
-	return psyco_generic_call(po, PyList_Type.tp_as_sequence->sq_concat,
+	return psyco_generic_call(state, PyList_Type.tp_as_sequence->sq_concat,
 				  CfCommonNewRefPyObject,
 				  "vv", a, b);
 }
 
 DEFINEFN
-bool PsycoList_Append(CompilerState* po, vinfo_t* v, vinfo_t* vitem)
+bool PsycoList_Append(CompilerState* state, vinfo_t* v, vinfo_t* vitem)
 {
 	/* use the real PyList_Append */
-	return psyco_generic_call(po, PyList_Append,
+	return psyco_generic_call(state, PyList_Append,
 				  CfCommonIntZeroOk,
 				  "vv", v, vitem) != NULL;
 }

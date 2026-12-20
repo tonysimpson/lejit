@@ -355,28 +355,28 @@ EXTERNFN vinfo_t *vinfo_copy(vinfo_t *vi);
 #define VINFO_CHECKREF                                                         \
   extra_assert(vi->refcount >= 1);                                             \
   extra_assert(vi->refcount < 0x1000000 /* arbitrary */);
-EXTERNFN void vinfo_release(vinfo_t *vi, CompilerState *po);
+EXTERNFN void vinfo_release(vinfo_t *vi, CompilerState *state);
 PSY_INLINE void vinfo_incref(vinfo_t *vi) { VINFO_CHECKREF++ vi->refcount; }
-PSY_INLINE void vinfo_decref(vinfo_t *vi, CompilerState *po) {
+PSY_INLINE void vinfo_decref(vinfo_t *vi, CompilerState *state) {
   VINFO_CHECKREF
   if (!--vi->refcount)
-    vinfo_release(vi, po);
+    vinfo_release(vi, state);
 }
-PSY_INLINE void vinfo_xdecref(vinfo_t *vi, CompilerState *po) {
+PSY_INLINE void vinfo_xdecref(vinfo_t *vi, CompilerState *state) {
   if (vi != NULL)
-    vinfo_decref(vi, po);
+    vinfo_decref(vi, state);
 }
 
 /* promoting out of virtual-time */
-PSY_INLINE bool compute_vinfo(vinfo_t *vi, CompilerState *po) {
+PSY_INLINE bool compute_vinfo(vinfo_t *vi, CompilerState *state) {
   if (is_virtualtime(vi->source)) {
-    if (!VirtualTime_Get(vi->source)->compute_fn(po, vi))
+    if (!VirtualTime_Get(vi->source)->compute_fn(state, vi))
       return false;
     extra_assert(!is_virtualtime(vi->source));
   }
   return true;
 }
-EXTERNFN bool psyco_limit_nested_weight(CompilerState *po, vinfo_array_t *array,
+EXTERNFN bool psyco_limit_nested_weight(CompilerState *state, vinfo_array_t *array,
                                         int nw_index, signed char nw_end);
 EXTERNFN long direct_read_vinfo(vinfo_t *vi, char *data);
 EXTERNFN PyObject *direct_xobj_vinfo(vinfo_t *vi, char *data);
@@ -408,7 +408,7 @@ PSY_INLINE void vinfo_array_grow(vinfo_t *vi, int ncount) {
   if (ncount > vi->array->count)
     vi->array = array_grow1(vi->array, ncount);
 }
-EXTERNFN void vinfo_array_shrink(CompilerState *po, vinfo_t *vi, int ncount);
+EXTERNFN void vinfo_array_shrink(CompilerState *state, vinfo_t *vi, int ncount);
 PSY_INLINE vinfo_t *vinfo_getitem(vinfo_t *vi, int index) {
   if (((unsigned int)index) < ((unsigned int)vi->array->count))
     return vi->array->items[index];
@@ -419,7 +419,7 @@ PSY_INLINE vinfo_t *vinfo_needitem(vinfo_t *vi, int index) {
   vinfo_array_grow(vi, index + 1);
   return vi->array->items[index];
 }
-PSY_INLINE void vinfo_setitem(CompilerState *po, vinfo_t *vi, int index,
+PSY_INLINE void vinfo_setitem(CompilerState *state, vinfo_t *vi, int index,
                               vinfo_t *newitem) {
   /* consumes a reference to 'newitem' */
   if (newitem != NULL) {
@@ -427,7 +427,7 @@ PSY_INLINE void vinfo_setitem(CompilerState *po, vinfo_t *vi, int index,
         !(is_compiletime(vi->source) && !is_compiletime(newitem->source)));
   }
   vinfo_array_grow(vi, index + 1);
-  vinfo_xdecref(vi->array->items[index], po);
+  vinfo_xdecref(vi->array->items[index], state);
   vi->array->items[index] = newitem;
 }
 EXTERNFN bool vinfo_would_be_recursive(vinfo_t *vi, vinfo_t *newitem);
@@ -442,13 +442,13 @@ PSY_INLINE void assert_cleared_tmp_marks(vinfo_array_t *array) {} /* nothing */
 PSY_INLINE void assert_array_contains_nonct(vinfo_array_t *a, vinfo_t *v) {}
 #endif
 EXTERNFN void duplicate_array(vinfo_array_t *target, vinfo_array_t *source);
-PSY_INLINE void deallocate_array(vinfo_array_t *array, CompilerState *po) {
+PSY_INLINE void deallocate_array(vinfo_array_t *array, CompilerState *state) {
   int i = array->count;
   while (i--)
-    vinfo_xdecref(array->items[i], po);
+    vinfo_xdecref(array->items[i], state);
 }
-PSY_INLINE void array_delete(vinfo_array_t *array, CompilerState *po) {
-  deallocate_array(array, po);
+PSY_INLINE void array_delete(vinfo_array_t *array, CompilerState *state) {
+  deallocate_array(array, state);
   array_release(array);
 }
 
@@ -461,9 +461,9 @@ PSY_INLINE void array_delete(vinfo_array_t *array, CompilerState *po) {
 /* type is defined by its size (given as the nth power of two)
    and a handful of flags */
 typedef long defield_t;
-EXTERNFN vinfo_t *psyco_internal_getfld(CompilerState *po, int findex,
+EXTERNFN vinfo_t *psyco_internal_getfld(CompilerState *state, int findex,
                                         defield_t df, vinfo_t *vi, long offset);
-EXTERNFN bool psyco_internal_putfld(CompilerState *po, int findex, defield_t df,
+EXTERNFN bool psyco_internal_putfld(CompilerState *state, int findex, defield_t df,
                                     vinfo_t *vi, long offset, vinfo_t *value);
 #define FIELD_INDEX_MASK 0x00FF
 #define FIELD_MUTABLE 0x0100
@@ -560,36 +560,36 @@ EXTERNFN bool psyco_internal_putfld(CompilerState *po, int findex, defield_t df,
 
 /* functions to read or write a field from or to the structure
    pointed to by 'vi': */
-PSY_INLINE vinfo_t *psyco_get_field(CompilerState *po, vinfo_t *vi,
+PSY_INLINE vinfo_t *psyco_get_field(CompilerState *state, vinfo_t *vi,
                                     defield_t df) {
-  return psyco_internal_getfld(po, FIELD_INDEX(df), df, vi, FIELD_C_OFFSET(df));
+  return psyco_internal_getfld(state, FIELD_INDEX(df), df, vi, FIELD_C_OFFSET(df));
 }
-PSY_INLINE vinfo_t *psyco_get_nth_field(CompilerState *po, vinfo_t *vi,
+PSY_INLINE vinfo_t *psyco_get_nth_field(CompilerState *state, vinfo_t *vi,
                                         defield_t df, int index) {
   long ofs = index << FIELD_SIZE2(df);
-  return psyco_internal_getfld(po, FIELD_INDEX(df) + index, df, vi,
+  return psyco_internal_getfld(state, FIELD_INDEX(df) + index, df, vi,
                                FIELD_C_OFFSET(df) + ofs);
 }
-PSY_INLINE vinfo_t *psyco_get_field_offset(CompilerState *po, vinfo_t *vi,
+PSY_INLINE vinfo_t *psyco_get_field_offset(CompilerState *state, vinfo_t *vi,
                                            defield_t df, long offset) {
   extra_assert((long)df & FIELD_MUTABLE);
-  return psyco_internal_getfld(po, FIELD_RESERVED_INDEX, df, vi,
+  return psyco_internal_getfld(state, FIELD_RESERVED_INDEX, df, vi,
                                FIELD_C_OFFSET(df) + offset);
 }
-EXTERNFN vinfo_t *psyco_get_field_array(CompilerState *po, vinfo_t *vi,
+EXTERNFN vinfo_t *psyco_get_field_array(CompilerState *state, vinfo_t *vi,
                                         defield_t df, vinfo_t *vindex);
-PSY_INLINE bool psyco_put_field(CompilerState *po, vinfo_t *vi, defield_t df,
+PSY_INLINE bool psyco_put_field(CompilerState *state, vinfo_t *vi, defield_t df,
                                 vinfo_t *value) {
-  return psyco_internal_putfld(po, FIELD_INDEX(df), df, vi, FIELD_C_OFFSET(df),
+  return psyco_internal_putfld(state, FIELD_INDEX(df), df, vi, FIELD_C_OFFSET(df),
                                value);
 }
-PSY_INLINE bool psyco_put_nth_field(CompilerState *po, vinfo_t *vi, defield_t df,
+PSY_INLINE bool psyco_put_nth_field(CompilerState *state, vinfo_t *vi, defield_t df,
                                     int index, vinfo_t *value) {
   long ofs = index << FIELD_SIZE2(df);
-  return psyco_internal_putfld(po, FIELD_INDEX(df) + index, df, vi,
+  return psyco_internal_putfld(state, FIELD_INDEX(df) + index, df, vi,
                                FIELD_C_OFFSET(df) + ofs, value);
 }
-EXTERNFN bool psyco_put_field_array(CompilerState *po, vinfo_t *vi, defield_t df,
+EXTERNFN bool psyco_put_field_array(CompilerState *state, vinfo_t *vi, defield_t df,
                                     vinfo_t *vindex, vinfo_t *value);
 
 /* fields of size 8 (like those of type 'double') are accessed as two
@@ -601,16 +601,16 @@ EXTERNFN bool psyco_put_field_array(CompilerState *po, vinfo_t *vi, defield_t df
 /* these special-case convenient functions do not return a new
    vinfo_t* reference that you have to worry about and eventually release;
    but they only work for immutable fields. */
-PSY_INLINE vinfo_t *psyco_get_const(CompilerState *po, vinfo_t *vi,
+PSY_INLINE vinfo_t *psyco_get_const(CompilerState *state, vinfo_t *vi,
                                     defield_t df) {
-  return psyco_internal_getfld(po, FIELD_INDEX(df),
+  return psyco_internal_getfld(state, FIELD_INDEX(df),
                                (defield_t)((long)df | FIELD_INTL_NOREF), vi,
                                FIELD_C_OFFSET(df));
 }
-PSY_INLINE vinfo_t *psyco_get_nth_const(CompilerState *po, vinfo_t *vi,
+PSY_INLINE vinfo_t *psyco_get_nth_const(CompilerState *state, vinfo_t *vi,
                                         defield_t df, int index) {
   long ofs = index << FIELD_SIZE2(df);
-  return psyco_internal_getfld(po, FIELD_INDEX(df) + index,
+  return psyco_internal_getfld(state, FIELD_INDEX(df) + index,
                                (defield_t)((long)df | FIELD_INTL_NOREF), vi,
                                FIELD_C_OFFSET(df) + ofs);
 }
@@ -619,18 +619,18 @@ PSY_INLINE vinfo_t *psyco_get_nth_const(CompilerState *po, vinfo_t *vi,
    immutable field changes after all, or when a virtual-time structure that
    stores mutable fields is computed (because the mutable fields can actually
    be mutated by anyone after the structure is computed). */
-PSY_INLINE void psyco_forget_field(CompilerState *po, vinfo_t *vi, defield_t df) {
+PSY_INLINE void psyco_forget_field(CompilerState *state, vinfo_t *vi, defield_t df) {
   CHECK_FIELD_INDEX(df);
-  vinfo_setitem(po, vi, FIELD_INDEX(df), NULL);
+  vinfo_setitem(state, vi, FIELD_INDEX(df), NULL);
 }
-PSY_INLINE void psyco_forget_nth_field(CompilerState *po, vinfo_t *vi,
+PSY_INLINE void psyco_forget_nth_field(CompilerState *state, vinfo_t *vi,
                                        defield_t df, int index) {
   CHECK_FIELD_INDEX(df);
-  vinfo_setitem(po, vi, FIELD_INDEX(df) + index, NULL);
+  vinfo_setitem(state, vi, FIELD_INDEX(df) + index, NULL);
 }
 
 /* to tell Psyco you are sure you know the value of a given field */
-EXTERNFN void psyco_assert_field(CompilerState *po, vinfo_t *vi, defield_t df,
+EXTERNFN void psyco_assert_field(CompilerState *state, vinfo_t *vi, defield_t df,
                                  long value);
 
 PSY_INLINE int field_next_index(defield_t df, bool ovf) {
@@ -678,7 +678,7 @@ struct CompilerState_s {
    to 'vsource', which is freed. 'vsource' must have no array, and
    'vtarget->source' must hold no reference to anything. In short, this
    function must not be used except by virtual-time computers. */
-EXTERNFN void vinfo_move(CompilerState *po, vinfo_t *vtarget, vinfo_t *vsource);
+EXTERNFN void vinfo_move(CompilerState *state, vinfo_t *vtarget, vinfo_t *vsource);
 
 /*****************************************************************/
 /***   Compiler language-independent functions                 ***/
@@ -686,81 +686,81 @@ EXTERNFN void vinfo_move(CompilerState *po, vinfo_t *vtarget, vinfo_t *vsource);
 /* compilation */
 
 /* Main compiling function. Emit machine code corresponding to the state
-   'po'. The compiler produces its code into 'code' and the return value is
-   the end of the written code. 'po' is freed. 'mp' is the current mergepoint
+   'state'. The compiler produces its code into 'code' and the return value is
+   the end of the written code. 'state' is freed. 'mp' is the current mergepoint
    position or NULL if there is no mergepoint here.
 
-   Be sure to call clear_tmp_marks(&po->vlocals) before this function.
+   Be sure to call clear_tmp_marks(&state->vlocals) before this function.
 
    'continue_compilation' is normally false. When compile() is called
-   during the compilation of 'po', 'continue_compilation' is true and
+   during the compilation of 'state', 'continue_compilation' is true and
    psyco_compile() may return NULL to tell the caller to continue the
-   compilation of 'po' itself. The sole purpose of this is to reduce the
+   compilation of 'state' itself. The sole purpose of this is to reduce the
    depth of recursion of the C stack.
 */
-EXTERNFN code_t *psyco_compile(CompilerState *po, mergepoint_t *mp,
+EXTERNFN code_t *psyco_compile(CompilerState *state, mergepoint_t *mp,
                                bool continue_compilation);
 
-/* Conditional compilation: the state 'po' is compiled to be executed only if
+/* Conditional compilation: 'state' is compiled to be executed only if
    'condition' holds. In general this creates a coding pause for it to be
-   compiled later. It always makes a copy of 'po' so that the original can be
+   compiled later. It always makes a copy of 'state' so that the original can be
    used to compile the other case ('not condition'). 'condition' must not be
    CC_ALWAYS_xxx here. 'mp' is the current mergepoint position or NULL if there
    is no mergepoint here.
 */
-EXTERNFN void psyco_compile_cond(CompilerState *po, mergepoint_t *mp,
+EXTERNFN void psyco_compile_cond(CompilerState *state, mergepoint_t *mp,
                                  condition_code_t condition);
 
 /* Simplified interface to compile() without using a previously
    existing code buffer. Return a new code buffer. */
-EXTERNFN CodeBufferObject *psyco_compile_code(CompilerState *po,
+EXTERNFN CodeBufferObject *psyco_compile_code(CompilerState *state,
                                               mergepoint_t *mp);
 
 /* Prepare a 'coding pause', i.e. a short amount of code (proxy) that will be
    called only if the execution actually reaches it to go on with compilation.
-   'po' is the CompilerState corresponding to the proxy.
+   'state' is the CompilerState corresponding to the proxy.
    'condition' may not be CC_ALWAYS_FALSE.
    The (possibly conditional) jump to the proxy is encoded in 'calling_code'.
    When the execution reaches the proxy, 'resume_fn' is called and the proxy
    destroys itself and replaces the original jump to it by a jump to the newly
    compiled code. */
-typedef code_t *(*resume_fn_t)(CompilerState *po, void *extra);
-EXTERNFN void psyco_coding_pause(CompilerState *po, condition_code_t jmpcondition,
+typedef code_t *(*resume_fn_t)(CompilerState *state, void *extra);
+EXTERNFN void psyco_coding_pause(CompilerState *state, condition_code_t jmpcondition,
                                  resume_fn_t resume_fn, void *extra,
                                  size_t extrasize);
 
 /* management functions; see comments in compiler.c */
 #if ALL_CHECKS
-EXTERNFN void psyco_assert_coherent1(CompilerState *po, bool full);
+EXTERNFN void psyco_assert_coherent1(CompilerState *state, bool full);
 #else
-#define psyco_assert_coherent1(po, full)                                       \
+#define psyco_assert_coherent1(state, full)                                       \
   do {                                                                         \
   } while (0) /* nothing */
 #endif
-#define psyco_assert_coherent(po) psyco_assert_coherent1(po, true)
+#define psyco_assert_coherent(state) psyco_assert_coherent1(state, true)
 
 /* construction */
 PSY_INLINE CompilerState *CompilerState_New(int vlocalscnt) {
   int psize = COMPILER_STATE_SIZE(vlocalscnt);
-  CompilerState *po = (CompilerState *)PyMem_MALLOC(psize);
-  if (po == NULL)
+  CompilerState *state = (CompilerState *)PyMem_MALLOC(psize);
+  if (state == NULL)
     OUT_OF_MEMORY();
-  memset(po, 0, psize);
-  return po;
+  memset(state, 0, psize);
+  return state;
 }
-EXTERNFN CompilerState *psyco_duplicate(CompilerState *po); /* internal */
-PSY_INLINE CompilerState *CompilerState_Duplicate(CompilerState *po) {
-  clear_tmp_marks(&po->vlocals);
-  return psyco_duplicate(po);
+EXTERNFN CompilerState *psyco_duplicate(CompilerState *state); /* internal */
+PSY_INLINE CompilerState *CompilerState_Duplicate(CompilerState *state) {
+  clear_tmp_marks(&state->vlocals);
+  return psyco_duplicate(state);
 }
-EXTERNFN void CompilerState_Delete(CompilerState *po);
-PSY_INLINE CompilerState *CompilerState_Resize(CompilerState *po, int nvlocalscnt) {
+EXTERNFN void CompilerState_Delete(CompilerState *state);
+PSY_INLINE CompilerState *CompilerState_Resize(CompilerState *state, int nvlocalscnt) {
   int psize = COMPILER_STATE_SIZE(nvlocalscnt);
-  return (CompilerState *)PyMem_REALLOC(po, psize);
+  return (CompilerState *)PyMem_REALLOC(state, psize);
 }
 /* end of CompilerState construction */
 
-EXTERNFN mergepoint_t *CompilerState_Ready(CompilerState *po);
+EXTERNFN mergepoint_t *CompilerState_Ready(CompilerState *state);
 EXTERNFN CompilerState *CompilerState_FromCode(PyCodeObject *co, PyObject *globals,
                                            PyObject *mergepoints,
                                            int recursion);

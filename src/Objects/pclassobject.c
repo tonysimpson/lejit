@@ -19,7 +19,7 @@ vinfo_t *PsycoMethod_New(PyObject *func, vinfo_t *self) {
   return result;
 }
 
-static bool compute_method(CompilerState *po, vinfo_t *methobj) {
+static bool compute_method(CompilerState *state, vinfo_t *methobj) {
   vinfo_t *newobj;
   vinfo_t *im_func;
   vinfo_t *im_self;
@@ -33,13 +33,13 @@ static bool compute_method(CompilerState *po, vinfo_t *methobj) {
     return false;
 
   /* call PyMethod_New() */
-  newobj = psyco_generic_call(po, PyMethod_New, CfPure | CfCommonNewRefPyObject,
+  newobj = psyco_generic_call(state, PyMethod_New, CfPure | CfCommonNewRefPyObject,
                               "vv", im_func, im_self);
   if (newobj == NULL)
     return false;
 
   /* move the resulting non-virtual Python object back into 'methobj' */
-  vinfo_move(po, methobj, newobj);
+  vinfo_move(state, methobj, newobj);
   return true;
 }
 
@@ -65,7 +65,7 @@ DEFINEVAR source_virtual_t psyco_computed_method;
 /*** instance method objects meta-implementation             ***/
 
 DEFINEFN
-vinfo_t *pinstancemethod_call(CompilerState *po, vinfo_t *methobj, vinfo_t *arg,
+vinfo_t *pinstancemethod_call(CompilerState *state, vinfo_t *methobj, vinfo_t *arg,
                               vinfo_t *kw) {
   vinfo_t *im_func;
   vinfo_t *im_self;
@@ -73,21 +73,21 @@ vinfo_t *pinstancemethod_call(CompilerState *po, vinfo_t *methobj, vinfo_t *arg,
   condition_code_t cc;
 
   /* get the 'im_self' field from the Python object 'methobj' */
-  im_self = psyco_get_const(po, methobj, METHOD_im_self);
+  im_self = psyco_get_const(state, methobj, METHOD_im_self);
   if (im_self == NULL)
     return NULL;
 
-  cc = object_non_null(po, im_self);
+  cc = object_non_null(state, im_self);
   if (cc == CC_ERROR) /* error or more likely promotion */
     return NULL;
 
-  if (!runtime_condition_t(po, cc)) {
+  if (!runtime_condition_t(state, cc)) {
     /* Unbound methods, XXX implement me */
     goto fallback;
   } else {
     int i, argcount;
     vinfo_t *newarg;
-    if (PycException_Occurred(po))
+    if (PycException_Occurred(state))
       return NULL;
 
     argcount = PsycoTuple_Load(arg);
@@ -105,16 +105,16 @@ vinfo_t *pinstancemethod_call(CompilerState *po, vinfo_t *methobj, vinfo_t *arg,
     arg = newarg;
   }
 
-  im_func = psyco_get_const(po, methobj, METHOD_im_func);
+  im_func = psyco_get_const(state, methobj, METHOD_im_func);
   if (im_func == NULL)
     result = NULL;
   else
-    result = PsycoObject_Call(po, im_func, arg, kw);
-  vinfo_decref(arg, po);
+    result = PsycoObject_Call(state, im_func, arg, kw);
+  vinfo_decref(arg, state);
   return result;
 
 fallback:
-  return psyco_generic_call(po, PyMethod_Type.tp_call, CfCommonNewRefPyObject,
+  return psyco_generic_call(state, PyMethod_Type.tp_call, CfCommonNewRefPyObject,
                             "vvv", methobj, arg, kw);
 }
 

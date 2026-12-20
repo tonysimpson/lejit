@@ -58,7 +58,7 @@ MACROS = {
 }
 
 EMIT = """
-code_t *emit_{name}(code_t *code, CompilerState *po{params}) {{
+code_t *emit_{name}(code_t *code, CompilerState *state{params}) {{
   {name}({args});
   return code;
 }}

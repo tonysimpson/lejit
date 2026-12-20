@@ -11,7 +11,7 @@ static glue_run_code_fn glue_run_code_aligned;
 
 static glue_run_code_fn glue_run_code_unaligned;
 
-static void write_glue_run_code_fn(CompilerState *po, bool aligned) {
+static void write_glue_run_code_fn(CompilerState *state, bool aligned) {
   BEGIN_CODE
   PUSH_R(REG_X64_RBP);
   MOV_R_R(REG_X64_RBP, REG_X64_RSP);
@@ -71,7 +71,7 @@ typedef char (*psyco_int_mul_ovf_fn)(long a, long b);
 
 psyco_int_mul_ovf_fn psyco_int_mul_ovf;
 
-void write_psyco_int_mul_ovf(CompilerState *po) {
+void write_psyco_int_mul_ovf(CompilerState *state) {
   BEGIN_CODE
   IMUL_R_R(REG_X64_RDI, REG_X64_RSI);
   XOR_R_R(REG_X64_RAX, REG_X64_RAX);
@@ -84,15 +84,15 @@ INITIALIZATIONFN
 void psyco_processor_init(void) {
   code_t *limit;
   CodeBufferObject *codebuf = psyco_new_code_buffer(NULL, NULL, &limit);
-  CompilerState *po = CompilerState_New(0);
-  po->code = codebuf->codestart;
-  po->codelimit = limit;
-  glue_run_code_aligned = (glue_run_code_fn)po->code;
-  write_glue_run_code_fn(po, true);
-  glue_run_code_unaligned = (glue_run_code_fn)po->code;
-  write_glue_run_code_fn(po, false);
-  psyco_int_mul_ovf = (psyco_int_mul_ovf_fn)po->code;
-  write_psyco_int_mul_ovf(po);
-  SHRINK_CODE_BUFFER(codebuf, po->code, "glue");
-  CompilerState_Delete(po);
+  CompilerState *state = CompilerState_New(0);
+  state->code = codebuf->codestart;
+  state->codelimit = limit;
+  glue_run_code_aligned = (glue_run_code_fn)state->code;
+  write_glue_run_code_fn(state, true);
+  glue_run_code_unaligned = (glue_run_code_fn)state->code;
+  write_glue_run_code_fn(state, false);
+  psyco_int_mul_ovf = (psyco_int_mul_ovf_fn)state->code;
+  write_psyco_int_mul_ovf(state);
+  SHRINK_CODE_BUFFER(codebuf, state->code, "glue");
+  CompilerState_Delete(state);
 }

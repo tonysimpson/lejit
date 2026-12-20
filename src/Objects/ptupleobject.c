@@ -17,7 +17,7 @@ static void check_ituple(vinfo_t* v)
 # define check_ituple(v)    ;
 #endif
 
-static bool compute_tuple(CompilerState* po, vinfo_t* v)
+static bool compute_tuple(CompilerState* state, vinfo_t* v)
 {
 	int i, tuple_end;
 	check_ituple(v);
@@ -50,7 +50,7 @@ static bool compute_tuple(CompilerState* po, vinfo_t* v)
 	else {
 		/* no -- code a call to PyTuple_New() */
 		int tuple_len = tuple_end - iTUPLE_OB_ITEM;
-		vinfo_t* tuple = psyco_generic_call(po, PyTuple_New,
+		vinfo_t* tuple = psyco_generic_call(state, PyTuple_New,
                                                     CfCommonNewRefPyObject,
                                                     "l", tuple_len);
 		if (tuple == NULL)
@@ -59,16 +59,16 @@ static bool compute_tuple(CompilerState* po, vinfo_t* v)
 		/* write the storing of the objects in the tuple */
 		for (i=0; i<tuple_len; i++) {
 			vinfo_t* vi = PsycoTuple_GET_ITEM(v, i);
-			if (!psyco_put_nth_field(po, tuple,
+			if (!psyco_put_nth_field(state, tuple,
 						 FMUT(FPYREF(TUPLE_ob_item)),
 						 i, vi)) {
-				vinfo_decref(tuple, po);
+				vinfo_decref(tuple, state);
 				return false;
 			}
 			/* new references are made by psyco_put_nth_field() */
 		}
 		/* move the resulting non-virtual Python object back into 'v' */
-		vinfo_move(po, v, tuple);
+		vinfo_move(state, v, tuple);
 	}
 	return true;
 }
@@ -154,18 +154,18 @@ int PsycoTuple_Load(vinfo_t* tuple)
 }
 
 DEFINEFN
-vinfo_t* PsycoTuple_Concat(CompilerState* po, vinfo_t* v1, vinfo_t* v2)
+vinfo_t* PsycoTuple_Concat(CompilerState* state, vinfo_t* v1, vinfo_t* v2)
 {
 	vinfo_t* result;
 	int len1, len2;
 	
-	if (Psyco_VerifyType(po, v1, &PyTuple_Type) != true)
+	if (Psyco_VerifyType(state, v1, &PyTuple_Type) != true)
 		return NULL;
-	switch (Psyco_VerifyType(po, v2, &PyTuple_Type)) {
+	switch (Psyco_VerifyType(state, v2, &PyTuple_Type)) {
 	case true:    /* 'v2' is a tuple */
 		break;
 	case false:   /* fallback */
-		return psyco_generic_call(po,
+		return psyco_generic_call(state,
 					  PyTuple_Type.tp_as_sequence->sq_concat,
 					  CfCommonNewRefPyObject,
 					  "vv", v1, v2);
@@ -187,7 +187,7 @@ vinfo_t* PsycoTuple_Concat(CompilerState* po, vinfo_t* v1, vinfo_t* v2)
 
 	if (len1 == -1 || len2 == -1) {
 		/* cannot do it now. Fall back. */
-		result = psyco_generic_call(po,
+		result = psyco_generic_call(state,
 					PyTuple_Type.tp_as_sequence->sq_concat,
 					CfCommonNewRefPyObject,
 					"vv", v1, v2);
@@ -195,7 +195,7 @@ vinfo_t* PsycoTuple_Concat(CompilerState* po, vinfo_t* v1, vinfo_t* v2)
 			return NULL;
 
 		/* the result is a tuple */
-                Psyco_AssertType(po, result, &PyTuple_Type);
+                Psyco_AssertType(state, result, &PyTuple_Type);
 	}
 	else {
 		int i;
@@ -218,26 +218,26 @@ vinfo_t* PsycoTuple_Concat(CompilerState* po, vinfo_t* v1, vinfo_t* v2)
  /***************************************************************/
   /*** tuple objects meta-implementation                       ***/
 
-static vinfo_t* ptuple_item(CompilerState* po, vinfo_t* a, vinfo_t* i)
+static vinfo_t* ptuple_item(CompilerState* state, vinfo_t* a, vinfo_t* i)
 {
 	condition_code_t cc;
 	vinfo_t* vlen;
 
-	vlen = psyco_get_const(po, a, FIX_size);
+	vlen = psyco_get_const(state, a, FIX_size);
 	if (vlen == NULL)
 		return NULL;
 	
-	cc = integer_cmp(po, i, vlen, Py_GE|COMPARE_UNSIGNED);
+	cc = integer_cmp(state, i, vlen, Py_GE|COMPARE_UNSIGNED);
 	if (cc == CC_ERROR)
 		return NULL;
 
-	if (runtime_condition_f(po, cc)) {
-		PycException_SetString(po, PyExc_IndexError,
+	if (runtime_condition_f(state, cc)) {
+		PycException_SetString(state, PyExc_IndexError,
 				       "tuple index out of range");
 		return NULL;
 	}
 
-	return psyco_get_field_array(po, a, FPYREF(TUPLE_ob_item), i);
+	return psyco_get_field_array(state, a, FPYREF(TUPLE_ob_item), i);
 }
 
 

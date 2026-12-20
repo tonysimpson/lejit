@@ -9,7 +9,7 @@
 /***   Frame and arguments building                            ***/
 /***************************************************************/
 
-static void fix_run_time_args(CompilerState *po, vinfo_array_t *target,
+static void fix_run_time_args(CompilerState *state, vinfo_array_t *target,
                               vinfo_array_t *source, RunTimeSource *sources) {
   int i = target->count;
   extra_assert(target->count <= source->count);
@@ -21,17 +21,17 @@ static void fix_run_time_args(CompilerState *po, vinfo_array_t *target,
         if (target->items[i] == NULL)
           continue; /* item was removed by psyco_simplify_array() */
         if (sources != NULL) {
-          int argc = po->stack_depth / sizeof(long);
+          int argc = state->stack_depth / sizeof(long);
           sources[argc] = a->source;
         }
-        po->stack_depth += sizeof(long);
+        state->stack_depth += sizeof(long);
         /* arguments get borrowed references */
-        b->source = RunTime_NewStack(po->stack_depth, false, false);
+        b->source = RunTime_NewStack(state->stack_depth, false, false);
       }
       extra_assert(b == target->items[i]);
       a->tmp = NULL;
       if (a->array != NullArray)
-        fix_run_time_args(po, b->array, a->array, sources);
+        fix_run_time_args(state, b->array, a->array, sources);
     }
   }
 }
@@ -40,7 +40,7 @@ struct fncall_arg_s {
   PyCodeObject *co;
   PyObject *merge_points;
   vinfo_array_t *inputvinfos;
-  int po_size;
+  int state_size;
 };
 
 static bool fncall_init(struct fncall_arg_s *fncall, PyCodeObject *co) {
@@ -96,18 +96,18 @@ static bool fncall_collect_arguments(struct fncall_arg_s *fncall,
 
   extras = co->co_stacksize + co->co_nlocals; /*+ncells+nfrees, both 0 now */
   fncall->inputvinfos = inputvinfos;
-  fncall->po_size = INDEX_LOC_LOCALS_PLUS + extras;
+  fncall->state_size = INDEX_LOC_LOCALS_PLUS + extras;
   return true;
 }
 
 PSY_INLINE void fncall_finish_store(struct fncall_arg_s *fncall,
-                                    CompilerState *po) {
+                                    CompilerState *state) {
   array_release(fncall->inputvinfos);
 
   /* store the code object */
-  po->pr.co = fncall->co;
+  state->pr.co = fncall->co;
   Py_INCREF(fncall->co); /* XXX never freed */
-  pyc_data_build(po, fncall->merge_points);
+  pyc_data_build(state, fncall->merge_points);
 }
 
 static void fncall_store_arguments(struct fncall_arg_s *fncall,
@@ -118,7 +118,7 @@ static void fncall_store_arguments(struct fncall_arg_s *fncall,
   int i;
   int inputargs = arraycopy->count - INDEX_LOC_LOCALS_PLUS;
 
-  /* initialize po->vlocals */
+  /* initialize state->vlocals */
   vlocals[INDEX_LOC_GLOBALS] = arraycopy->items[INDEX_LOC_GLOBALS];
 
   /* move the arguments into their target place,
@@ -149,14 +149,14 @@ static CompilerState *psyco_build_frame(struct fncall_arg_s *fncall,
                                       int recursion, RunTimeSource **sources) {
   /* build a "frame" in a CompilerState according to the given code object. */
   vinfo_array_t *arraycopy;
-  CompilerState *po;
+  CompilerState *state;
   int rtcount;
   RunTimeSource *source1;
 
-  po = CompilerState_New(fncall->po_size);
-  po->vlocals.count = fncall->po_size;
-  INIT_PROCESSOR_STATE(po);
-  po->pr.auto_recursion = AUTO_RECURSION(recursion);
+  state = CompilerState_New(fncall->state_size);
+  state->vlocals.count = fncall->state_size;
+  INIT_PROCESSOR_STATE(state);
+  state->pr.auto_recursion = AUTO_RECURSION(recursion);
 
   /* duplicate the inputvinfos. If two arguments share some common part, they
      will also share it in the copy. */
@@ -178,18 +178,18 @@ static CompilerState *psyco_build_frame(struct fncall_arg_s *fncall,
     *sources = source1;
   } else
     source1 = NULL;
-  fix_run_time_args(po, arraycopy, fncall->inputvinfos, source1);
+  fix_run_time_args(state, arraycopy, fncall->inputvinfos, source1);
   array_release(fncall->inputvinfos);
   fncall->inputvinfos = arraycopy;
 
-  /* initialize po->vlocals */
-  fncall_store_arguments(fncall, po->vlocals.items);
-  fncall_finish_store(fncall, po);
+  /* initialize state->vlocals */
+  fncall_store_arguments(fncall, state->vlocals.items);
+  fncall_finish_store(fncall, state);
 
   /* set up the CALL return address */
-  po->stack_depth += sizeof(long);
-  LOC_CONTINUATION = vinfo_new(RunTime_NewStack(po->stack_depth, false, false));
-  return po;
+  state->stack_depth += sizeof(long);
+  LOC_CONTINUATION = vinfo_new(RunTime_NewStack(state->stack_depth, false, false));
+  return state;
 }
 
 /* extra data that must be saved about a parent frame when a child
@@ -198,7 +198,7 @@ static CompilerState *psyco_build_frame(struct fncall_arg_s *fncall,
 #define LOC_INLINE_NEXT_INSTR 1
 #define TOTAL_LOC_INLINE 2
 
-static vinfo_t *call_with_inline_frame(CompilerState *po,
+static vinfo_t *call_with_inline_frame(CompilerState *state,
                                        struct fncall_arg_s *fncall,
                                        int recursion) {
   /* note: 'recursion' is ignored */
@@ -214,7 +214,7 @@ static vinfo_t *call_with_inline_frame(CompilerState *po,
     int i;
     vinfo_t **pp = fncall->inputvinfos->items;
     vinfo_t *v = vinfo_new(SOURCE_NOT_IMPORTANT);
-    v->array = array_new(TOTAL_LOC_INLINE + fncall->po_size);
+    v->array = array_new(TOTAL_LOC_INLINE + fncall->state_size);
     v->array->items[LOC_INLINE_CO] =
         vinfo_new(CompileTime_New((long)fncall->co));
     Py_INCREF(fncall->co); /* XXX never freed */
@@ -222,7 +222,7 @@ static vinfo_t *call_with_inline_frame(CompilerState *po,
       if (pp[i] != NULL)
         vinfo_incref(pp[i]);
     fncall_store_arguments(fncall, v->array->items + TOTAL_LOC_INLINE);
-    PycException_Raise(po, vinfo_new(VirtualTime_New(&EInline)), v);
+    PycException_Raise(state, vinfo_new(VirtualTime_New(&EInline)), v);
     vresult = NULL;
   }
   array_release(fncall->inputvinfos);
@@ -230,14 +230,14 @@ static vinfo_t *call_with_inline_frame(CompilerState *po,
 }
 
 DEFINEFN
-vinfo_t *psyco_save_inline_po(CompilerState *po) {
-  int i = po->vlocals.count;
-  vinfo_t **pp = po->vlocals.items;
+vinfo_t *psyco_save_inline_state(CompilerState *state) {
+  int i = state->vlocals.count;
+  vinfo_t **pp = state->vlocals.items;
   vinfo_t *v = vinfo_new(VirtualTime_New(&EInline));
   v->array = array_new(TOTAL_LOC_INLINE + i);
-  v->array->items[LOC_INLINE_CO] = vinfo_new(CompileTime_New((long)po->pr.co));
+  v->array->items[LOC_INLINE_CO] = vinfo_new(CompileTime_New((long)state->pr.co));
   v->array->items[LOC_INLINE_NEXT_INSTR] =
-      vinfo_new(CompileTime_New(po->pr.next_instr));
+      vinfo_new(CompileTime_New(state->pr.next_instr));
   while (i--) {
     v->array->items[TOTAL_LOC_INLINE + i] = pp[i];
     pp[i] = NULL;
@@ -246,32 +246,32 @@ vinfo_t *psyco_save_inline_po(CompilerState *po) {
 }
 
 DEFINEFN
-CompilerState *psyco_restore_inline_po(CompilerState *po, vinfo_array_t **a) {
+CompilerState *psyco_restore_inline_state(CompilerState *state, vinfo_array_t **a) {
   int i;
   vinfo_t *v;
   vinfo_array_t *array = *a;
   *a = NullArray;
 
-  for (i = po->vlocals.count; i--;)
-    vinfo_xdecref(po->vlocals.items[i], po);
+  for (i = state->vlocals.count; i--;)
+    vinfo_xdecref(state->vlocals.items[i], state);
   i = array->count - TOTAL_LOC_INLINE;
-  po = CompilerState_Resize(po, i);
-  po->vlocals.count = i; /* attention, vlocals.count cannot be larger than i
+  state = CompilerState_Resize(state, i);
+  state->vlocals.count = i; /* attention, vlocals.count cannot be larger than i
                             even if there is enough memory already allocated */
   while (i--)
-    po->vlocals.items[i] = array->items[TOTAL_LOC_INLINE + i];
+    state->vlocals.items[i] = array->items[TOTAL_LOC_INLINE + i];
 
   v = array->items[LOC_INLINE_CO];
-  po->pr.co = (PyCodeObject *)CompileTime_Get(v->source)->value;
+  state->pr.co = (PyCodeObject *)CompileTime_Get(v->source)->value;
   vinfo_decref(v, NULL);
   v = array->items[LOC_INLINE_NEXT_INSTR];
-  po->pr.next_instr = v ? CompileTime_Get(v->source)->value : 0;
+  state->pr.next_instr = v ? CompileTime_Get(v->source)->value : 0;
   vinfo_xdecref(v, NULL);
   array_release(array);
 
-  pyc_data_build(po, psyco_get_merge_points(po->pr.co, -1));
-  po->pr.f_builtins = NULL; /* because the globals might have changed */
-  return po;
+  pyc_data_build(state, psyco_get_merge_points(state->pr.co, -1));
+  state->pr.f_builtins = NULL; /* because the globals might have changed */
+  return state;
 }
 
 static PyObject *cimpl_call_pyfunc(PyCodeObject *co, PyObject *globals,
@@ -288,21 +288,21 @@ static PyObject *cimpl_call_pyfunc(PyCodeObject *co, PyObject *globals,
 #define COMPUTE_DEFCOUNT()                                                     \
   do {                                                                         \
     /* is vdefaults!=NULL at run-time ? */                                     \
-    condition_code_t cc = object_non_null(po, vdefaults);                      \
+    condition_code_t cc = object_non_null(state, vdefaults);                      \
     if (cc == CC_ERROR) /* error or more likely promotion */                   \
       return NULL;                                                             \
-    if (runtime_condition_t(po, cc))                                           \
+    if (runtime_condition_t(state, cc))                                           \
       defcount = PsycoTuple_Load(vdefaults);                                   \
     else                                                                       \
       defcount = 0; /* vdefaults==NULL at run-time */                          \
   } while (0)
 
 DEFINEFN
-vinfo_t *psyco_call_pyfunc(CompilerState *po, PyCodeObject *co, vinfo_t *vglobals,
+vinfo_t *psyco_call_pyfunc(CompilerState *state, PyCodeObject *co, vinfo_t *vglobals,
                            vinfo_t *vdefaults, vinfo_t *arg_tuple,
                            int recursion) {
   CodeBufferObject *codebuf;
-  CompilerState *mypo;
+  CompilerState *callee_state;
   Source *sources;
   vinfo_t *result;
   int tuple_size, argcount, defcount = -2;
@@ -334,7 +334,7 @@ vinfo_t *psyco_call_pyfunc(CompilerState *po, PyCodeObject *co, vinfo_t *vglobal
      including the processor condition codes */
   /* This is expected to have already been done on default arguments;
      see PsycoFunction_New() */
-  if (!psyco_forking(po, arg_tuple->array))
+  if (!psyco_forking(state, arg_tuple->array))
     return NULL;
 
   /* prepare a frame */
@@ -346,32 +346,32 @@ vinfo_t *psyco_call_pyfunc(CompilerState *po, PyCodeObject *co, vinfo_t *vglobal
     goto pyerr; /* Python exception (wrong # of arguments) */
 
   /* try to inline the call */
-  if (!po->pr.is_inlining &&
+  if (!state->pr.is_inlining &&
       (psyco_mp_flags(fncall.merge_points) & MP_FLAGS_INLINABLE)) {
     /* inlining call */
-    result = call_with_inline_frame(po, &fncall, recursion);
+    result = call_with_inline_frame(state, &fncall, recursion);
   } else {
     /* non-inlining call */
-    mypo = psyco_build_frame(&fncall, recursion, &sources);
-    if (mypo == NULL)
+    callee_state = psyco_build_frame(&fncall, recursion, &sources);
+    if (callee_state == NULL)
       goto pyerr;
-    argcount = get_arguments_count(&mypo->vlocals);
+    argcount = get_arguments_count(&callee_state->vlocals);
 
-    /* compile the function (this frees mypo) */
-    codebuf = psyco_compile_code(mypo, CompilerState_Ready(mypo));
+    /* compile the function (this frees callee_state) */
+    codebuf = psyco_compile_code(callee_state, CompilerState_Ready(callee_state));
 
     /* get the run-time argument sources and push them on the stack
        and write the actual CALL */
-    result = psyco_call_psyco(po, codebuf, sources, argcount);
+    result = psyco_call_psyco(state, codebuf, sources, argcount);
     PyMem_FREE(sources);
   }
   return result;
 
 fail_to_default:
-  return psyco_generic_call(po, cimpl_call_pyfunc, CfCommonNewRefPyObject,
+  return psyco_generic_call(state, cimpl_call_pyfunc, CfCommonNewRefPyObject,
                             "lvvv", co, vglobals, vdefaults, arg_tuple);
 
 pyerr:
-  psyco_virtualize_exception(po);
+  psyco_virtualize_exception(state);
   return NULL;
 }

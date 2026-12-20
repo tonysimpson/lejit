@@ -8,7 +8,7 @@
 static source_virtual_t psyco_computed_function;
 
 static bool
-compute_function(CompilerState *po, vinfo_t *v)
+compute_function(CompilerState *state, vinfo_t *v)
 {
     vinfo_t *newobj;
     vinfo_t *code;
@@ -28,7 +28,7 @@ compute_function(CompilerState *po, vinfo_t *v)
     if (qualname == NULL)
         return false;
 
-    newobj = psyco_generic_call(po, PyFunction_NewWithQualName,
+    newobj = psyco_generic_call(state, PyFunction_NewWithQualName,
                                 CfCommonNewRefPyObject, "vvv", code, globals,
                                 qualname);
     if (newobj == NULL)
@@ -38,7 +38,7 @@ compute_function(CompilerState *po, vinfo_t *v)
     do {                                                                \
         other = vinfo_getitem(v, FIELD_INDEX(def));                     \
         if (other != NULL && !psyco_known_NULL(other) &&                \
-            !psyco_put_field(po, newobj, FMUT(FPYREF(def)), other)) {   \
+            !psyco_put_field(state, newobj, FMUT(FPYREF(def)), other)) {   \
             return false;                                               \
         }                                                               \
     } while (0)
@@ -50,13 +50,13 @@ compute_function(CompilerState *po, vinfo_t *v)
 #undef SET_FIELD
 
     /* move the resulting non-virtual Python object back into 'v' */
-    vinfo_move(po, v, newobj);
+    vinfo_move(state, v, newobj);
     return true;
 }
 
 DEFINEFN
 vinfo_t *
-PsycoFunction_NewWithQualName(CompilerState *po, vinfo_t *codeobj,
+PsycoFunction_NewWithQualName(CompilerState *state, vinfo_t *codeobj,
                               vinfo_t *globals, vinfo_t *qualname)
 {
     vinfo_t *r = vinfo_new(VirtualTime_New(&psyco_computed_function));
@@ -85,7 +85,7 @@ PsycoFunction_NewWithQualName(CompilerState *po, vinfo_t *codeobj,
 
 DEFINEFN
 vinfo_t *
-pfunction_simple_call(CompilerState *po, PyObject *f, vinfo_t *arg,
+pfunction_simple_call(CompilerState *state, PyObject *f, vinfo_t *arg,
                       bool allow_inline)
 {
     PyObject *glob;
@@ -114,24 +114,24 @@ pfunction_simple_call(CompilerState *po, PyObject *f, vinfo_t *arg,
             vinfo_new(CompileTime_NewSk(sk_new((long)defl, SkFlagPyObj)));
     }
 
-    saved_inlining = po->pr.is_inlining;
+    saved_inlining = state->pr.is_inlining;
     if (!allow_inline)
-        po->pr.is_inlining = true;
-    result = psyco_call_pyfunc(po, co, fglobals, fdefaults, arg,
-                               po->pr.auto_recursion);
-    po->pr.is_inlining = saved_inlining;
-    vinfo_decref(fdefaults, po);
-    vinfo_decref(fglobals, po);
+        state->pr.is_inlining = true;
+    result = psyco_call_pyfunc(state, co, fglobals, fdefaults, arg,
+                               state->pr.auto_recursion);
+    state->pr.is_inlining = saved_inlining;
+    vinfo_decref(fdefaults, state);
+    vinfo_decref(fglobals, state);
     return result;
 
 fallback:
-    return psyco_generic_call(po, PyFunction_Type.tp_call,
+    return psyco_generic_call(state, PyFunction_Type.tp_call,
                               CfCommonNewRefPyObject, "lvl", (long)f, arg, 0);
 }
 
 DEFINEFN
 vinfo_t *
-pfunction_call(CompilerState *po, vinfo_t *func, vinfo_t *arg, vinfo_t *kw)
+pfunction_call(CompilerState *state, vinfo_t *func, vinfo_t *arg, vinfo_t *kw)
 {
     if (!psyco_known_NULL(kw))
         goto fallback;
@@ -140,9 +140,9 @@ pfunction_call(CompilerState *po, vinfo_t *func, vinfo_t *arg, vinfo_t *kw)
         /* run-time or compile-time values: promote the
            function object as a whole into compile-time */
         PyObject *f;
-        switch (psyco_pyobj_atcompiletime_mega(po, func, &f)) {
+        switch (psyco_pyobj_atcompiletime_mega(state, func, &f)) {
             case 1: /* promotion ok */
-                return pfunction_simple_call(po, f, arg, true);
+                return pfunction_simple_call(state, f, arg, true);
 
             case 0:            /* megamorphic site */
                 goto fallback; /* XXX could do better */
@@ -161,7 +161,7 @@ pfunction_call(CompilerState *po, vinfo_t *func, vinfo_t *arg, vinfo_t *kw)
         fcode = vinfo_getitem(func, iFUNC_CODE);
         if (fcode == NULL)
             return NULL;
-        co = (PyCodeObject *)psyco_pyobj_atcompiletime(po, fcode);
+        co = (PyCodeObject *)psyco_pyobj_atcompiletime(state, fcode);
         if (co == NULL)
             return NULL;
 
@@ -173,18 +173,18 @@ pfunction_call(CompilerState *po, vinfo_t *func, vinfo_t *arg, vinfo_t *kw)
         if (fdefaults == NULL)
             return NULL;
 
-        return psyco_call_pyfunc(po, co, fglobals, fdefaults, arg,
-                                 po->pr.auto_recursion);
+        return psyco_call_pyfunc(state, co, fglobals, fdefaults, arg,
+                                 state->pr.auto_recursion);
     }
 
 fallback:
 
-    return psyco_generic_call(po, PyFunction_Type.tp_call,
+    return psyco_generic_call(state, PyFunction_Type.tp_call,
                               CfCommonNewRefPyObject, "vvv", func, arg, kw);
 }
 
 static vinfo_t *
-pfunc_descr_get(CompilerState *po, PyObject *func, vinfo_t *obj, PyObject *type)
+pfunc_descr_get(CompilerState *state, PyObject *func, vinfo_t *obj, PyObject *type)
 {
     /* see comments of pmember_get() in pdescrobject.c. */
 

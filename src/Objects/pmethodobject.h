@@ -17,7 +17,7 @@
 #define CFUNC_TOTAL   FIELDS_TOTAL(CFUNC_m_self)
 
 
-EXTERNFN vinfo_t* PsycoCFunction_Call(CompilerState* po, vinfo_t* func,
+EXTERNFN vinfo_t* PsycoCFunction_Call(CompilerState* state, vinfo_t* func,
                                       vinfo_t* tuple, vinfo_t* kw);
 
 
@@ -29,7 +29,7 @@ EXTERNFN vinfo_t* PsycoCFunction_Call(CompilerState* po, vinfo_t* func,
    PyCFunction_New(). */
 EXTERNVAR source_virtual_t psyco_computed_cfunction;
 
-PSY_INLINE vinfo_t* PsycoCFunction_New(CompilerState* po, PyMethodDef* ml,
+PSY_INLINE vinfo_t* PsycoCFunction_New(CompilerState* state, PyMethodDef* ml,
                                    vinfo_t* self)
 {
 	vinfo_t* result = vinfo_new(VirtualTime_New(&psyco_computed_cfunction));

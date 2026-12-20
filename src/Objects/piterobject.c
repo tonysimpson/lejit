@@ -3,7 +3,7 @@
 /* for plist_getitem */
 
 
-DEFINEFN vinfo_t* PsycoSeqIter_NEW(CompilerState* po, vinfo_t* seq)
+DEFINEFN vinfo_t* PsycoSeqIter_NEW(CompilerState* state, vinfo_t* seq)
 {
 	vinfo_t* zero;
 	vinfo_t* result = vinfo_new(VirtualTime_New(&psyco_computed_seqiter));
@@ -13,8 +13,8 @@ DEFINEFN vinfo_t* PsycoSeqIter_NEW(CompilerState* po, vinfo_t* seq)
 	/* the iterator index is immediately run-time because it is
 	   very likely to be unpromoted to run-time anyway */
 	zero = psyco_vi_Zero();
-	result->array->items[iSEQITER_IT_INDEX] = make_runtime_copy(po, zero);
-	vinfo_decref(zero, po);
+	result->array->items[iSEQITER_IT_INDEX] = make_runtime_copy(state, zero);
+	vinfo_decref(zero, state);
 	/*result->array->items[SEQITER_IT_INDEX] =
 		vinfo_new(CompileTime_New(0));*/
 	result->array->items[iSEQITER_IT_SEQ] = seq;
@@ -22,28 +22,28 @@ DEFINEFN vinfo_t* PsycoSeqIter_NEW(CompilerState* po, vinfo_t* seq)
 }
 
 
-static vinfo_t* piter_getiter(CompilerState* po, vinfo_t* v)
+static vinfo_t* piter_getiter(CompilerState* state, vinfo_t* v)
 {
 	vinfo_incref(v);
 	return v;
 }
 
-static vinfo_t* piter_iternext(CompilerState* po, vinfo_t* v)
+static vinfo_t* piter_iternext(CompilerState* state, vinfo_t* v)
 {
 	vinfo_t* seq;
 	vinfo_t* index;
 	vinfo_t* result;
 	PyTypeObject* tp;
 
-	seq = psyco_get_const(po, v, SEQITER_it_seq);
+	seq = psyco_get_const(state, v, SEQITER_it_seq);
 	if (seq == NULL)
 		return NULL;
 
-	tp = Psyco_NeedType(po, seq);
+	tp = Psyco_NeedType(state, seq);
 	if (tp == NULL)
 		return NULL;
 
-	index = psyco_get_field(po, v, SEQITER_it_index);
+	index = psyco_get_field(state, v, SEQITER_it_index);
 	if (index == NULL)
 		return NULL;
 	assert_nonneg(index);
@@ -53,33 +53,33 @@ static vinfo_t* piter_iternext(CompilerState* po, vinfo_t* v)
 		   user-overridden __getitem__ slot.  This is what
 		   Python does (although it uses a different trick to
 		   reach that effect). */
-		result = plist_item(po, seq, index);
+		result = plist_item(state, seq, index);
 	}
 	else {
-		result = PsycoSequence_GetItem(po, seq, index);
+		result = PsycoSequence_GetItem(state, seq, index);
 	}
 	if (result == NULL) {
-		vinfo_t* matches = PycException_Matches(po, PyExc_IndexError);
-		if (runtime_NON_NULL_t(po, matches) == true) {
-			PycException_SetVInfo(po, PyExc_StopIteration,
+		vinfo_t* matches = PycException_Matches(state, PyExc_IndexError);
+		if (runtime_NON_NULL_t(state, matches) == true) {
+			PycException_SetVInfo(state, PyExc_StopIteration,
 					      psyco_vi_None());
 		}
 	}
 	else {
-		vinfo_t* index_plus_1 = integer_add_i(po, index, 1, true);
+		vinfo_t* index_plus_1 = integer_add_i(state, index, 1, true);
 		if (index_plus_1 == NULL ||
-		    !psyco_put_field(po, v, SEQITER_it_index, index_plus_1)) {
-			vinfo_decref(result, po);
+		    !psyco_put_field(state, v, SEQITER_it_index, index_plus_1)) {
+			vinfo_decref(result, state);
 			result = NULL;
 		}
-		vinfo_xdecref(index_plus_1, po);
+		vinfo_xdecref(index_plus_1, state);
 	}
-	vinfo_decref(index, po);
+	vinfo_decref(index, state);
 	return result;
 }
 
 
-static bool compute_seqiter(CompilerState* po, vinfo_t* v)
+static bool compute_seqiter(CompilerState* state, vinfo_t* v)
 {
 	vinfo_t* seq;
 	vinfo_t* index;
@@ -93,7 +93,7 @@ static bool compute_seqiter(CompilerState* po, vinfo_t* v)
 	if (seq == NULL)
 		return false;
 
-	newobj = psyco_generic_call(po, PySeqIter_New,
+	newobj = psyco_generic_call(state, PySeqIter_New,
 				    CfCommonNewRefPyObject, "v", seq);
 	if (newobj == NULL)
 		return false;
@@ -104,8 +104,8 @@ static bool compute_seqiter(CompilerState* po, vinfo_t* v)
 	   PyIter_Next() n times but obviously that's not too
 	   good a solution */
 	if (!psyco_knowntobe(index, 0)) {
-		if (!psyco_put_field(po, newobj, SEQITER_it_index, index)) {
-			vinfo_decref(newobj, po);
+		if (!psyco_put_field(state, newobj, SEQITER_it_index, index)) {
+			vinfo_decref(newobj, state);
 			return false;
 		}
 	}
@@ -113,9 +113,9 @@ static bool compute_seqiter(CompilerState* po, vinfo_t* v)
 	/* Remove the SEQITER_IT_INDEX entry from v->array because it
 	   is a mutable field now, and could be changed at any time by
 	   anybody .*/
-	psyco_forget_field(po, v, SEQITER_it_index);
+	psyco_forget_field(state, v, SEQITER_it_index);
 
-	vinfo_move(po, v, newobj);
+	vinfo_move(state, v, newobj);
 	return true;
 }
 

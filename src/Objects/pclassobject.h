@@ -16,7 +16,7 @@
 #define iMETHOD_IM_SELF FIELD_INDEX(METHOD_im_self)
 #define METHOD_TOTAL FIELDS_TOTAL(METHOD_im_self)
 
-EXTERNFN vinfo_t *pinstancemethod_call(CompilerState *po, vinfo_t *methobj,
+EXTERNFN vinfo_t *pinstancemethod_call(CompilerState *state, vinfo_t *methobj,
                                        vinfo_t *arg, vinfo_t *kw);
 
 /***************************************************************/

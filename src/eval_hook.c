@@ -48,10 +48,10 @@ static PyObject *LeEval_EvalFrame(PyThreadState *tstate,
     PyObject *merge_points = psyco_get_merge_points(co, 0);
     if (merge_points != Py_None) {
       if (entry_points->entry == NULL) {
-        CompilerState *po = CompilerState_FromCode(co, frame->f_globals,
+        CompilerState *state = CompilerState_FromCode(co, frame->f_globals,
                                                merge_points, DEFAULT_RECURSION);
         entry_points->globals = frame->f_globals;
-        entry_points->entry = psyco_compile_code(po, CompilerState_Ready(po));
+        entry_points->entry = psyco_compile_code(state, CompilerState_Ready(state));
       }
       if (entry_points->globals == frame->f_globals)
         return LeCode_Run(tstate, entry_points->entry, frame);

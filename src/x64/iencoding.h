@@ -63,8 +63,8 @@ typedef enum {
 EXTERNVAR reg_t RegistersLoop[REG_TOTAL];
 
 /* returns the next register that should be used */
-#define next_free_reg(po)                                                      \
-  ((po)->last_used_reg = RegistersLoop[(int)((po)->last_used_reg)])
+#define next_free_reg(state)                                                      \
+  ((state)->last_used_reg = RegistersLoop[(int)((state)->last_used_reg)])
 
 typedef enum {
   CC_O = 0, /* overflow */
@@ -103,7 +103,7 @@ typedef enum {
 #define INVERT_CC(cc) ((condition_code_t)((int)(cc) ^ 1))
 #define HAVE_CCREG 2
 #define INDEX_CC(cc) ((int)(cc)&1)
-#define HAS_CCREG(po) ((po)->ccregs[0] != NULL || (po)->ccregs[1] != NULL)
+#define HAS_CCREG(state) ((state)->ccregs[0] != NULL || (state)->ccregs[1] != NULL)
 
 /* processor-depend part of CompilerState */
 #define PROCESSOR_STATE_FIELDS                                           \
@@ -113,13 +113,13 @@ typedef enum {
                                  /* ccregs[0] is for "positive" conditions */  \
                                  /* and ccregs[1] for "negative" ones      */  \
   reg_t last_used_reg;           /* the most recently used register        */
-#define INIT_PROCESSOR_STATE(po) (po->last_used_reg = REG_LOOP_START)
+#define INIT_PROCESSOR_STATE(state) (state->last_used_reg = REG_LOOP_START)
 
 #define PROCESSOR_SNAPSHOT_FIELDS short fz_last_used_reg;
-#define SAVE_PROCESSOR_SNAPSHOT(fpo, po)                                   \
-  (fpo->fz_last_used_reg = (int)po->last_used_reg)
-#define RESTORE_PROCESSOR_SNAPSHOT(fpo, po)                                \
-  (po->last_used_reg = (reg_t)fpo->fz_last_used_reg)
+#define SAVE_PROCESSOR_SNAPSHOT(snapshot, state)                                   \
+  (snapshot->fz_last_used_reg = (int)state->last_used_reg)
+#define RESTORE_PROCESSOR_SNAPSHOT(snapshot, state)                                \
+  (state->last_used_reg = (reg_t)snapshot->fz_last_used_reg)
 
 #define INIT_CODE_EMISSION(code)                                               \
   do { /* nothing */                                                           \
@@ -135,7 +135,7 @@ typedef enum {
 /***   Production of code (common instruction encodings)       ***/
 
 /* Most of the following macros implicitely use and update the
- * local variable 'code'. Some also use 'po'. No macro outside the
+ * local variable 'code'. Some also use 'state'. No macro outside the
  * present header file must implicitely use or modify 'code'.
  */
 
@@ -163,52 +163,52 @@ typedef enum {
 #define KSOURCE_SOURCE(src) CompileTime_Get(src)
 #define KNOWN_SOURCE(vi) KSOURCE_SOURCE(((vinfo_t *)(vi))->source)
 
-#define NEXT_FREE_REG() next_free_reg(po)
-#define REG_NUMBER(po, rg) ((po)->reg_array[(int)(rg)])
+#define NEXT_FREE_REG() next_free_reg(state)
+#define REG_NUMBER(state, rg) ((state)->reg_array[(int)(rg)])
 
 /* release a run-time vinfo_t */
 #define RTVINFO_RELEASE(rtsource)                                              \
   do {                                                                         \
     if (!RSOURCE_REG_IS_NONE(rtsource))                                        \
-      REG_NUMBER(po, RSOURCE_REG(rtsource)) = NULL;                            \
+      REG_NUMBER(state, RSOURCE_REG(rtsource)) = NULL;                            \
   } while (0)
 
 /* move a run-time vinfo_t */
 #define RTVINFO_MOVE(rtsource, vtarget)                                        \
   do {                                                                         \
     if (!RSOURCE_REG_IS_NONE(rtsource))                                        \
-      REG_NUMBER(po, RSOURCE_REG(rtsource)) = (vtarget);                       \
+      REG_NUMBER(state, RSOURCE_REG(rtsource)) = (vtarget);                       \
   } while (0)
 
 /* for CompilerState_Duplicate() */
-#define DUPLICATE_PROCESSOR(result, po)                                        \
+#define DUPLICATE_PROCESSOR(result, state)                                        \
   do {                                                                         \
     int i;                                                                     \
     for (i = 0; i < REG_TOTAL; i++)                                            \
-      if (REG_NUMBER(po, i) != NULL)                                           \
-        REG_NUMBER(result, i) = REG_NUMBER(po, i)->tmp;                        \
+      if (REG_NUMBER(state, i) != NULL)                                           \
+        REG_NUMBER(result, i) = REG_NUMBER(state, i)->tmp;                        \
     for (i = 0; i < 2; i++)                                                    \
-      if (po->ccregs[i] != NULL)                                               \
-        result->ccregs[i] = po->ccregs[i]->tmp;                                \
+      if (state->ccregs[i] != NULL)                                               \
+        result->ccregs[i] = state->ccregs[i]->tmp;                                \
                                                                                \
-    result->stack_depth = po->stack_depth;                                     \
-    result->last_used_reg = po->last_used_reg;                                 \
+    result->stack_depth = state->stack_depth;                                     \
+    result->last_used_reg = state->last_used_reg;                                 \
   } while (0)
 
-#define RTVINFO_CHECK(po, vsource, found)                                      \
+#define RTVINFO_CHECK(state, vsource, found)                                      \
   do {                                                                         \
     RunTimeSource _src = (vsource)->source;                                    \
     if (!RSOURCE_REG_IS_NONE(_src)) {                                          \
-      extra_assert(REG_NUMBER(po, RSOURCE_REG(_src)) == (vsource));            \
+      extra_assert(REG_NUMBER(state, RSOURCE_REG(_src)) == (vsource));            \
       found[(int)RSOURCE_REG(_src)] = 1;                                       \
     }                                                                          \
   } while (0)
-#define RTVINFO_CHECKED(po, found)                                             \
+#define RTVINFO_CHECKED(state, found)                                             \
   do {                                                                         \
     int i;                                                                     \
     for (i = 0; i < REG_TOTAL; i++)                                            \
       if (!found[i])                                                           \
-        extra_assert(REG_NUMBER(po, i) == NULL);                               \
+        extra_assert(REG_NUMBER(state, i) == NULL);                               \
   } while (0)
 
 /*****************************************************************
@@ -738,13 +738,13 @@ typedef enum {
 #define PUSH_CC()                                                              \
   do {                                                                         \
     WRITE_1(0x9C);                                                             \
-    psyco_inc_stackdepth(po);                                                  \
+    psyco_inc_stackdepth(state);                                                  \
   } while (0)
 /* @asm: popfq */
 #define POP_CC()                                                               \
   do {                                                                         \
     WRITE_1(0x9D);                                                             \
-    psyco_dec_stackdepth(po);                                                  \
+    psyco_dec_stackdepth(state);                                                  \
   } while (0)
 #define SHIFT_BY_COUNT_ENCODING(r, mod, count)                                 \
   do {                                                                         \
@@ -780,7 +780,7 @@ typedef enum {
 /* XXX get rid of this ?? */
 #define SHIFT_GENERICCL(rg, group) SHIFT_BY_RCX_ENCODING(rg, (group << 3))
 
-#define STACK_POS_OFFSET(stack_pos) (po->stack_depth - (stack_pos))
+#define STACK_POS_OFFSET(stack_pos) (state->stack_depth - (stack_pos))
 
 typedef enum {
   ADD = 0,
@@ -919,45 +919,45 @@ typedef enum {
     }                                                                          \
   } while (0)
 
-EXTERNFN vinfo_t *bininstrgrp(CompilerState *po, int group, bool ovf, bool nonneg,
+EXTERNFN vinfo_t *bininstrgrp(CompilerState *state, int group, bool ovf, bool nonneg,
                               vinfo_t *v1, vinfo_t *v2);
-EXTERNFN vinfo_t *bininstrmul(CompilerState *po, bool ovf, bool nonneg,
+EXTERNFN vinfo_t *bininstrmul(CompilerState *state, bool ovf, bool nonneg,
                               vinfo_t *v1, vinfo_t *v2);
-EXTERNFN vinfo_t *bininstrshift(CompilerState *po, int group, bool nonneg,
+EXTERNFN vinfo_t *bininstrshift(CompilerState *state, int group, bool nonneg,
                                 vinfo_t *v1, vinfo_t *v2);
-EXTERNFN condition_code_t bininstrcmp(CompilerState *po, int base_py_op,
+EXTERNFN condition_code_t bininstrcmp(CompilerState *state, int base_py_op,
                                       vinfo_t *v1, vinfo_t *v2);
-EXTERNFN vinfo_t *bininstrcond(CompilerState *po, condition_code_t cc,
+EXTERNFN vinfo_t *bininstrcond(CompilerState *state, condition_code_t cc,
                                long immed_true, long immed_false);
-EXTERNFN vinfo_t *unaryinstrgrp(CompilerState *po, int group, bool ovf,
+EXTERNFN vinfo_t *unaryinstrgrp(CompilerState *state, int group, bool ovf,
                                 bool nonneg, vinfo_t *v1);
-EXTERNFN vinfo_t *unaryinstrabs(CompilerState *po, bool ovf, bool nonneg,
+EXTERNFN vinfo_t *unaryinstrabs(CompilerState *state, bool ovf, bool nonneg,
                                 vinfo_t *v1);
 
-#define BINARY_INSTR_ADD(ovf, nonneg) bininstrgrp(po, 0, ovf, nonneg, v1, v2)
-#define BINARY_INSTR_OR(ovf, nonneg) bininstrgrp(po, 1, ovf, nonneg, v1, v2)
-#define BINARY_INSTR_AND(ovf, nonneg) bininstrgrp(po, 4, ovf, nonneg, v1, v2)
-#define BINARY_INSTR_SUB(ovf, nonneg) bininstrgrp(po, 5, ovf, nonneg, v1, v2)
-#define BINARY_INSTR_XOR(ovf, nonneg) bininstrgrp(po, 6, ovf, nonneg, v1, v2)
-#define BINARY_INSTR_MUL(ovf, nonneg) bininstrmul(po, ovf, nonneg, v1, v2)
-#define BINARY_INSTR_LSHIFT(nonneg) bininstrshift(po, 4, nonneg, v1, v2)
-#define BINARY_INSTR_RSHIFT(nonneg) bininstrshift(po, 7, nonneg, v1, v2)
-#define BINARY_INSTR_CMP(base_py_op) bininstrcmp(po, base_py_op, v1, v2)
-#define BINARY_INSTR_COND(cc, i1, i2) bininstrcond(po, cc, i1, i2)
-#define UNARY_INSTR_INV(ovf, nonneg) unaryinstrgrp(po, 2, ovf, nonneg, v1)
-#define UNARY_INSTR_NEG(ovf, nonneg) unaryinstrgrp(po, 3, ovf, nonneg, v1)
-#define UNARY_INSTR_ABS(ovf, nonneg) unaryinstrabs(po, ovf, nonneg, v1)
+#define BINARY_INSTR_ADD(ovf, nonneg) bininstrgrp(state, 0, ovf, nonneg, v1, v2)
+#define BINARY_INSTR_OR(ovf, nonneg) bininstrgrp(state, 1, ovf, nonneg, v1, v2)
+#define BINARY_INSTR_AND(ovf, nonneg) bininstrgrp(state, 4, ovf, nonneg, v1, v2)
+#define BINARY_INSTR_SUB(ovf, nonneg) bininstrgrp(state, 5, ovf, nonneg, v1, v2)
+#define BINARY_INSTR_XOR(ovf, nonneg) bininstrgrp(state, 6, ovf, nonneg, v1, v2)
+#define BINARY_INSTR_MUL(ovf, nonneg) bininstrmul(state, ovf, nonneg, v1, v2)
+#define BINARY_INSTR_LSHIFT(nonneg) bininstrshift(state, 4, nonneg, v1, v2)
+#define BINARY_INSTR_RSHIFT(nonneg) bininstrshift(state, 7, nonneg, v1, v2)
+#define BINARY_INSTR_CMP(base_py_op) bininstrcmp(state, base_py_op, v1, v2)
+#define BINARY_INSTR_COND(cc, i1, i2) bininstrcond(state, cc, i1, i2)
+#define UNARY_INSTR_INV(ovf, nonneg) unaryinstrgrp(state, 2, ovf, nonneg, v1)
+#define UNARY_INSTR_NEG(ovf, nonneg) unaryinstrgrp(state, 3, ovf, nonneg, v1)
+#define UNARY_INSTR_ABS(ovf, nonneg) unaryinstrabs(state, ovf, nonneg, v1)
 
-EXTERNFN vinfo_t *bint_add_i(CompilerState *po, vinfo_t *rt1, long value2,
+EXTERNFN vinfo_t *bint_add_i(CompilerState *state, vinfo_t *rt1, long value2,
                              bool unsafe);
-EXTERNFN vinfo_t *bint_mul_i(CompilerState *po, vinfo_t *v1, long value2,
+EXTERNFN vinfo_t *bint_mul_i(CompilerState *state, vinfo_t *v1, long value2,
                              bool ovf);
-EXTERNFN vinfo_t *bint_lshift_i(CompilerState *po, vinfo_t *v1, int counter);
-EXTERNFN vinfo_t *bint_rshift_i(CompilerState *po, vinfo_t *v1, int counter);
-EXTERNFN vinfo_t *bint_urshift_i(CompilerState *po, vinfo_t *v1, int counter);
-EXTERNFN condition_code_t bint_cmp_i(CompilerState *po, int base_py_op,
+EXTERNFN vinfo_t *bint_lshift_i(CompilerState *state, vinfo_t *v1, int counter);
+EXTERNFN vinfo_t *bint_rshift_i(CompilerState *state, vinfo_t *v1, int counter);
+EXTERNFN vinfo_t *bint_urshift_i(CompilerState *state, vinfo_t *v1, int counter);
+EXTERNFN condition_code_t bint_cmp_i(CompilerState *state, int base_py_op,
                                      vinfo_t *rt1, long immed2);
-EXTERNFN vinfo_t *bfunction_result(CompilerState *po, bool ref);
+EXTERNFN vinfo_t *bfunction_result(CompilerState *state, bool ref);
 
 #define PUSH_FROM_RT(source)                                                   \
   do {                                                                         \
@@ -1082,23 +1082,23 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
  * place
  */
 #define STACK_DEPTH_SINCE_CALL()                                               \
-  (po->pr.is_inlining                                                          \
+  (state->pr.is_inlining                                                          \
        ? (LOC_INLINING == NULL                                                 \
               ? (LOC_CONTINUATION == NULL                                      \
                      ? -1                                                      \
-                     : ((po->stack_depth -                                     \
+                     : ((state->stack_depth -                                     \
                          getstack(LOC_CONTINUATION->source)) +                 \
                         (int)sizeof(long)))                                    \
-              : ((po->stack_depth -                                            \
+              : ((state->stack_depth -                                            \
                   getstack(LOC_INLINING->array->items[2]->source)) +           \
                  (int)sizeof(long)))                                           \
-       : ((po->stack_depth - getstack(LOC_CONTINUATION->source)) +             \
+       : ((state->stack_depth - getstack(LOC_CONTINUATION->source)) +             \
           (int)sizeof(long)))
 
 #define BEGIN_CALL(_num_args)                                                  \
   do {                                                                         \
     int _args_left = (_num_args);                                              \
-    int _initial_stack_depth = po->stack_depth;                                \
+    int _initial_stack_depth = state->stack_depth;                                \
     /* align stack to 16 byte */                                               \
     int _stack_correction = 0;                                                 \
     int _args_depth = 0;                                                       \
@@ -1109,7 +1109,7 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
     _stack_correction =                                                        \
         (16 - ((STACK_DEPTH_SINCE_CALL() + _args_depth) % 16)) % 16;           \
     STACK_CORRECTION(_stack_correction);                                       \
-    po->stack_depth += _stack_correction;                                      \
+    state->stack_depth += _stack_correction;                                      \
     do {                                                                       \
   } while (0)
 #define _CHECK_IS_NEXT_ARG(index)                                              \
@@ -1122,8 +1122,8 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
   do {                                                                         \
     extra_assert(_args_left == 0);                                             \
     CALL_R(r);                                                                 \
-    STACK_CORRECTION(_initial_stack_depth - po->stack_depth);                  \
-    po->stack_depth = _initial_stack_depth;                                    \
+    STACK_CORRECTION(_initial_stack_depth - state->stack_depth);                  \
+    state->stack_depth = _initial_stack_depth;                                    \
   } while (0);                                                                 \
   }                                                                            \
   while (0)
@@ -1131,18 +1131,18 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
   do {                                                                         \
     extra_assert(_args_left == 0);                                             \
     CALL_I(immed);                                                             \
-    STACK_CORRECTION(_initial_stack_depth - po->stack_depth);                  \
-    po->stack_depth = _initial_stack_depth;                                    \
+    STACK_CORRECTION(_initial_stack_depth - state->stack_depth);                  \
+    state->stack_depth = _initial_stack_depth;                                    \
   } while (0);                                                                 \
   }                                                                            \
   while (0)
 #define CHECK_AND_UPDATE_TARGET_REG(reg)                                       \
   do {                                                                         \
-    vinfo_t *vi = REG_NUMBER(po, reg);                                         \
+    vinfo_t *vi = REG_NUMBER(state, reg);                                         \
     if (vi != NULL) {                                                          \
       extra_assert(RUNTIME_STACK(vi) != RUNTIME_STACK_NONE);                   \
       SET_RUNTIME_REG_TO_NONE(vi);                                             \
-      REG_NUMBER(po, (reg)) = NULL;                                            \
+      REG_NUMBER(state, (reg)) = NULL;                                            \
     }                                                                          \
   } while (0)
 #define CALL_SET_ARG_IMMED(immed, arg_index)                                   \
@@ -1154,17 +1154,17 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
       MOV_R_I(dst_reg, immed);                                                 \
     } else {                                                                   \
       PUSH_I(immed);                                                           \
-      psyco_inc_stackdepth(po);                                                \
+      psyco_inc_stackdepth(state);                                                \
     }                                                                          \
   } while (0)
 #define CHECK_AND_UPDATE_SOURCE_REG(reg)                                       \
   do {                                                                         \
-    vinfo_t *vi = REG_NUMBER(po, reg);                                         \
+    vinfo_t *vi = REG_NUMBER(state, reg);                                         \
     if (vi != NULL) {                                                          \
       if (!callee_saved_reg_table[RUNTIME_REG(vi)]) {                          \
         extra_assert(RUNTIME_STACK(vi) != RUNTIME_STACK_NONE);                 \
         SET_RUNTIME_REG_TO_NONE(vi);                                           \
-        REG_NUMBER(po, (reg)) = NULL;                                          \
+        REG_NUMBER(state, (reg)) = NULL;                                          \
       }                                                                        \
     }                                                                          \
   } while (0)
@@ -1180,7 +1180,7 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
       CHECK_AND_UPDATE_SOURCE_REG(src_reg);                                    \
     } else {                                                                   \
       PUSH_R(src_reg);                                                         \
-      psyco_inc_stackdepth(po);                                                \
+      psyco_inc_stackdepth(state);                                                \
     }                                                                          \
   } while (0)
 #define CALL_SET_ARG_FROM_RT(source, arg_index)                                \
@@ -1195,7 +1195,7 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
                 STACK_POS_OFFSET(RSOURCE_STACK(source)));                      \
       } else {                                                                 \
         PUSH_O(REG_X64_RSP, STACK_POS_OFFSET(RSOURCE_STACK(source)));          \
-        psyco_inc_stackdepth(po);                                              \
+        psyco_inc_stackdepth(state);                                              \
       }                                                                        \
     } else {                                                                   \
       CALL_SET_ARG_FROM_REG(getreg(source), arg_index);                        \
@@ -1231,7 +1231,7 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
       LEA_R_O(REG_TRANSIENT_1, REG_X64_RSP,                                    \
               STACK_POS_OFFSET(RSOURCE_STACK(source)));                        \
       PUSH_R(REG_TRANSIENT_1);                                                 \
-      psyco_inc_stackdepth(po);                                                \
+      psyco_inc_stackdepth(state);                                                \
     }                                                                          \
   } while (0)
 
@@ -1246,19 +1246,19 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
 #define SAVE_REG_VINFO(vi, rg)                                                 \
   do {                                                                         \
     PUSH_R(rg);                                                                \
-    psyco_inc_stackdepth(po);                                                  \
-    SET_RUNTIME_STACK_TO(vi, po->stack_depth);                                 \
+    psyco_inc_stackdepth(state);                                                  \
+    SET_RUNTIME_STACK_TO(vi, state->stack_depth);                                 \
   } while (0)
 
 /* ensure that the register 'rg' is free */
 #define NEED_REGISTER(rg)                                                      \
   do {                                                                         \
-    vinfo_t *_content = REG_NUMBER(po, (rg));                                  \
+    vinfo_t *_content = REG_NUMBER(state, (rg));                                  \
     if (_content != NULL) {                                                    \
       if (RUNTIME_STACK(_content) == RUNTIME_STACK_NONE)                       \
         SAVE_REG_VINFO(_content, rg);                                          \
       SET_RUNTIME_REG_TO_NONE(_content);                                       \
-      REG_NUMBER(po, (rg)) = NULL;                                             \
+      REG_NUMBER(state, (rg)) = NULL;                                             \
     }                                                                          \
   } while (0)
 
@@ -1269,22 +1269,22 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
 /* same as NEED_CC() but don't overwrite rg */
 #define NEED_CC_REG(rg)                                                        \
   do {                                                                         \
-    if (HAS_CCREG(po))                                                         \
-      code = psyco_compute_cc(po, code, (rg));                                 \
+    if (HAS_CCREG(state))                                                         \
+      code = psyco_compute_cc(state, code, (rg));                                 \
   } while (0)
 /* same as NEED_CC() but don't overwrite the given source */
 #define NEED_CC_SRC(src)                                                       \
   NEED_CC_REG(is_runtime(src) ? RSOURCE_REG(src) : REG_NONE)
 /* internal */
-EXTERNFN code_t *psyco_compute_cc(CompilerState *po, code_t *code,
+EXTERNFN code_t *psyco_compute_cc(CompilerState *state, code_t *code,
                                   reg_t reserved);
 
 #define LOAD_REG_FROM_CONDITION(rg, cc) SET_R_CC(rg, cc)
 
 #define NEED_FREE_REG_COND(targ, cond)                                         \
   do {                                                                         \
-    targ = po->last_used_reg;                                                  \
-    if (!(cond) || REG_NUMBER(po, targ) != NULL) {                             \
+    targ = state->last_used_reg;                                                  \
+    if (!(cond) || REG_NUMBER(state, targ) != NULL) {                             \
       do {                                                                     \
         targ = NEXT_FREE_REG();                                                \
       } while (!(cond));                                                       \
@@ -1308,9 +1308,9 @@ EXTERNFN code_t *psyco_compute_cc(CompilerState *po, code_t *code,
    be returned by the next call to NEED_FREE_REG() */
 #define DELAY_USE_OF(reg)                                                      \
   do {                                                                         \
-    if (RegistersLoop[(int)po->last_used_reg] == (reg))                        \
-      po->last_used_reg = (reg);                                               \
-    if (po->last_used_reg == (reg))                                            \
+    if (RegistersLoop[(int)state->last_used_reg] == (reg))                        \
+      state->last_used_reg = (reg);                                               \
+    if (state->last_used_reg == (reg))                                            \
       NEXT_FREE_REG();                                                         \
   } while (0)
 
@@ -1335,7 +1335,7 @@ EXTERNFN code_t *psyco_compute_cc(CompilerState *po, code_t *code,
 #define RTVINFO_FROM_STACK_TO_REG(v, r)                                        \
   do {                                                                         \
     LOAD_REG_FROM_EBP_BASE(r, RUNTIME_STACK(v));                               \
-    REG_NUMBER(po, r) = (v);                                                   \
+    REG_NUMBER(state, r) = (v);                                                   \
     SET_RUNTIME_REG_TO(v, r);                                                  \
   } while (0)
 
@@ -1347,7 +1347,7 @@ EXTERNFN code_t *psyco_compute_cc(CompilerState *po, code_t *code,
       reg_t _rg;                                                               \
       long _stack;                                                             \
       NEED_FREE_REG(_rg);                                                      \
-      REG_NUMBER(po, _rg) = (vi);                                              \
+      REG_NUMBER(state, _rg) = (vi);                                              \
       _stack = RUNTIME_STACK(vi);                                              \
       SET_RUNTIME_REG_TO(vi, _rg);                                             \
       LOAD_REG_FROM_EBP_BASE(_rg, _stack);                                     \
@@ -1361,8 +1361,8 @@ EXTERNFN code_t *psyco_compute_cc(CompilerState *po, code_t *code,
       reg_t _rg;                                                               \
       NEED_FREE_BYTE_REG(_rg, resrv1, resrv2);                                 \
       if (_currg != REG_NONE)                                                  \
-        REG_NUMBER(po, _currg) = NULL;                                         \
-      REG_NUMBER(po, _rg) = (vi);                                              \
+        REG_NUMBER(state, _currg) = NULL;                                         \
+      REG_NUMBER(state, _rg) = (vi);                                              \
       LOAD_REG_FROM_RT((vi)->source, _rg);                                     \
       SET_RUNTIME_REG_TO(vi, _rg);                                             \
     }                                                                          \
@@ -1496,8 +1496,8 @@ EXTERNFN code_t *psyco_compute_cc(CompilerState *po, code_t *code,
       extra_assert(rg != _rg2);                                                \
       MOV_R_R(_rg2, rg);                                                       \
       SET_RUNTIME_REG_TO(vi, _rg2);                                            \
-      REG_NUMBER(po, _rg2) = vi;                                               \
-      REG_NUMBER(po, rg) = NULL;                                               \
+      REG_NUMBER(state, _rg2) = vi;                                               \
+      REG_NUMBER(state, rg) = NULL;                                               \
     } else {                                                                   \
       LOAD_REG_FROM(vi->source, rg);                                           \
     }                                                                          \

@@ -1,7 +1,7 @@
 #include "pmethodobject.h"
 #include "ptupleobject.h"
 
-static bool compute_cfunction(CompilerState *po, vinfo_t *methobj) {
+static bool compute_cfunction(CompilerState *state, vinfo_t *methobj) {
   vinfo_t *newobj;
   vinfo_t *m_self;
   vinfo_t *m_ml;
@@ -15,13 +15,13 @@ static bool compute_cfunction(CompilerState *po, vinfo_t *methobj) {
     return false;
 
   newobj =
-      psyco_generic_call(po, PyCFunction_NewEx, CfPure | CfCommonNewRefPyObject,
+      psyco_generic_call(state, PyCFunction_NewEx, CfPure | CfCommonNewRefPyObject,
                          "vvl", m_ml, m_self, NULL);
   if (newobj == NULL)
     return false;
 
   /* move the resulting non-virtual Python object back into 'methobj' */
-  vinfo_move(po, methobj, newobj);
+  vinfo_move(state, methobj, newobj);
   return true;
 }
 
@@ -46,26 +46,26 @@ DEFINEVAR source_virtual_t psyco_computed_cfunction;
 /*** C method objects meta-implementation                    ***/
 
 DEFINEFN
-vinfo_t *PsycoCFunction_Call(CompilerState *po, vinfo_t *func, vinfo_t *args,
+vinfo_t *PsycoCFunction_Call(CompilerState *state, vinfo_t *func, vinfo_t *args,
                              vinfo_t *kwargs) {
   long mllong;
-  vinfo_t *vml = psyco_get_const(po, func, CFUNC_m_ml);
+  vinfo_t *vml = psyco_get_const(state, func, CFUNC_m_ml);
   if (vml == NULL)
     return NULL;
 
   /* promote to compile-time the function if we do not know which one
      it is yet */
-  mllong = psyco_atcompiletime(po, vml);
+  mllong = psyco_atcompiletime(state, vml);
   if (mllong == -1) {
     /* -1 is not a valid pointer */
-    extra_assert(PycException_Occurred(po));
+    extra_assert(PycException_Occurred(state));
     return NULL;
   } else {
     PyMethodDef *ml = (PyMethodDef *)CompileTime_Get(vml->source)->value;
     int flags = ml->ml_flags & ~(METH_CLASS | METH_STATIC | METH_COEXIST);
     int tuplesize;
 
-    vinfo_t *vself = psyco_get_const(po, func, CFUNC_m_self);
+    vinfo_t *vself = psyco_get_const(state, func, CFUNC_m_self);
     if (vself == NULL)
       return NULL;
 
@@ -77,26 +77,26 @@ vinfo_t *PsycoCFunction_Call(CompilerState *po, vinfo_t *func, vinfo_t *args,
       tuplesize = PsycoTuple_Load(args);
       if (tuplesize != 1)
         goto use_proxy;
-      return Psyco_META2(po, ml->ml_meth, CfCommonNewRefPyObject, "vv", vself,
+      return Psyco_META2(state, ml->ml_meth, CfCommonNewRefPyObject, "vv", vself,
                   PsycoTuple_GET_ITEM(args, 0));
     case METH_VARARGS:
-      return Psyco_META2(po, ml->ml_meth, CfCommonNewRefPyObject, "vv", vself,
+      return Psyco_META2(state, ml->ml_meth, CfCommonNewRefPyObject, "vv", vself,
                          args);
     case METH_VARARGS | METH_KEYWORDS:
-      return Psyco_META3(po, ml->ml_meth, CfCommonNewRefPyObject, "vvv", vself,
+      return Psyco_META3(state, ml->ml_meth, CfCommonNewRefPyObject, "vvv", vself,
                          args, kwargs);
     case METH_NOARGS:
       tuplesize = PsycoTuple_Load(args);
       if (tuplesize != 0)
         goto use_proxy;
-      return Psyco_META2(po, ml->ml_meth, CfCommonNewRefPyObject, "vl", vself,
+      return Psyco_META2(state, ml->ml_meth, CfCommonNewRefPyObject, "vl", vself,
                          NULL);
     }
   }
 
   /* default, slow version */
 use_proxy:
-  return psyco_generic_call(po, PyObject_Call, CfCommonNewRefPyObject, "vvv",
+  return psyco_generic_call(state, PyObject_Call, CfCommonNewRefPyObject, "vvv",
                             func, args, kwargs);
 }
 

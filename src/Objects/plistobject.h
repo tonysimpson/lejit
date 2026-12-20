@@ -22,9 +22,9 @@
 #define VLIST_LENGTH_MAX   3
 
 
-EXTERNFN vinfo_t* PsycoList_New(CompilerState* po, int size, vinfo_t** source);
+EXTERNFN vinfo_t* PsycoList_New(CompilerState* state, int size, vinfo_t** source);
 EXTERNFN vinfo_t* PsycoList_SingletonNew(vinfo_t* vitem);
-EXTERNFN bool PsycoList_Append(CompilerState* po, vinfo_t* v, vinfo_t* vitem);
+EXTERNFN bool PsycoList_Append(CompilerState* state, vinfo_t* v, vinfo_t* vitem);
 /*EXTERNVAR vinfo_t* psyco_empty_list;*/
 
 /* get the virtual array of items in the list,
@@ -34,10 +34,10 @@ EXTERNFN bool PsycoList_Append(CompilerState* po, vinfo_t* v, vinfo_t* vitem);
 EXTERNFN int PsycoList_Load(vinfo_t* list);
 
 
-EXTERNFN vinfo_t* psyco_plist_concat(CompilerState* po, vinfo_t* a, vinfo_t* b);
+EXTERNFN vinfo_t* psyco_plist_concat(CompilerState* state, vinfo_t* a, vinfo_t* b);
 
 /* for piterobject.c */
-EXTERNFN vinfo_t* plist_item(CompilerState* po, vinfo_t* a, vinfo_t* i);
+EXTERNFN vinfo_t* plist_item(CompilerState* state, vinfo_t* a, vinfo_t* i);
 
 
 #endif /* _PSY_LISTOBJECT_H */

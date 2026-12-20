@@ -2,7 +2,7 @@
 #include "../codegen.h"
 #include "../vcompiler.h"
 
-DEFINEFN vinfo_t* v_mem_mov(CompilerState *po, vinfo_t *v, vinfo_t *base, vinfo_t *index, long offset, unsigned char scale, bool signed_) {
+DEFINEFN vinfo_t* v_mem_mov(CompilerState *state, vinfo_t *v, vinfo_t *base, vinfo_t *index, long offset, unsigned char scale, bool signed_) {
     reg_t v_reg, base_reg, index_reg;
     reg_t r;
     long value = 0;
@@ -14,7 +14,7 @@ DEFINEFN vinfo_t* v_mem_mov(CompilerState *po, vinfo_t *v, vinfo_t *base, vinfo_
 
     if (v != NULL) {
         /* may emit code */
-        if (!compute_vinfo(v, po)) {
+        if (!compute_vinfo(v, state)) {
             return NULL;
         }
     }
@@ -23,7 +23,7 @@ DEFINEFN vinfo_t* v_mem_mov(CompilerState *po, vinfo_t *v, vinfo_t *base, vinfo_
     if (v == NULL) {
         NEED_FREE_REG_COND(v_reg, (v_reg != V_GET_REG(base) && v_reg != V_GET_REG(index)));
         v = vinfo_new(RunTime_New(v_reg, false, (signed_) == false));
-        REG_NUMBER(po, v_reg) = v;
+        REG_NUMBER(state, v_reg) = v;
         read = true;
     } else {
         if (V_IS_RUNTIME(v)) {

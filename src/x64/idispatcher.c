@@ -10,7 +10,7 @@
 
 
 struct dmove_s {
-  CompilerState* po;
+  CompilerState* state;
   int original_stack_depth;
   char* usages;   /* buffer: array of vinfo_t*, see ORIGINAL_VINFO() below */
   int usages_size;
@@ -68,7 +68,7 @@ static void data_original_table(vinfo_t* a, RunTimeSource bsource,
 static void data_update_stack(vinfo_t* a, RunTimeSource bsource,
                               struct dmove_s* dm)
 {
-  CompilerState* po = dm->po;
+  CompilerState* state = dm->state;
   code_t* code = dm->code;
   long dststack = getstack(bsource);
   long srcstack = getstack(a->source);
@@ -117,7 +117,7 @@ static void data_update_stack(vinfo_t* a, RunTimeSource bsource,
         {                  /* stored back in the stack                  */
           NEED_FREE_REG(rg);
           LOAD_REG_FROM_EBP_BASE(rg, srcstack);
-          REG_NUMBER(po, rg) = a;
+          REG_NUMBER(state, rg) = a;
           /*SET_RUNTIME_REG_TO(a, rg); ignored*/
         }
       /* is there already a pending value at 'dststack'? */
@@ -140,7 +140,7 @@ static void data_update_stack(vinfo_t* a, RunTimeSource bsource,
           SAVE_REG_TO_EBP_BASE(rg, dststack);
           /*if (rgb == REG_NONE)
              {
-              REG_NUMBER(po, rg) = NULL;
+              REG_NUMBER(state, rg) = NULL;
               rg = REG_NONE;
              }*/
         }
@@ -150,7 +150,7 @@ static void data_update_stack(vinfo_t* a, RunTimeSource bsource,
              back into the register 'rg' */
           XCHG_REG_AND_EBP_BASE(rg, dststack);
           SET_RUNTIME_REG_TO(overridden, rg);
-          REG_NUMBER(po, rg) = overridden;
+          REG_NUMBER(state, rg) = overridden;
           rg = REG_NONE;
         }
       /* Now 'a' is at 'dststack', but might still be in 'rg' too */
@@ -168,7 +168,7 @@ static void data_update_stack(vinfo_t* a, RunTimeSource bsource,
 static code_t* data_free_unused(code_t* code, struct dmove_s* dm,
                                 vinfo_array_t* aa)
 {
-  /* decref any object that would be present in 'po' but not at all in
+  /* decref any object that would be present in 'state' but not at all in
      the snapshot. Note that it is uncommon that this function actually
      finds any unused object at all. */
   int i = aa->count;
@@ -179,15 +179,15 @@ static code_t* data_free_unused(code_t* code, struct dmove_s* dm,
         {
           if (has_rtref(a->source))
             {
-              CompilerState* po = dm->po;
+              CompilerState* state = dm->state;
               code_t* saved_code;
               a->source = remove_rtref(a->source);
               
-              saved_code = po->code;
-              po->code = code;
-              psyco_decref_rt(po, a);
-              code = po->code;
-              po->code = saved_code;
+              saved_code = state->code;
+              state->code = code;
+              psyco_decref_rt(state, a);
+              code = state->code;
+              state->code = saved_code;
 
               if (code > dm->code_limit)
                 /* oops, buffer overflow. Start a new buffer */
@@ -201,57 +201,57 @@ static code_t* data_free_unused(code_t* code, struct dmove_s* dm,
 }
 
 DEFINEFN
-code_t* psyco_unify(CompilerState* po, vcompatible_t* lastmatch,
+code_t* psyco_unify(CompilerState* state, vcompatible_t* lastmatch,
                     CodeBufferObject** target)
 {
-  /* Update 'po' to match 'lastmatch', then jump to 'lastmatch'. */
+  /* Update 'state' to match 'lastmatch', then jump to 'lastmatch'. */
 
   int i;
   struct dmove_s dm;
-  code_t* code = po->code;
+  code_t* code = state->code;
   code_t* backpointer;
   CodeBufferObject* target_codebuf = lastmatch->matching;
   int sdepth = get_stack_depth(&target_codebuf->snapshot);
-  le_trace_unify(po, target_codebuf); 
+  le_trace_unify(state, target_codebuf); 
   extra_assert(lastmatch->diff == NullArray);  /* unify with exact match only */
-  psyco_assert_coherent(po);
+  psyco_assert_coherent(state);
   dm.usages_size = sdepth + sizeof(vinfo_t**);
   dm.usages = (char*) PyMem_MALLOC(dm.usages_size);
   if (dm.usages == NULL)
     OUT_OF_MEMORY();
   memset(dm.usages, 0, dm.usages_size);   /* set to all NULL */
   memset(dm.copy_regs, 0, sizeof(dm.copy_regs));
-  fz_find_runtimes(&po->vlocals, &target_codebuf->snapshot,
+  fz_find_runtimes(&state->vlocals, &target_codebuf->snapshot,
                    (fz_find_fn) &data_original_table,
                    &dm, false);
 
-  dm.po = po;
-  dm.original_stack_depth = po->stack_depth;
+  dm.state = state;
+  dm.original_stack_depth = state->stack_depth;
   dm.code_origin = code;
-  dm.code_limit = po->codelimit == NULL ? code : po->codelimit;
+  dm.code_limit = state->codelimit == NULL ? code : state->codelimit;
   dm.private_codebuf = NULL;
 
-  if (sdepth > po->stack_depth)
+  if (sdepth > state->stack_depth)
     {
       /* more items in the target stack (uncommon case).
          Let the stack grow. */
       le_trace_begin_simple_code(code);
-      STACK_CORRECTION(sdepth - po->stack_depth);
+      STACK_CORRECTION(sdepth - state->stack_depth);
       le_trace_end_simple_code(code);
-      po->stack_depth = sdepth;
+      state->stack_depth = sdepth;
     }
 
   /* update the stack */
   dm.code = code;
-  fz_find_runtimes(&po->vlocals, &target_codebuf->snapshot,
+  fz_find_runtimes(&state->vlocals, &target_codebuf->snapshot,
                    (fz_find_fn) &data_update_stack,
                    &dm, true);
   code = dm.code;
 
-  /* decref any object that would be present in 'po' but not at all in
+  /* decref any object that would be present in 'state' but not at all in
      the snapshot (data_update_stack() has removed the 'ref' tag of all
-     vinfo_ts it actually used from 'po') */
-  code = data_free_unused(code, &dm, &po->vlocals);
+     vinfo_ts it actually used from 'state') */
+  code = data_free_unused(code, &dm, &state->vlocals);
 
   /* update the registers (1): reg-to-reg moves and exchanges */
     for (i=0; i<REG_TOTAL; i++) {
@@ -261,14 +261,14 @@ code_t* psyco_unify(CompilerState* po, vcompatible_t* lastmatch,
             if (rg != REG_NONE) {
                 if (rg != i) {
                     /* Value v is in rg but needs to be in register i */
-                    vinfo_t *v2 = REG_NUMBER(po, i);
+                    vinfo_t *v2 = REG_NUMBER(state, i);
                     if (v2 != NULL) {
                         /* Theres something in register i exchange and update */
                         le_trace_begin_simple_code(code);
                         XCHG_R_R(rg, i);
-                        REG_NUMBER(po, i) = v;
+                        REG_NUMBER(state, i) = v;
                         SET_RUNTIME_REG_TO(v, i);
-                        REG_NUMBER(po, rg) = v2;
+                        REG_NUMBER(state, rg) = v2;
                         SET_RUNTIME_REG_TO(v2, rg);
                         le_trace_end_simple_code(code);
                     }
@@ -276,8 +276,8 @@ code_t* psyco_unify(CompilerState* po, vcompatible_t* lastmatch,
                         /* Register i is free just move rg to i */
                         le_trace_begin_simple_code(code);
                         MOV_R_R(i, rg);
-                        REG_NUMBER(po, rg) = NULL;
-                        REG_NUMBER(po, i) = v;
+                        REG_NUMBER(state, rg) = NULL;
+                        REG_NUMBER(state, i) = v;
                         SET_RUNTIME_REG_TO(v, i);
                         le_trace_end_simple_code(code);
                     }
@@ -303,7 +303,7 @@ code_t* psyco_unify(CompilerState* po, vcompatible_t* lastmatch,
 
     /* done */
     le_trace_begin_simple_code(code);
-    STACK_CORRECTION(sdepth - po->stack_depth);
+    STACK_CORRECTION(sdepth - state->stack_depth);
     le_trace_end_simple_code(code);
 
   if (code > dm.code_limit) {
@@ -317,7 +317,7 @@ code_t* psyco_unify(CompilerState* po, vcompatible_t* lastmatch,
   
   /* start a new buffer if the last JUMP_TO overflowed,
      but not if we had no room at all in the first place. */
-  if (code > dm.code_limit && po->codelimit != NULL)
+  if (code > dm.code_limit && state->codelimit != NULL)
     {
       /* the JMP instruction emitted by JUMP_TO() is not position-
          independent; we must emit it again at the new position */
@@ -339,11 +339,11 @@ code_t* psyco_unify(CompilerState* po, vcompatible_t* lastmatch,
       SHRINK_CODE_BUFFER(dm.private_codebuf, code, "unify");
       *target = dm.private_codebuf;
       /* add a jump from the original code buffer to the new one */
-      code = po->code;
+      code = state->code;
       le_trace_begin_simple_code(code);
       JUMP_TO((code_t*) dm.private_codebuf->codestart);
       le_trace_end_simple_code(code);
     }
-  CompilerState_Delete(po);
+  CompilerState_Delete(state);
   return code;
 }

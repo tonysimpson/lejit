@@ -25,7 +25,7 @@
  * on invalid args is different
  */
 #define PMATH_CONVERT_TO_DOUBLE(vobj, v)			\
-    switch (psyco_convert_to_double(po, vobj, &v)) {	\
+    switch (psyco_convert_to_double(state, vobj, &v)) {	\
     case true:							\
         break;   /* fine */					\
     case false:							\
@@ -35,25 +35,25 @@
     }
 
 #define PMATH_RELEASE_DOUBLE(v) \
-    vinfo_decref(v, po);
+    vinfo_decref(v, state);
 
 # define PMATH_FUNC1(funcname, func)\
 static PyCFunction fallback_##func;\
-static vinfo_t* pmath_##func(CompilerState* po, vinfo_t* vself, vinfo_t* v) {\
+static vinfo_t* pmath_##func(CompilerState* state, vinfo_t* vself, vinfo_t* v) {\
     vinfo_t *a, *x;\
     PMATH_CONVERT_TO_DOUBLE(v, a);\
-    x = psyco_generic_call(po, func, CfPure|CfReturnTypeDouble, "d", a);\
+    x = psyco_generic_call(state, func, CfPure|CfReturnTypeDouble, "d", a);\
     PMATH_RELEASE_DOUBLE(a);\
     return x != NULL ? PsycoFloat_FROM_DOUBLE(x) : NULL;\
 fallback:\
-    return psyco_generic_call(po, fallback_##func, CfCommonNewRefPyObject,"lv" , NULL, v);\
+    return psyco_generic_call(state, fallback_##func, CfCommonNewRefPyObject,"lv" , NULL, v);\
 error:\
     return NULL;\
 }
 
 #define PMATH_FUNC2(funcname, func ) \
 static PyCFunction fallback_##func; \
-static vinfo_t* pmath_##func(CompilerState* po, vinfo_t* vself, vinfo_t* varg) { \
+static vinfo_t* pmath_##func(CompilerState* state, vinfo_t* vself, vinfo_t* varg) { \
     vinfo_t *a=NULL, *b, *x; \
     vinfo_t *v1, *v2; \
     int tuplesize = PsycoTuple_Load(varg); \
@@ -63,13 +63,13 @@ static vinfo_t* pmath_##func(CompilerState* po, vinfo_t* vself, vinfo_t* varg) {
     v2 = PsycoTuple_GET_ITEM(varg, 1); \
     PMATH_CONVERT_TO_DOUBLE(v1, a); \
     PMATH_CONVERT_TO_DOUBLE(v2, b); \
-    x = psyco_generic_call(po, func, CfPure|CfReturnTypeDouble, \
+    x = psyco_generic_call(state, func, CfPure|CfReturnTypeDouble, \
                             "dd", a, b); \
     PMATH_RELEASE_DOUBLE(a); \
     PMATH_RELEASE_DOUBLE(b); \
     return x != NULL ? PsycoFloat_FROM_DOUBLE(x) : NULL;\
 fallback:                                                   \
-    return psyco_generic_call(po, fallback_##func,          \
+    return psyco_generic_call(state, fallback_##func,          \
                                 CfCommonNewRefPyObject,    \
                                 "lv", NULL, varg);            \
 error:                                                      \

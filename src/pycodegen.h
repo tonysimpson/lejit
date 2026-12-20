@@ -10,24 +10,24 @@
 
 
 /* emit Py_INCREF(v) */
-PSY_INLINE bool psyco_incref_v(CompilerState* po, vinfo_t* v)
+PSY_INLINE bool psyco_incref_v(CompilerState* state, vinfo_t* v)
 {
-  if (!compute_vinfo(v, po)) return false;
-  psyco_incref_nv(po, v);
+  if (!compute_vinfo(v, state)) return false;
+  psyco_incref_nv(state, v);
   return true;
 }
 
 /* emit Py_DECREF(v) */
-PSY_INLINE void psyco_decref_v(CompilerState* po, vinfo_t* v)
+PSY_INLINE void psyco_decref_v(CompilerState* state, vinfo_t* v)
 {
   switch (gettime(v->source)) {
     
   case RunTime:
-    psyco_decref_rt(po, v);
+    psyco_decref_rt(state, v);
     break;
 
   case CompileTime:
-    psyco_decref_c(po, (PyObject*) CompileTime_Get(v->source)->value);
+    psyco_decref_c(state, (PyObject*) CompileTime_Get(v->source)->value);
     break;
   }
 }
@@ -48,19 +48,19 @@ PSY_INLINE bool eat_reference(vinfo_t* vi)
 }
 
 /* force a reference to be consumed */
-PSY_INLINE void consume_reference(CompilerState* po, vinfo_t* vi)
+PSY_INLINE void consume_reference(CompilerState* state, vinfo_t* vi)
 {
 	if (!eat_reference(vi))
-		psyco_incref_v(po, vi);
+		psyco_incref_v(state, vi);
 }
 
 /* make sure we have a reference on 'vi' */
-PSY_INLINE void need_reference(CompilerState* po, vinfo_t* vi)
+PSY_INLINE void need_reference(CompilerState* state, vinfo_t* vi)
 {
   if ((vi->source & (TimeMask | RunTime_NoRef)) == (RunTime | RunTime_NoRef))
     {
       vi->source = add_rtref(vi->source);
-      psyco_incref_rt(po, vi);
+      psyco_incref_rt(state, vi);
     }
 }
 

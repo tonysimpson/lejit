@@ -32,10 +32,10 @@ DEFINEFN
 void le_trace_end_simple_code(code_t *code) {}
 
 DEFINEFN
-void le_trace_begin_code(CompilerState *po) {}
+void le_trace_begin_code(CompilerState *state) {}
 
 DEFINEFN
-void le_trace_end_code(CompilerState *po) {}
+void le_trace_end_code(CompilerState *state) {}
 
 DEFINEFN
 void le_trace_jump(code_t *location, code_t *target) {}
@@ -73,7 +73,7 @@ DEFINEFN
 void le_trace_run_fail(PyCodeObject *co, char *reason) {}
 
 DEFINEFN
-void le_trace_unify(CompilerState *po, CodeBufferObject *match) {}
+void le_trace_unify(CompilerState *state, CodeBufferObject *match) {}
 #endif
 
 DEFINEFN

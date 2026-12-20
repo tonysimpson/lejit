@@ -8,14 +8,14 @@
 
 DEFINEFN
 code_t *
-psyco_finish_return(CompilerState *po, Source retval)
+psyco_finish_return(CompilerState *state, Source retval)
 {
     code_t *code;
     int retpos = getstack(LOC_CONTINUATION->source);
     extra_assert(retpos != RunTime_StackNone);
-    function_return(po, retval, retpos);
-    code = po->code;
-    CompilerState_Delete(po);
+    function_return(state, retval, retpos);
+    code = state->code;
+    CompilerState_Delete(state);
     return code;
 }
 
@@ -34,14 +34,14 @@ cc_from_vsource(Source source)
 }
 
 static bool
-generic_computed_cc(CompilerState *po, vinfo_t *v)
+generic_computed_cc(CompilerState *state, vinfo_t *v)
 {
     /* also upon forking, because the condition codes cannot be
        sent as arguments (function calls typically require adds
        and subs to adjust the stack). */
-    /* 'v' should be one of the po->ccregs[_] here */
+    /* 'v' should be one of the state->ccregs[_] here */
     BEGIN_CODE
-    code = psyco_compute_cc(po, code
+    code = psyco_compute_cc(state, code
 #if REG_TOTAL > 0
                             ,
                             REG_NONE
@@ -53,20 +53,20 @@ generic_computed_cc(CompilerState *po, vinfo_t *v)
 
 DEFINEFN
 vinfo_t *
-psyco_vinfo_condition(CompilerState *po, condition_code_t cc)
+psyco_vinfo_condition(CompilerState *state, condition_code_t cc)
 {
     vinfo_t *result;
     if ((int)cc < CC_TOTAL) {
         int index = INDEX_CC(cc);
-        if (po->ccregs[index] != NULL) {
+        if (state->ccregs[index] != NULL) {
             /* there is already a value in the processor flags register */
             condition_code_t prevcc =
-                psyco_vsource_cc(po->ccregs[index]->source);
+                psyco_vsource_cc(state->ccregs[index]->source);
             extra_assert(prevcc != CC_ALWAYS_FALSE);
 
             if (prevcc == cc) {
                 /* it is the same condition, so reuse it */
-                result = po->ccregs[index];
+                result = state->ccregs[index];
                 vinfo_incref(result);
                 return result;
             }
@@ -78,9 +78,9 @@ psyco_vinfo_condition(CompilerState *po, condition_code_t cc)
                 END_CODE
             }
         }
-        extra_assert(po->ccregs[index] == NULL);
+        extra_assert(state->ccregs[index] == NULL);
         result = vinfo_new(VirtualTime_New(cc_functions_table + (int)cc));
-        po->ccregs[index] = result;
+        state->ccregs[index] = result;
     }
     else
         result = vinfo_new(CompileTime_New(cc == CC_ALWAYS_TRUE));
@@ -110,27 +110,27 @@ psyco_vsource_cc(Source source)
 
 DEFINEFN
 void
-psyco_resolved_cc(CompilerState *po, condition_code_t cc_known_true)
+psyco_resolved_cc(CompilerState *state, condition_code_t cc_known_true)
 {
     if ((int)cc_known_true < CC_TOTAL) {
         vinfo_t *v;
         int index;
 
         index = INDEX_CC(cc_known_true);
-        v = po->ccregs[index];
+        v = state->ccregs[index];
         if (v != NULL && psyco_vsource_cc(v->source) == cc_known_true) {
             sk_incref(&psyco_skOne);
             v->source = CompileTime_NewSk(&psyco_skOne);
-            po->ccregs[index] = NULL;
+            state->ccregs[index] = NULL;
         }
 
         index = INDEX_CC(INVERT_CC(cc_known_true));
-        v = po->ccregs[index];
+        v = state->ccregs[index];
         if (v != NULL &&
             psyco_vsource_cc(v->source) == INVERT_CC(cc_known_true)) {
             sk_incref(&psyco_skZero);
             v->source = CompileTime_NewSk(&psyco_skZero);
-            po->ccregs[index] = NULL;
+            state->ccregs[index] = NULL;
         }
     }
 }
@@ -145,11 +145,11 @@ psyco_resolved_cc(CompilerState *po, condition_code_t cc_known_true)
 /***   run-time switches                                       ***/
 
 static bool
-computed_promotion(CompilerState *po, vinfo_t *v)
+computed_promotion(CompilerState *state, vinfo_t *v)
 {
     /* uncomputable, but still use the address of computed_promotion() as a
        tag to figure out if a virtual source is a c_promotion_s structure. */
-    return psyco_vsource_not_important.compute_fn(po, v);
+    return psyco_vsource_not_important.compute_fn(state, v);
 }
 
 DEFINEVAR c_promotion_t psyco_nonfixed_promotion;
@@ -169,17 +169,17 @@ psyco_vsource_is_promotion(VirtualTimeSource source)
 
 /* implemented in iencoding.c */
 EXTERNFN vinfo_t *
-compile_time_call(CompilerState *po, void *c_function, int flags, int arg_count,
+compile_time_call(CompilerState *state, void *c_function, int flags, int arg_count,
                   char argtags[], long args[]);
 EXTERNFN vinfo_t *
-run_time_call(CompilerState *po, void *c_function, int flags, int arg_count,
+run_time_call(CompilerState *state, void *c_function, int flags, int arg_count,
               char argtags[], long args[], int total_output_array_size);
 
 #define MAX_ARGUMENTS_COUNT 7
 
 DEFINEFN
 vinfo_t *
-psyco_generic_call(CompilerState *po, void *c_function, int flags,
+psyco_generic_call(CompilerState *state, void *c_function, int flags,
                    const char *arguments, ...)
 {
     char argtags[MAX_ARGUMENTS_COUNT];
@@ -207,7 +207,7 @@ psyco_generic_call(CompilerState *po, void *c_function, int flags,
                 break;
             case 'd':
                 vi = (vinfo_t *)arg;
-                if (!compute_vinfo(vi, po))
+                if (!compute_vinfo(vi, state))
                     return NULL;
                 if (!is_compiletime(vi->source)) {
                     flags &= ~CfPure;
@@ -221,7 +221,7 @@ psyco_generic_call(CompilerState *po, void *c_function, int flags,
             case 'v':
                 /* Compute all values first */
                 vi = (vinfo_t *)arg;
-                if (!compute_vinfo(vi, po))
+                if (!compute_vinfo(vi, state))
                     return NULL;
                 if (!is_compiletime(vi->source)) {
                     flags &= ~CfPure;
@@ -278,7 +278,7 @@ psyco_generic_call(CompilerState *po, void *c_function, int flags,
             }
         }
         vresult =
-            compile_time_call(po, c_function, flags, count, argtags, args);
+            compile_time_call(state, c_function, flags, count, argtags, args);
         if (has_refs) {
             if (vresult == NULL) {
                 for (i = 0; i < count; i++) {
@@ -304,7 +304,7 @@ psyco_generic_call(CompilerState *po, void *c_function, int flags,
     }
     else {
         /* compile the run time call */
-        vresult = run_time_call(po, c_function, flags, count, argtags, args,
+        vresult = run_time_call(state, c_function, flags, count, argtags, args,
                                 totalstackspace);
         if (vresult == NULL && has_refs) {
             /* error - we should free the vinfo_ts we created */
@@ -316,7 +316,7 @@ psyco_generic_call(CompilerState *po, void *c_function, int flags,
                         vinfo_t *v = array->items[j];
                         array->items[j] = NULL;
                         v->source = remove_rtref(v->source);
-                        vinfo_decref(v, po);
+                        vinfo_decref(v, state);
                     }
                 }
             }
@@ -330,11 +330,11 @@ psyco_generic_call(CompilerState *po, void *c_function, int flags,
 
 /* forward */
 static condition_code_t
-int_cmp_i(CompilerState *po, vinfo_t *rt1, long immed2, int py_op);
+int_cmp_i(CompilerState *state, vinfo_t *rt1, long immed2, int py_op);
 
 DEFINEFN
 condition_code_t
-integer_non_null(CompilerState *po, vinfo_t *vi)
+integer_non_null(CompilerState *state, vinfo_t *vi)
 {
     condition_code_t result;
 
@@ -342,7 +342,7 @@ integer_non_null(CompilerState *po, vinfo_t *vi)
         result = psyco_vsource_cc(vi->source);
         if (result != CC_ALWAYS_FALSE)
             return result;
-        if (!compute_vinfo(vi, po))
+        if (!compute_vinfo(vi, state))
             return CC_ERROR;
     }
     if (is_compiletime(vi->source)) {
@@ -359,14 +359,14 @@ integer_non_null(CompilerState *po, vinfo_t *vi)
 
 DEFINEFN
 condition_code_t
-integer_NON_NULL(CompilerState *po, vinfo_t *vi)
+integer_NON_NULL(CompilerState *state, vinfo_t *vi)
 {
     condition_code_t result;
 
     if (vi == NULL)
         return CC_ERROR;
 
-    result = integer_non_null(po, vi);
+    result = integer_non_null(state, vi);
 
     /* 'vi' cannot be a reference to a Python object if we are
        asking ourselves if it is NULL or not. So the following
@@ -375,22 +375,22 @@ integer_NON_NULL(CompilerState *po, vinfo_t *vi)
 #if ALL_CHECKS
     extra_assert(!has_rtref(vi->source));
     {
-        code_t *code1 = po->code;
+        code_t *code1 = state->code;
 #endif
-        vinfo_decref(vi, po);
+        vinfo_decref(vi, state);
 #if ALL_CHECKS
-        extra_assert(po->code == code1);
+        extra_assert(state->code == code1);
     }
 #endif
     return result;
 }
 
 #define GENERIC_BINARY_HEADER                             \
-    if (!compute_vinfo(v2, po) || !compute_vinfo(v1, po)) \
+    if (!compute_vinfo(v2, state) || !compute_vinfo(v1, state)) \
     return NULL
 
 #define GENERIC_BINARY_HEADER_i \
-    if (!compute_vinfo(v1, po)) \
+    if (!compute_vinfo(v1, state)) \
     return NULL
 
 #define GENERIC_BINARY_CT_CT(c_code)                                \
@@ -403,7 +403,7 @@ integer_NON_NULL(CompilerState *po, vinfo_t *vi)
 
 DEFINEFN
 vinfo_t *
-integer_add(CompilerState *po, vinfo_t *v1, vinfo_t *v2, bool ovf)
+integer_add(CompilerState *state, vinfo_t *v1, vinfo_t *v2, bool ovf)
 {
     GENERIC_BINARY_HEADER;
     if (is_compiletime(v1->source)) {
@@ -421,7 +421,7 @@ integer_add(CompilerState *po, vinfo_t *v1, vinfo_t *v2, bool ovf)
             return vinfo_new(CompileTime_New(c));
         }
         if (!ovf)
-            return bint_add_i(po, v2, a, false);
+            return bint_add_i(state, v2, a, false);
     }
     else if (is_compiletime(v2->source)) {
         long b = CompileTime_Get(v2->source)->value;
@@ -431,7 +431,7 @@ integer_add(CompilerState *po, vinfo_t *v1, vinfo_t *v2, bool ovf)
             return v1;
         }
         if (!ovf)
-            return bint_add_i(po, v1, b, false);
+            return bint_add_i(state, v1, b, false);
     }
     return BINARY_INSTR_ADD(
         ovf, ovf && is_nonneg(v1->source) && is_nonneg(v2->source));
@@ -439,7 +439,7 @@ integer_add(CompilerState *po, vinfo_t *v1, vinfo_t *v2, bool ovf)
 
 DEFINEFN
 vinfo_t *
-integer_add_i(CompilerState *po, vinfo_t *v1, long value2, bool unsafe)
+integer_add_i(CompilerState *state, vinfo_t *v1, long value2, bool unsafe)
 {
     if (value2 == 0) {
         /* adding zero to v1 */
@@ -452,13 +452,13 @@ integer_add_i(CompilerState *po, vinfo_t *v1, long value2, bool unsafe)
             long c = CompileTime_Get(v1->source)->value + value2;
             return vinfo_new(CompileTime_New(c));
         }
-        return bint_add_i(po, v1, value2, unsafe);
+        return bint_add_i(state, v1, value2, unsafe);
     }
 }
 
 DEFINEFN
 vinfo_t *
-integer_sub(CompilerState *po, vinfo_t *v1, vinfo_t *v2, bool ovf)
+integer_sub(CompilerState *state, vinfo_t *v1, vinfo_t *v2, bool ovf)
 {
     GENERIC_BINARY_HEADER;
     if (is_compiletime(v1->source)) {
@@ -479,14 +479,14 @@ integer_sub(CompilerState *po, vinfo_t *v1, vinfo_t *v2, bool ovf)
             return v1;
         }
         if (!ovf)
-            return bint_add_i(po, v1, -b, false);
+            return bint_add_i(state, v1, -b, false);
     }
     return BINARY_INSTR_SUB(ovf, false);
 }
 
 DEFINEFN
 vinfo_t *
-integer_or(CompilerState *po, vinfo_t *v1, vinfo_t *v2)
+integer_or(CompilerState *state, vinfo_t *v1, vinfo_t *v2)
 {
     GENERIC_BINARY_HEADER;
     GENERIC_BINARY_CT_CT(a | b);
@@ -496,7 +496,7 @@ integer_or(CompilerState *po, vinfo_t *v1, vinfo_t *v2)
 
 DEFINEFN
 vinfo_t *
-integer_xor(CompilerState *po, vinfo_t *v1, vinfo_t *v2)
+integer_xor(CompilerState *state, vinfo_t *v1, vinfo_t *v2)
 {
     GENERIC_BINARY_HEADER;
     GENERIC_BINARY_CT_CT(a ^ b);
@@ -506,7 +506,7 @@ integer_xor(CompilerState *po, vinfo_t *v1, vinfo_t *v2)
 
 DEFINEFN
 vinfo_t *
-integer_and(CompilerState *po, vinfo_t *v1, vinfo_t *v2)
+integer_and(CompilerState *state, vinfo_t *v1, vinfo_t *v2)
 {
     GENERIC_BINARY_HEADER;
     GENERIC_BINARY_CT_CT(a & b);
@@ -515,7 +515,7 @@ integer_and(CompilerState *po, vinfo_t *v1, vinfo_t *v2)
 }
 
 static vinfo_t *
-int_mul_i(CompilerState *po, vinfo_t *v1, long value2, bool ovf)
+int_mul_i(CompilerState *state, vinfo_t *v1, long value2, bool ovf)
 {
     switch (value2) {
         case 0:
@@ -526,16 +526,16 @@ int_mul_i(CompilerState *po, vinfo_t *v1, long value2, bool ovf)
     }
     if (((value2 - 1) & value2) == 0 && value2 >= 0 && !ovf) {
         /* value2 is a power of two */
-        return bint_lshift_i(po, v1, intlog2(value2));
+        return bint_lshift_i(state, v1, intlog2(value2));
     }
     else {
-        return bint_mul_i(po, v1, value2, ovf);
+        return bint_mul_i(state, v1, value2, ovf);
     }
 }
 
 DEFINEFN
 vinfo_t *
-integer_mul(CompilerState *po, vinfo_t *v1, vinfo_t *v2, bool ovf)
+integer_mul(CompilerState *state, vinfo_t *v1, vinfo_t *v2, bool ovf)
 {
     GENERIC_BINARY_HEADER;
     if (is_compiletime(v1->source)) {
@@ -548,11 +548,11 @@ integer_mul(CompilerState *po, vinfo_t *v1, vinfo_t *v2, bool ovf)
                 return NULL; /* overflow */
             return vinfo_new(CompileTime_New(a * b));
         }
-        return int_mul_i(po, v2, a, ovf);
+        return int_mul_i(state, v2, a, ovf);
     }
     else if (is_compiletime(v2->source)) {
         long b = CompileTime_Get(v2->source)->value;
-        return int_mul_i(po, v1, b, ovf);
+        return int_mul_i(state, v1, b, ovf);
     }
     return BINARY_INSTR_MUL(
         ovf, ovf && is_rtnonneg(v1->source) && is_rtnonneg(v2->source));
@@ -560,35 +560,35 @@ integer_mul(CompilerState *po, vinfo_t *v1, vinfo_t *v2, bool ovf)
 
 DEFINEFN
 vinfo_t *
-integer_mul_i(CompilerState *po, vinfo_t *v1, long value2)
+integer_mul_i(CompilerState *state, vinfo_t *v1, long value2)
 {
     GENERIC_BINARY_HEADER_i;
     if (is_compiletime(v1->source)) {
         long c = CompileTime_Get(v1->source)->value * value2;
         return vinfo_new(CompileTime_New(c));
     }
-    return int_mul_i(po, v1, value2, false);
+    return int_mul_i(state, v1, value2, false);
 }
 
 DEFINEFN
 vinfo_t *
-integer_lshift(CompilerState *po, vinfo_t *v1, vinfo_t *v2)
+integer_lshift(CompilerState *state, vinfo_t *v1, vinfo_t *v2)
 {
     condition_code_t cc;
     GENERIC_BINARY_HEADER;
     if (is_compiletime(v2->source))
-        return integer_lshift_i(po, v1, CompileTime_Get(v2->source)->value);
+        return integer_lshift_i(state, v1, CompileTime_Get(v2->source)->value);
 
-    cc = int_cmp_i(po, v2, LONG_BIT, Py_GE | COMPARE_UNSIGNED);
+    cc = int_cmp_i(state, v2, LONG_BIT, Py_GE | COMPARE_UNSIGNED);
     if (cc == CC_ERROR)
         return NULL;
 
-    if (runtime_condition_f(po, cc)) {
-        cc = int_cmp_i(po, v2, 0, Py_LT);
+    if (runtime_condition_f(state, cc)) {
+        cc = int_cmp_i(state, v2, 0, Py_LT);
         if (cc == CC_ERROR)
             return NULL;
-        if (runtime_condition_f(po, cc)) {
-            PycException_SetString(po, PyExc_ValueError,
+        if (runtime_condition_f(state, cc)) {
+            PycException_SetString(state, PyExc_ValueError,
                                    "negative shift count");
             return NULL;
         }
@@ -599,7 +599,7 @@ integer_lshift(CompilerState *po, vinfo_t *v1, vinfo_t *v2)
 
 DEFINEFN
 vinfo_t *
-integer_lshift_i(CompilerState *po, vinfo_t *v1, long counter)
+integer_lshift_i(CompilerState *state, vinfo_t *v1, long counter)
 {
     GENERIC_BINARY_HEADER_i;
     if (0 < counter && counter < LONG_BIT) {
@@ -608,7 +608,7 @@ integer_lshift_i(CompilerState *po, vinfo_t *v1, long counter)
             return vinfo_new(CompileTime_New(c));
         }
         else
-            return bint_lshift_i(po, v1, counter);
+            return bint_lshift_i(state, v1, counter);
     }
     else if (counter == 0) {
         vinfo_incref(v1);
@@ -617,41 +617,41 @@ integer_lshift_i(CompilerState *po, vinfo_t *v1, long counter)
     else if (counter >= LONG_BIT)
         return vinfo_new(CompileTime_New(0));
     else {
-        PycException_SetString(po, PyExc_ValueError, "negative shift count");
+        PycException_SetString(state, PyExc_ValueError, "negative shift count");
         return NULL;
     }
 }
 
 DEFINEFN /* signed */
     vinfo_t *
-    integer_rshift(CompilerState *po, vinfo_t *v1, vinfo_t *v2)
+    integer_rshift(CompilerState *state, vinfo_t *v1, vinfo_t *v2)
 {
     condition_code_t cc;
     GENERIC_BINARY_HEADER;
     if (is_compiletime(v2->source))
-        return integer_rshift_i(po, v1, CompileTime_Get(v2->source)->value);
+        return integer_rshift_i(state, v1, CompileTime_Get(v2->source)->value);
 
-    cc = int_cmp_i(po, v2, LONG_BIT, Py_GE | COMPARE_UNSIGNED);
+    cc = int_cmp_i(state, v2, LONG_BIT, Py_GE | COMPARE_UNSIGNED);
     if (cc == CC_ERROR)
         return NULL;
 
-    if (runtime_condition_f(po, cc)) {
-        cc = int_cmp_i(po, v2, 0, Py_LT);
+    if (runtime_condition_f(state, cc)) {
+        cc = int_cmp_i(state, v2, 0, Py_LT);
         if (cc == CC_ERROR)
             return NULL;
-        if (runtime_condition_f(po, cc)) {
-            PycException_SetString(po, PyExc_ValueError,
+        if (runtime_condition_f(state, cc)) {
+            PycException_SetString(state, PyExc_ValueError,
                                    "negative shift count");
             return NULL;
         }
-        return integer_rshift_i(po, v1, LONG_BIT - 1);
+        return integer_rshift_i(state, v1, LONG_BIT - 1);
     }
     return BINARY_INSTR_RSHIFT(is_nonneg(v1->source));
 }
 
 DEFINEFN /* signed */
     vinfo_t *
-    integer_rshift_i(CompilerState *po, vinfo_t *v1, long counter)
+    integer_rshift_i(CompilerState *state, vinfo_t *v1, long counter)
 {
     GENERIC_BINARY_HEADER_i;
     if (counter >= LONG_BIT - 1) {
@@ -665,21 +665,21 @@ DEFINEFN /* signed */
             return vinfo_new(CompileTime_New(c));
         }
         else
-            return bint_rshift_i(po, v1, counter);
+            return bint_rshift_i(state, v1, counter);
     }
     else if (counter == 0) {
         vinfo_incref(v1);
         return v1;
     }
     else {
-        PycException_SetString(po, PyExc_ValueError, "negative shift count");
+        PycException_SetString(state, PyExc_ValueError, "negative shift count");
         return NULL;
     }
 }
 
 DEFINEFN
 vinfo_t *
-integer_urshift_i(CompilerState *po, vinfo_t *v1, long counter)
+integer_urshift_i(CompilerState *state, vinfo_t *v1, long counter)
 {
     GENERIC_BINARY_HEADER_i;
     if (0 < counter && counter < LONG_BIT) {
@@ -689,7 +689,7 @@ integer_urshift_i(CompilerState *po, vinfo_t *v1, long counter)
             return vinfo_new(CompileTime_New(c));
         }
         else
-            return bint_urshift_i(po, v1, counter);
+            return bint_urshift_i(state, v1, counter);
     }
     else if (counter == 0) {
         vinfo_incref(v1);
@@ -698,27 +698,27 @@ integer_urshift_i(CompilerState *po, vinfo_t *v1, long counter)
     else if (counter >= LONG_BIT)
         return vinfo_new(CompileTime_New(0));
     else {
-        PycException_SetString(po, PyExc_ValueError, "negative shift count");
+        PycException_SetString(state, PyExc_ValueError, "negative shift count");
         return NULL;
     }
 }
 
 /* DEFINEFN */
-/* vinfo_t* integer_lshift(CompilerState* po, vinfo_t* v1, vinfo_t* v2) */
+/* vinfo_t* integer_lshift(CompilerState* state, vinfo_t* v1, vinfo_t* v2) */
 /* { */
 /*   NonVirtualSource v1s, v2s; */
-/*   v2s = vinfo_compute(v2, po); */
+/*   v2s = vinfo_compute(v2, state); */
 /*   if (v2s == SOURCE_ERROR) return NULL; */
 /*   if (is_compiletime(v2s)) */
-/*     return integer_lshift_i(po, v1, CompileTime_Get(v2s)->value); */
+/*     return integer_lshift_i(state, v1, CompileTime_Get(v2s)->value); */
 
-/*   v1s = vinfo_compute(v1, po); */
+/*   v1s = vinfo_compute(v1, state); */
 /*   if (v1s == SOURCE_ERROR) return NULL; */
 /*   XXX implement me */
 /* } */
 
 #define GENERIC_UNARY_HEADER    \
-    if (!compute_vinfo(v1, po)) \
+    if (!compute_vinfo(v1, state)) \
         return NULL;
 
 #define GENERIC_UNARY_CT(c_code, ovf, c_ovf)         \
@@ -732,7 +732,7 @@ integer_urshift_i(CompilerState *po, vinfo_t *v1, long counter)
 
 DEFINEFN
 vinfo_t *
-integer_inv(CompilerState *po, vinfo_t *v1)
+integer_inv(CompilerState *state, vinfo_t *v1)
 {
     GENERIC_UNARY_HEADER;
     GENERIC_UNARY_CT(~a, false, false);
@@ -741,7 +741,7 @@ integer_inv(CompilerState *po, vinfo_t *v1)
 
 DEFINEFN
 vinfo_t *
-integer_neg(CompilerState *po, vinfo_t *v1, bool ovf)
+integer_neg(CompilerState *state, vinfo_t *v1, bool ovf)
 {
     GENERIC_UNARY_HEADER;
     GENERIC_UNARY_CT(-a, ovf, c == (-LONG_MAX - 1));
@@ -750,7 +750,7 @@ integer_neg(CompilerState *po, vinfo_t *v1, bool ovf)
 
 DEFINEFN
 vinfo_t *
-integer_abs(CompilerState *po, vinfo_t *v1, bool ovf)
+integer_abs(CompilerState *state, vinfo_t *v1, bool ovf)
 {
     GENERIC_UNARY_HEADER;
     if (is_nonneg(v1->source)) {
@@ -800,7 +800,7 @@ immediate_compare(long a, long b, int base_py_op)
 }
 
 static condition_code_t
-int_cmp_i(CompilerState *po, vinfo_t *rt1, long immed2, int py_op)
+int_cmp_i(CompilerState *state, vinfo_t *rt1, long immed2, int py_op)
 {
     int base_py_op = py_op & COMPARE_OP_MASK;
     extra_assert(is_runtime(rt1->source));
@@ -899,7 +899,7 @@ int_cmp_i(CompilerState *po, vinfo_t *rt1, long immed2, int py_op)
         }
     }
     /* end of easy cases */
-    return bint_cmp_i(po, base_py_op, rt1, immed2);
+    return bint_cmp_i(state, base_py_op, rt1, immed2);
 }
 
 static const int inverted_py_op[8] = {
@@ -914,14 +914,14 @@ static const int inverted_py_op[8] = {
 
 DEFINEFN
 condition_code_t
-integer_cmp(CompilerState *po, vinfo_t *v1, vinfo_t *v2, int py_op)
+integer_cmp(CompilerState *state, vinfo_t *v1, vinfo_t *v2, int py_op)
 {
     int base_py_op = py_op & COMPARE_OP_MASK;
 
     if (vinfo_known_equal(v1, v2))
         goto same_source;
 
-    if (!compute_vinfo(v1, po) || !compute_vinfo(v2, po))
+    if (!compute_vinfo(v1, state) || !compute_vinfo(v2, state))
         return CC_ERROR;
 
     if (vinfo_known_equal(v1, v2)) {
@@ -947,11 +947,11 @@ integer_cmp(CompilerState *po, vinfo_t *v1, vinfo_t *v2, int py_op)
                only CMP xxx,immed and not CMP immed,xxx */
             py_op = inverted_py_op[py_op & COMPARE_BASE_MASK] |
                     (py_op & ~COMPARE_BASE_MASK);
-            return int_cmp_i(po, v2, CompileTime_Get(v1->source)->value,
+            return int_cmp_i(state, v2, CompileTime_Get(v1->source)->value,
                              py_op);
         }
     else if (is_compiletime(v2->source)) {
-        return int_cmp_i(po, v1, CompileTime_Get(v2->source)->value, py_op);
+        return int_cmp_i(state, v1, CompileTime_Get(v2->source)->value, py_op);
     }
     else {
         return BINARY_INSTR_CMP(base_py_op);
@@ -960,9 +960,9 @@ integer_cmp(CompilerState *po, vinfo_t *v1, vinfo_t *v2, int py_op)
 
 DEFINEFN
 condition_code_t
-integer_cmp_i(CompilerState *po, vinfo_t *v1, long value2, int py_op)
+integer_cmp_i(CompilerState *state, vinfo_t *v1, long value2, int py_op)
 {
-    if (!compute_vinfo(v1, po))
+    if (!compute_vinfo(v1, state))
         return CC_ERROR;
 
     if (is_compiletime(v1->source)) {
@@ -970,12 +970,12 @@ integer_cmp_i(CompilerState *po, vinfo_t *v1, long value2, int py_op)
         return immediate_compare(a, value2, py_op);
     }
     else
-        return int_cmp_i(po, v1, value2, py_op);
+        return int_cmp_i(state, v1, value2, py_op);
 }
 
 DEFINEFN
 vinfo_t *
-integer_conditional(CompilerState *po, condition_code_t cc, long immed_true,
+integer_conditional(CompilerState *state, condition_code_t cc, long immed_true,
                     long immed_false)
 {
     switch ((int)cc) {

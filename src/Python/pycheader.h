@@ -29,7 +29,7 @@
 
    IMPORTANT: the dispatcher only looks at LOC_xxx variables to
    determine if the needed code has already be compiled. If two
-   PsycoObjects differ only by their 'pr' field, the code that
+   CompilerStates differ only by their 'pr' field, the code that
    the compiler would emit in each case must be interchangeable
    (but not necessary identical, as different optimizations
    could be done).
@@ -40,10 +40,10 @@
 #define INDEX_LOC_INLINING      2   /* for function inlining */
 #define INDEX_LOC_LOCALS_PLUS   3   /* start of local variables + stack */
 
-#define LOC_CONTINUATION    (po->vlocals.items[INDEX_LOC_CONTINUATION])
-#define LOC_GLOBALS         (po->vlocals.items[INDEX_LOC_GLOBALS])
-#define LOC_INLINING        (po->vlocals.items[INDEX_LOC_INLINING])
-#define LOC_LOCALS_PLUS     (po->vlocals.items + INDEX_LOC_LOCALS_PLUS)
+#define LOC_CONTINUATION    (state->vlocals.items[INDEX_LOC_CONTINUATION])
+#define LOC_GLOBALS         (state->vlocals.items[INDEX_LOC_GLOBALS])
+#define LOC_INLINING        (state->vlocals.items[INDEX_LOC_INLINING])
+#define LOC_LOCALS_PLUS     (state->vlocals.items + INDEX_LOC_LOCALS_PLUS)
 
 /* set in next_instr when a value must be popped before that instruction */
 #define NEXT_INSTR_POP (-INT_MAX - 1)
