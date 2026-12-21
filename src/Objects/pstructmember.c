@@ -130,7 +130,7 @@ PsycoMember_GetOne(CompilerState *state, Value *addr, PyMemberDef *l)
         else {
             /* 'v' contains NULL */
             Value_Decref(v, state);
-            PycException_SetString(state, PyExc_AttributeError, l->name);
+            Exception_SetString(state, PyExc_AttributeError, l->name);
             return NULL;
         }
         return v;

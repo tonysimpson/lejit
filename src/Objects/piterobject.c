@@ -70,10 +70,10 @@ piter_iternext(CompilerState *state, Value *v)
         result = PsycoSequence_GetItem(state, seq, index);
     }
     if (result == NULL) {
-        Value *matches = PycException_Matches(state, PyExc_IndexError);
+        Value *matches = PsycoErr_ExceptionMatches(state, PyExc_IndexError);
         if (runtime_NON_NULL_t(state, matches) == true) {
-            PycException_SetArgs(state, PyExc_StopIteration,
-                                 PsycoTuple_New(0, NULL));
+            Exception_SetArgs(state, PyExc_StopIteration,
+                              PsycoTuple_New(0, NULL));
         }
     }
     else {

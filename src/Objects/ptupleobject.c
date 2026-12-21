@@ -238,8 +238,8 @@ ptuple_item(CompilerState *state, Value *a, Value *i)
     }
 
     if (runtime_condition_f(state, condition)) {
-        PycException_SetString(state, PyExc_IndexError,
-                               "tuple index out of range");
+        Exception_SetString(state, PyExc_IndexError,
+                            "tuple index out of range");
         return NULL;
     }
 

@@ -35,7 +35,7 @@ Value *PsycoTuple_New(int count, Value **source);
 /* get the (possibly virtual) array of items in the tuple,
    returning the length of the tuple or -1 if it fails (items not known).
    The items are then found in PsycoTuple_GET_ITEM(tuple, i).
-   Never sets a PycException. */
+   Never sets an exception. */
 int PsycoTuple_Load(Value *tuple);
 
 Value *PsycoTuple_Concat(CompilerState *state, Value *v1, Value *v2);

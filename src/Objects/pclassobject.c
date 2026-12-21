@@ -101,7 +101,7 @@ pinstancemethod_call(CompilerState *state, Value *methobj, Value *arg,
     else {
         int i, argcount;
         Value *newarg;
-        if (PycException_Occurred(state)) {
+        if (Exception_Occurred(state)) {
             return NULL;
         }
 

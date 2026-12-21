@@ -188,8 +188,7 @@ psyco_pyobj_atcompiletime_mega(CompilerState *state, Value *value,
         if (value->source & RunTime_Megamorphic) {
             return 0;
         }
-        PycException_Promote(state, value,
-                             &psyco_nonfixed_pyobj_promotion_mega);
+        Exception_Promote(state, value, &psyco_nonfixed_pyobj_promotion_mega);
         return -1;
     }
     else {
@@ -221,20 +220,20 @@ CompilerFrame_Build(CompilerState *state, PyObject *merge_points)
 }
 
 /*****************************************************************/
-/***   Compile-time Pseudo exceptions                          ***/
+/***   Exceptions of the path being compiled                 ***/
 
 VirtualSource ERtPython; /* Exception raised by Python */
 VirtualSource EReturn;   /* 'return' statement */
 VirtualSource EInline;   /* request to inline a function */
 
 void
-PycException_SetString(CompilerState *state, PyObject *e, const char *text)
+Exception_SetString(CompilerState *state, PyObject *e, const char *text)
 {
     PyObject *s = PyUnicode_FromString(text);
     if (s == NULL) {
         OUT_OF_MEMORY();
     }
-    PycException_SetObject(state, e, s);
+    Exception_SetObject(state, e, s);
 }
 
 static Value *PsycoException_New(PyObject *type, Value *args);
@@ -260,28 +259,28 @@ exception_args(PyObject *v)
 }
 
 void
-PycException_SetObject(CompilerState *state, PyObject *e, PyObject *v)
+Exception_SetObject(CompilerState *state, PyObject *e, PyObject *v)
 {
-    PycException_SetArgs(state, e, exception_args(v));
+    Exception_SetArgs(state, e, exception_args(v));
 }
 
 void
-PycException_SetArgs(CompilerState *state, PyObject *e, Value *args)
+Exception_SetArgs(CompilerState *state, PyObject *e, Value *args)
 {
-    PycException_Raise(state, Value_New(CompileTime_New((long)e)),
-                       PsycoException_New(e, args));
+    Exception_Raise(state, Value_New(CompileTime_New((long)e)),
+                    PsycoException_New(e, args));
 }
 
 void
-PycException_Promote(CompilerState *state, Value *value, Promotion *promotion)
+Exception_Promote(CompilerState *state, Value *value, Promotion *promotion)
 {
     Value_Incref(value);
-    PycException_Raise(state, Value_New(VirtualTime_New(&promotion->header)),
-                       value);
+    Exception_Raise(state, Value_New(VirtualTime_New(&promotion->header)),
+                    value);
 }
 
 void
-PycException_SetFormat(CompilerState *state, PyObject *e, const char *fmt, ...)
+Exception_SetFormat(CompilerState *state, PyObject *e, const char *fmt, ...)
 {
     PyObject *s;
     va_list vargs;
@@ -293,36 +292,37 @@ PycException_SetFormat(CompilerState *state, PyObject *e, const char *fmt, ...)
     if (s == NULL) {
         OUT_OF_MEMORY();
     }
-    PycException_SetObject(state, e, s);
+    Exception_SetObject(state, e, s);
 }
 
 Value *
-PycException_Matches(CompilerState *state, PyObject *e)
+PsycoErr_ExceptionMatches(CompilerState *state, PyObject *e)
 {
     Value *result;
-    if (PycException_Is(state, &ERtPython)) {
+    if (Exception_Is(state, &ERtPython)) {
         /* Exception raised by Python, emit a call to
            PyErr_ExceptionMatches() */
         result = psyco_generic_call(state, PyErr_ExceptionMatches,
                                     CfReturnTypeInt, "l", (long)e);
     }
-    else if (PycException_IsPython(state)) {
+    else if (Exception_IsPython(state)) {
         /* Exception virtually set, that is, present in the CompilerState
            but not actually set at run-time by Python's PyErr_SetXxx */
         result = psyco_generic_call(state, PyErr_GivenExceptionMatches,
                                     CfPure | CfReturnTypeInt, "vl",
                                     state->frame.exc, (long)e);
     }
-    else { /* pseudo exceptions don't match real Python ones */
+    else { /* a return or a promotion matches no exception class */
         result = Value_Zero();
     }
     return result;
 }
 
+/* drops the exception, leaving one set at run time set */
 static inline void
-clear_pseudo_exception(CompilerState *state)
+forget_exception(CompilerState *state)
 {
-    extra_assert(PycException_Occurred(state));
+    extra_assert(Exception_Occurred(state));
     if (state->frame.val != NULL) {
         Value_Decref(state->frame.val, state);
         state->frame.val = NULL;
@@ -332,20 +332,20 @@ clear_pseudo_exception(CompilerState *state)
 }
 
 void
-PycException_Clear(CompilerState *state)
+Exception_Clear(CompilerState *state)
 {
-    if (PycException_Is(state, &ERtPython)) {
+    if (Exception_Is(state, &ERtPython)) {
         /* Clear the Python exception set at run-time */
         psyco_generic_call(state, PyErr_Clear, CfNoReturnValue, "");
     }
-    clear_pseudo_exception(state);
+    forget_exception(state);
 }
 
 void
 psyco_virtualize_exception(CompilerState *state)
 {
     /* fetch a Python exception set at compile-time (that is, now)
-       and turn into a pseudo-exception (typically to be re-raised
+       and raise it in the code being compiled (typically to be raised
        at run-time). Only its class and arguments are kept, so that
        a new exception object is made each time it is raised. */
     PyObject *raised = PyErr_GetRaisedException();
@@ -353,7 +353,7 @@ psyco_virtualize_exception(CompilerState *state)
     extra_assert(raised != NULL);
 
     args = PyException_GetArgs(raised);
-    PycException_SetObject(state, (PyObject *)Py_TYPE(raised), args);
+    Exception_SetObject(state, (PyObject *)Py_TYPE(raised), args);
     Py_DECREF(raised);
 }
 
@@ -362,14 +362,13 @@ psyco_virtualize_exception(CompilerState *state)
 static bool
 raise_virtual_exception(CompilerState *state)
 {
-    if (!PycException_Is(state, &ERtPython)) {
+    if (!Exception_Is(state, &ERtPython)) {
         if (psyco_generic_call(state, PyErr_SetObject, CfNoReturnValue, "vv",
                                state->frame.exc, state->frame.val) == NULL) {
             return false;
         }
-        clear_pseudo_exception(state);
-        PycException_Raise(state, Value_New(VirtualTime_New(&ERtPython)),
-                           NULL);
+        forget_exception(state);
+        Exception_Raise(state, Value_New(VirtualTime_New(&ERtPython)), NULL);
     }
     return true;
 }
@@ -550,15 +549,15 @@ cimpl_new_attribute_error(PyObject *obj, PyObject *name)
 }
 
 void
-PycException_SetAttributeError(CompilerState *state, Value *obj, Value *name)
+Exception_SetAttributeError(CompilerState *state, Value *obj, Value *name)
 {
     Value *v = PsycoException_New(PyExc_AttributeError, NULL);
     Value_Incref(obj);
     Value_Incref(name);
     v->array->items[iEXC_ATTR_OBJ] = obj;
     v->array->items[iEXC_ATTR_NAME] = name;
-    PycException_Raise(
-        state, Value_New(CompileTime_New((long)PyExc_AttributeError)), v);
+    Exception_Raise(state,
+                    Value_New(CompileTime_New((long)PyExc_AttributeError)), v);
 }
 
 /* the exception object, from its class and arguments */
@@ -625,7 +624,7 @@ compute_exception(CompilerState *state, Value *v)
     return true;
 }
 
-/* Whether the pseudo-exception can be caught as a virtual object: a
+/* Whether the exception can be caught as a virtual object: a
    handler in this function catches it, and its class is one of Python's
    own, which only runs C to make it */
 static bool
@@ -644,7 +643,7 @@ catches_virtual_exception(CompilerState *state)
                                   &handler);
 }
 
-/* the pseudo-exception's exception, caught by a handler here: raised at
+/* the exception raised, caught by a handler here: raised at
    'lasti' */
 static Value *
 caught_exception(CompilerState *state, int lasti)
@@ -1367,7 +1366,7 @@ exit_function(CompilerState *state)
         }
     }
 
-    if (PycException_Is(state, &EReturn)) {
+    if (Exception_Is(state, &EReturn)) {
         /* load the return value */
         Value *retval = state->frame.val;
         extra_assert(retval != NULL);
@@ -1386,7 +1385,7 @@ exit_function(CompilerState *state)
         if (!raise_virtual_exception(state)) {
             return NULL;
         }
-        clear_pseudo_exception(state);
+        forget_exception(state);
         sk_incref(&psyco_skZero);
         retsource = CompileTime_NewSk(&psyco_skZero); /*to return NULL */
     }
@@ -1420,7 +1419,7 @@ jump_condition(CompilerState *state, int opcode, Value *value)
 /* At a merge point, share code with what is already compiled there, or
    record this state for what comes later. Returns the end of the code when
    compiling stops, as it does when a match is found; NULL to go on, which
-   an error also does, with a pseudo-exception set. */
+   an error also does, with an exception set (Exception_Raise). */
 static MachineCode *
 compile_merge_point(CompilerState *state, MergePoint *mp)
 {
@@ -1498,13 +1497,13 @@ psyco_pycompiler_mainloop(CompilerState *state)
                 if (code1 != NULL) {
                     goto finished;
                 }
-                if (PycException_Occurred(state)) {
+                if (Exception_Occurred(state)) {
                     /* raised by the instruction there */
                     instr = read_instruction(bytecode, next_instr);
                     break;
                 }
             }
-            extra_assert(!PycException_Occurred(state));
+            extra_assert(!Exception_Occurred(state));
             psyco_assert_coherent(state); /* this test is expensive */
 
             /* are we potentially running out of stack space? */
@@ -1665,8 +1664,8 @@ psyco_pycompiler_mainloop(CompilerState *state)
                                        NTOP(2), NTOP(1));
                     break;
                 default:
-                    PycException_SetString(state, PyExc_SystemError,
-                                           "bad RAISE_VARARGS oparg");
+                    Exception_SetString(state, PyExc_SystemError,
+                                        "bad RAISE_VARARGS oparg");
                 }
                 break;
 
@@ -1686,8 +1685,8 @@ psyco_pycompiler_mainloop(CompilerState *state)
                     }
                 }
                 POP(value);
-                PycException_Raise(state, Value_New(VirtualTime_New(&EReturn)),
-                                   value);
+                Exception_Raise(state, Value_New(VirtualTime_New(&EReturn)),
+                                value);
                 break;
             }
 
@@ -1835,9 +1834,8 @@ psyco_pycompiler_mainloop(CompilerState *state)
                         state, psyco_generic_call(state, PyDict_DelItem,
                                                   CfReturnTypeInt, "vl",
                                                   GLOBALS(), name))) {
-                    PycException_SetFormat(state, PyExc_NameError,
-                                           NAME_ERROR_MSG,
-                                           PyUnicode_AsUTF8(name));
+                    Exception_SetFormat(state, PyExc_NameError, NAME_ERROR_MSG,
+                                        PyUnicode_AsUTF8(name));
                     break;
                 }
                 goto fine;
@@ -1907,7 +1905,7 @@ psyco_pycompiler_mainloop(CompilerState *state)
                             PUSH(Value_Zero());
                         }
                         SAVE_NEXT_INSTR(next_instr);
-                        PycException_Promote(
+                        Exception_Promote(
                             state, value,
                             &psyco_nonfixed_pyobj_promotion_mega);
                         break;
@@ -1937,9 +1935,9 @@ psyco_pycompiler_mainloop(CompilerState *state)
                 if (psyco_knowntobe(value, 0)) {
                     PyObject *name =
                         PyTuple_GET_ITEM(co->co_localsplusnames, instr.oparg);
-                    PycException_SetFormat(state, PyExc_UnboundLocalError,
-                                           UNBOUNDLOCAL_ERROR_MSG,
-                                           PyUnicode_AsUTF8(name));
+                    Exception_SetFormat(state, PyExc_UnboundLocalError,
+                                        UNBOUNDLOCAL_ERROR_MSG,
+                                        PyUnicode_AsUTF8(name));
                     break;
                 }
                 Value_Incref(value);
@@ -1994,9 +1992,9 @@ psyco_pycompiler_mainloop(CompilerState *state)
                 if (psyco_knowntobe(value, 0)) {
                     PyObject *name =
                         PyTuple_GET_ITEM(co->co_localsplusnames, instr.oparg);
-                    PycException_SetFormat(state, PyExc_UnboundLocalError,
-                                           UNBOUNDLOCAL_ERROR_MSG,
-                                           PyUnicode_AsUTF8(name));
+                    Exception_SetFormat(state, PyExc_UnboundLocalError,
+                                        UNBOUNDLOCAL_ERROR_MSG,
+                                        PyUnicode_AsUTF8(name));
                     break;
                 }
 
@@ -2238,15 +2236,15 @@ psyco_pycompiler_mainloop(CompilerState *state)
                 Value_Decref(vname, state);
                 if (value == NULL) {
                     Value *matches;
-                    extra_assert(PycException_Occurred(state));
+                    extra_assert(Exception_Occurred(state));
 
                     /* catch PyExc_AttributeError */
                     matches =
-                        PycException_Matches(state, PyExc_AttributeError);
+                        PsycoErr_ExceptionMatches(state, PyExc_AttributeError);
                     if (runtime_NON_NULL_t(state, matches) == true) {
-                        PycException_SetFormat(state, PyExc_ImportError,
-                                               "cannot import name %.230s",
-                                               PyUnicode_AsUTF8(name));
+                        Exception_SetFormat(state, PyExc_ImportError,
+                                            "cannot import name %.230s",
+                                            PyUnicode_AsUTF8(name));
                     }
                     break;
                 }
@@ -2329,13 +2327,14 @@ psyco_pycompiler_mainloop(CompilerState *state)
                 }
                 else {
                     Value *matches;
-                    extra_assert(PycException_Occurred(state));
+                    extra_assert(Exception_Occurred(state));
 
                     /* catch PyExc_StopIteration */
-                    matches = PycException_Matches(state, PyExc_StopIteration);
+                    matches =
+                        PsycoErr_ExceptionMatches(state, PyExc_StopIteration);
                     if (runtime_NON_NULL_t(state, matches) == true) {
                         /* iterator ended normally */
-                        PycException_Clear(state);
+                        Exception_Clear(state);
                         /* We jump to END_FOR, which pops the last item. There
                            isn't one, so go to the instruction after it. */
                         next_instr = jump_target(instr) + CODE_UNIT;
@@ -2767,12 +2766,12 @@ psyco_pycompiler_mainloop(CompilerState *state)
             } /* switch (opcode) */
 
             /* Exit if an error occurred */
-            if (PycException_Occurred(state)) {
+            if (Exception_Occurred(state)) {
                 break;
             }
 
         fine:
-            extra_assert(!PycException_Occurred(state));
+            extra_assert(!Exception_Occurred(state));
             extra_assert(mp == psyco_next_merge_point(
                                    state->frame.merge_points, next_instr));
 
@@ -2804,16 +2803,16 @@ psyco_pycompiler_mainloop(CompilerState *state)
                 if (code1 != NULL) {
                     goto finished;
                 }
-                if (PycException_Occurred(state)) {
+                if (Exception_Occurred(state)) {
                     break;
                 }
                 mp++;
             }
-        } /* end of the main loop, exit if pseudo-exception */
+        } /* end of the main loop, left when an exception is set */
 
         psyco_assert_coherent(state);
 
-        /* check for the 'promotion' pseudo-exception.
+        /* check for a promotion raised.
            This is the only case in which the instruction
            causing the exception is restarted. */
         if (is_virtualtime(state->frame.exc->source) &&
@@ -2827,14 +2826,14 @@ psyco_pycompiler_mainloop(CompilerState *state)
                is false, the psyco_finish_xxx() calls below will give
                unexpected results. */
             assert_array_contains_nonct(&state->values, promote_me);
-            clear_pseudo_exception(state);
+            forget_exception(state);
             code1 =
                 psyco_finish_promotion(state, promote_me, promotion->pflags);
             goto finished;
         }
 
-        /* check for the 'inline' pseudo-exception. */
-        if (PycException_Is(state, &EInline)) {
+        /* check for an inline request raised. */
+        if (Exception_Is(state, &EInline)) {
             Value *v;
 
             /* state->frame.val->array contains the new sub-frame that we
@@ -2851,17 +2850,17 @@ psyco_pycompiler_mainloop(CompilerState *state)
             INLINE_STATE() = v;
             state->frame.is_inlining = true;
             /* go on with compilation */
-            clear_pseudo_exception(state);
+            forget_exception(state);
             continue;
         }
 
-        /* At this point, we got a real pseudo-exception. */
+        /* At this point, an exception or a return is raised. */
 
         /* caught as a virtual object, it gets its traceback entry when it
            is made */
         bool caught_virtually = catches_virtual_exception(state);
 
-        if (PycException_IsPython(state) && !caught_virtually &&
+        if (Exception_IsPython(state) && !caught_virtually &&
             !(instr.opcode == RAISE_VARARGS && instr.oparg == 0) &&
             instr.opcode != RERAISE) {
             /* log traceback info for real Python exceptions; raising again
@@ -2881,7 +2880,7 @@ psyco_pycompiler_mainloop(CompilerState *state)
             Value_Decref(v, state);
             state->frame.is_inlining = false;
 
-            if (PycException_Is(state, &EReturn)) {
+            if (Exception_Is(state, &EReturn)) {
                 /* caught EReturn from the inlined frame */
 
                 /* 'state' is now in the parent frame, pointing to the
@@ -2897,14 +2896,14 @@ psyco_pycompiler_mainloop(CompilerState *state)
                    minimal. */
                 INLINE_STATE() = state->frame.val;
                 state->frame.val = NULL;
-                clear_pseudo_exception(state);
+                forget_exception(state);
                 need_reference(state,
                                INLINE_STATE()); /* see test5.makeSelection() */
                 continue;
             }
 
             /* the exception goes on in the parent frame */
-            if (PycException_IsPython(state)) {
+            if (Exception_IsPython(state)) {
                 PsycoTraceBack_Here(state, state->frame.next_instr);
             }
         }
@@ -2913,7 +2912,7 @@ psyco_pycompiler_mainloop(CompilerState *state)
            exception_unwind: the stack cut to the handler's depth, the
            instruction's place pushed if the handler wants it, then the
            exception */
-        if (PycException_IsPython(state)) {
+        if (Exception_IsPython(state)) {
             ExceptionHandler handler;
             if (find_exception_handler(state->frame.co,
                                        state->frame.next_instr, &handler)) {
@@ -2940,7 +2939,7 @@ psyco_pycompiler_mainloop(CompilerState *state)
                             state->frame.next_instr / CODE_UNIT));
                     }
                 }
-                clear_pseudo_exception(state);
+                forget_exception(state);
                 while (STACK_LEVEL() > handler.depth) {
                     POP_DECREF();
                 }

@@ -573,8 +573,8 @@ integer_lshift(CompilerState *state, Value *v1, Value *v2)
             return NULL;
         }
         if (runtime_condition_f(state, condition)) {
-            PycException_SetString(state, PyExc_ValueError,
-                                   "negative shift count");
+            Exception_SetString(state, PyExc_ValueError,
+                                "negative shift count");
             return NULL;
         }
         return Value_New(CompileTime_New(0));
@@ -603,8 +603,7 @@ integer_lshift_i(CompilerState *state, Value *v1, long counter)
         return Value_New(CompileTime_New(0));
     }
     else {
-        PycException_SetString(state, PyExc_ValueError,
-                               "negative shift count");
+        Exception_SetString(state, PyExc_ValueError, "negative shift count");
         return NULL;
     }
 }
@@ -630,8 +629,8 @@ integer_rshift(CompilerState *state, Value *v1, Value *v2)
             return NULL;
         }
         if (runtime_condition_f(state, condition)) {
-            PycException_SetString(state, PyExc_ValueError,
-                                   "negative shift count");
+            Exception_SetString(state, PyExc_ValueError,
+                                "negative shift count");
             return NULL;
         }
         return integer_rshift_i(state, v1, LONG_BIT - 1);
@@ -664,8 +663,7 @@ integer_rshift_i(CompilerState *state, Value *v1, long counter)
         return v1;
     }
     else {
-        PycException_SetString(state, PyExc_ValueError,
-                               "negative shift count");
+        Exception_SetString(state, PyExc_ValueError, "negative shift count");
         return NULL;
     }
 }
@@ -692,8 +690,7 @@ integer_urshift_i(CompilerState *state, Value *v1, long counter)
         return Value_New(CompileTime_New(0));
     }
     else {
-        PycException_SetString(state, PyExc_ValueError,
-                               "negative shift count");
+        Exception_SetString(state, PyExc_ValueError, "negative shift count");
         return NULL;
     }
 }

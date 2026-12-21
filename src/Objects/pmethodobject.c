@@ -68,7 +68,7 @@ PsycoCFunction_Call(CompilerState *state, Value *func, Value *args,
     mllong = psyco_atcompiletime(state, vml);
     if (mllong == -1) {
         /* -1 is not a valid pointer */
-        extra_assert(PycException_Occurred(state));
+        extra_assert(Exception_Occurred(state));
         return NULL;
     }
     else {

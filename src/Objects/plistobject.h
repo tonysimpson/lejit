@@ -26,7 +26,7 @@ bool PsycoList_Append(CompilerState *state, Value *v, Value *vitem);
 /* get the virtual array of items in the list,
    returning the length of the list or -1 if it fails (items not known).
    The items are then found in list->array->items[VLIST+i].
-   Never sets a PycException. */
+   Never sets an exception. */
 int PsycoList_Load(Value *list);
 
 Value *psyco_plist_concat(CompilerState *state, Value *a, Value *b);

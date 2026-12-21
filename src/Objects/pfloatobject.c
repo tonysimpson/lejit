@@ -119,7 +119,7 @@ PsycoFloat_AsDouble(CompilerState *state, Value *v, Value **result)
     }
 
     if ((nb = tp->tp_as_number) == NULL || nb->nb_float == NULL) {
-        PycException_SetString(state, PyExc_TypeError, "a float is required");
+        Exception_SetString(state, PyExc_TypeError, "a float is required");
         return false;
     }
 

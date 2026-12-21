@@ -217,7 +217,7 @@ typedef struct Promotion_s {
 #define PFlagPyObj 1
 #define PFlagMegamorphic 2
 
-/* The pseudo-exceptions meaning 'promote me'. The second one has the
+/* The exceptions meaning 'promote me'. The second one has the
    SkFlagPyObj flag. */
 extern Promotion psyco_nonfixed_promotion;
 extern Promotion psyco_nonfixed_pyobj_promotion;

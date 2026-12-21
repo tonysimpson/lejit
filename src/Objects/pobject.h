@@ -96,7 +96,7 @@ object_non_null(CompilerState *state, Value *v)
 /* 'result' is a C call's that gives an object, or NULL for a miss, with an
    error set or none. Gives the object on the path where it is one. On the
    others, each compiled when first taken, gives NULL: where an error is set
-   with the pseudo-exception raised, where it missed with none, for the
+   with the exception set, where it missed with none, for the
    caller to raise its own. */
 Value *Psyco_Found(CompilerState *state, Value *result);
 

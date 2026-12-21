@@ -66,8 +66,9 @@ typedef struct {
     int stack_base;  /* number of items before the stack in LOCALS_ARRAY */
     int stack_level; /* see note below */
     PyObject *merge_points; /* see mergepoints.h */
-    Value *exc; /* current compile-time (pseudo) exception, see below */
-    Value *val; /* exception value */
+    Value *exc;             /* the exception set (pycompiler.h) */
+    Value *val; /* with it: an exception object, the value returned or
+                   promoted, or the frame to inline */
     PyObject *changing_globals; /* dict of names of globals that are detected
                                    to change */
     bool writing_exc_info;      /* in psyco_write_exc_info() */

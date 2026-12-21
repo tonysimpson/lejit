@@ -125,11 +125,11 @@ psyco_dict_subscript(CompilerState *state, Value *dict, Value *key)
         Psyco_Found(state, psyco_generic_call(state, cimpl_dict_lookup,
                                               CfCommonNewRefPyObjectNoError,
                                               "vv", dict, key));
-    if (value == NULL && !PycException_Occurred(state)) {
+    if (value == NULL && !Exception_Occurred(state)) {
         /* KeyError(key), made where it is caught or leaves the function.
            The key goes in a tuple, as _PyErr_SetKeyError does, so that a
            tuple key isn't taken for the arguments. */
-        PycException_SetArgs(state, PyExc_KeyError, PsycoTuple_New(1, &key));
+        Exception_SetArgs(state, PyExc_KeyError, PsycoTuple_New(1, &key));
     }
     return value;
 }

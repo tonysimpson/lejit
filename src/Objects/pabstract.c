@@ -17,7 +17,7 @@
 static Value *
 type_error(CompilerState *state, const char *msg)
 {
-    PycException_SetString(state, PyExc_TypeError, msg);
+    Exception_SetString(state, PyExc_TypeError, msg);
     return NULL;
 }
 
@@ -35,9 +35,9 @@ PsycoObject_Call(CompilerState *state, Value *callable_object, Value *args,
         return Psyco_META3(state, call, CfCommonNewRefPyObject, "vvv",
                            callable_object, args, kw);
     }
-    PycException_SetFormat(state, PyExc_TypeError,
-                           "object of type '%.100s' is not callable",
-                           tp->tp_name);
+    Exception_SetFormat(state, PyExc_TypeError,
+                        "object of type '%.100s' is not callable",
+                        tp->tp_name);
     return NULL;
 }
 
@@ -397,10 +397,10 @@ binary_op1(CompilerState *state, Value *v, Value *w, const int op_slot,
 static Value *
 binop_type_error(CompilerState *state, Value *v, Value *w, const char *op_name)
 {
-    PycException_SetFormat(state, PyExc_TypeError,
-                           "unsupported operand type(s) for %s: '%s' and '%s'",
-                           op_name, Psyco_FastType(v)->tp_name,
-                           Psyco_FastType(w)->tp_name);
+    Exception_SetFormat(state, PyExc_TypeError,
+                        "unsupported operand type(s) for %s: '%s' and '%s'",
+                        op_name, Psyco_FastType(v)->tp_name,
+                        Psyco_FastType(w)->tp_name);
     return NULL;
 }
 

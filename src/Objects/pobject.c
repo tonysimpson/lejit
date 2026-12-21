@@ -129,8 +129,7 @@ Psyco_Found(CompilerState *state, Value *result)
     result->source = remove_rtref(result->source); /* NULL holds none */
     Value_Decref(result, state);
     if (runtime_condition_f(state, PsycoErr_Occurred(state))) {
-        PycException_Raise(state, Value_New(VirtualTime_New(&ERtPython)),
-                           NULL);
+        Exception_Raise(state, Value_New(VirtualTime_New(&ERtPython)), NULL);
     }
     return NULL;
 }
@@ -149,10 +148,10 @@ PsycoObject_GetAttr(CompilerState *state, Value *o, Value *attr_name)
         Psyco_Found(state, psyco_generic_call(state, cimpl_get_attr,
                                               CfCommonNewRefPyObjectNoError,
                                               "vv", o, attr_name));
-    if (value == NULL && !PycException_Occurred(state)) {
+    if (value == NULL && !Exception_Occurred(state)) {
         /* the AttributeError is made where it is caught or leaves the
            function */
-        PycException_SetAttributeError(state, o, attr_name);
+        Exception_SetAttributeError(state, o, attr_name);
     }
     return value;
 }
@@ -179,8 +178,8 @@ PsycoObject_SetAttr(CompilerState *state, Value *o, Value *vattrname, Value *v)
 
     name = (PyObject *)CompileTime_Get(vattrname->source)->value;
     if (!PyUnicode_Check(name)) {
-        PycException_SetString(state, PyExc_TypeError,
-                               "attribute name must be string");
+        Exception_SetString(state, PyExc_TypeError,
+                            "attribute name must be string");
         return false;
     }
     Py_INCREF(name);

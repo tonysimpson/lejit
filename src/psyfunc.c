@@ -235,7 +235,7 @@ call_with_inline_frame(CompilerState *state, struct fncall_arg_s *fncall,
     }
     else {
         /* initial case: collect the arguments from the call into an
-           EInline pseudo-exception */
+           EInline request raised */
         int i;
         Value **pp = fncall->input_values->items;
         Value *v = Value_New(SOURCE_NOT_IMPORTANT);
@@ -249,7 +249,7 @@ call_with_inline_frame(CompilerState *state, struct fncall_arg_s *fncall,
             }
         }
         fncall_store_arguments(fncall, v->array->items + INLINE_VALUES_INDEX);
-        PycException_Raise(state, Value_New(VirtualTime_New(&EInline)), v);
+        Exception_Raise(state, Value_New(VirtualTime_New(&EInline)), v);
         vresult = NULL;
     }
     ValueArray_Release(fncall->input_values);

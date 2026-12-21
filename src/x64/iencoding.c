@@ -309,9 +309,8 @@ run_time_result_check(CompilerState *state, int flags)
             goto error;
         }
         /* NULL result with no error set; it is the end of the
-           iteration. Raise a pseudo PyErr_StopIteration. */
-        PycException_SetArgs(state, PyExc_StopIteration,
-                             PsycoTuple_New(0, NULL));
+           iteration. Raise a virtual StopIteration. */
+        Exception_SetArgs(state, PyExc_StopIteration, PsycoTuple_New(0, NULL));
         return NULL;
     case CfPyErrAlways: /* always set an exception */
         goto error;
@@ -329,7 +328,7 @@ test_condition:
         return VALUE_OK;
     }
 error:
-    PycException_Raise(state, Value_New(VirtualTime_New(&ERtPython)), NULL);
+    Exception_Raise(state, Value_New(VirtualTime_New(&ERtPython)), NULL);
     return NULL;
 }
 #undef FORGET_REF

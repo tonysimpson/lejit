@@ -156,8 +156,8 @@ plist_item(CompilerState *state, Value *a, Value *i)
     }
 
     if (runtime_condition_f(state, condition)) {
-        PycException_SetString(state, PyExc_IndexError,
-                               "list index out of range");
+        Exception_SetString(state, PyExc_IndexError,
+                            "list index out of range");
         return NULL;
     }
     assert_nonneg(i);
@@ -212,8 +212,8 @@ plist_ass_item(CompilerState *state, Value *a, Value *i, Value *v)
     }
 
     if (runtime_condition_f(state, condition)) {
-        PycException_SetString(state, PyExc_IndexError,
-                               "list assignment index out of range");
+        Exception_SetString(state, PyExc_IndexError,
+                            "list assignment index out of range");
         return NULL;
     }
     assert_nonneg(i);

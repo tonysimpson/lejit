@@ -37,29 +37,28 @@ DEF_CONSTANT(NotImplemented) /* 'Py_NotImplemented' */
 #undef DEF_CONSTANT
 
 /*****************************************************************/
-/***   Compile-time Pseudo exceptions                          ***/
+/***   Exceptions of the path being compiled                 ***/
 
 /*****
- * A pseudo-exception is the compile-time equivalent of a Python exception.
- * They are encoded in the fields 'exc' and 'val' of CompilerFrame. For real
- * Python the translation is immediate: 'exc' describes the PyObject*
- * pointing to the Python exception class, and 'val' is the associated value.
+ * An exception here is how the path being compiled leaves normal flow, held
+ * in the fields 'exc' and 'val' of CompilerFrame. For a Python exception the
+ * compiler raised, 'exc' is its class, known at compile time, and 'val' the
+ * virtual exception object.
  *
- * For the other pseudo-exceptions, like special events breaking the Python
- * main loop (returns, break, continue), 'exc' is a virtual value using
- * one of the following non-computable virtual sources.
- *
- * 'ERtPython' is particular: it is the virtual equivalent of "the exception
- * currently set at run-time". Use PycException_Fetch() to emit the actual
- * call to PyErr_Fetch().
+ * Otherwise 'exc' is a virtual value of one of the sources below, which are
+ * never computed:
+ * - ERtPython: an exception set at run time, in the thread;
+ * - EReturn: a return, 'val' the value returned;
+ * - EInline: a request to inline a function;
+ * - a promotion's (Exception_Promote).
  */
 extern VirtualSource ERtPython; /* Exception raised by Python */
 extern VirtualSource EReturn;   /* 'return' statement */
 extern VirtualSource EInline;   /* inline a frame inside a parent frame */
 
-/* Check whether a pseudo-exception is currently set */
+/* whether an exception is set */
 static inline bool
-PycException_Occurred(CompilerState *state)
+Exception_Occurred(CompilerState *state)
 {
     return state->frame.exc != NULL;
 }
@@ -68,43 +67,41 @@ PycException_Occurred(CompilerState *state)
    call that could see them. Returns false on error. */
 bool psyco_write_exc_info(CompilerState *state);
 
-/* raise an arbitrary pseudo-exception (consumes the references) */
-void PycException_Clear(CompilerState *state);
+void Exception_Clear(CompilerState *state);
+/* raises anything (taking the references) */
 static inline void
-PycException_Raise(CompilerState *state, Value *exc, Value *val)
+Exception_Raise(CompilerState *state, Value *exc, Value *val)
 {
-    if (PycException_Occurred(state)) {
-        PycException_Clear(state);
+    if (Exception_Occurred(state)) {
+        Exception_Clear(state);
     }
     state->frame.exc = exc;
     state->frame.val = val;
 }
 
 /* for Python exceptions detected at compile-time */
-void PycException_SetString(CompilerState *state, PyObject *e,
-                            const char *text);
-void PycException_SetFormat(CompilerState *state, PyObject *e, const char *fmt,
-                            ...);
+void Exception_SetString(CompilerState *state, PyObject *e, const char *text);
+void Exception_SetFormat(CompilerState *state, PyObject *e, const char *fmt,
+                         ...);
 /* consumes a reference on 'v': */
-void PycException_SetObject(CompilerState *state, PyObject *e, PyObject *v);
-/* consumes a reference on 'v': */
+void Exception_SetObject(CompilerState *state, PyObject *e, PyObject *v);
 /* raises an exception of class 'e' made with 'args', a tuple (taking the
    reference) */
-void PycException_SetArgs(CompilerState *state, PyObject *e, Value *args);
+void Exception_SetArgs(CompilerState *state, PyObject *e, Value *args);
 /* raises the AttributeError of 'obj' having no attribute 'name' */
-void PycException_SetAttributeError(CompilerState *state, Value *obj,
-                                    Value *name);
+void Exception_SetAttributeError(CompilerState *state, Value *obj,
+                                 Value *name);
 
 /* checking for the Python class of an exception */
-Value *PycException_Matches(CompilerState *state, PyObject *e);
+Value *PsycoErr_ExceptionMatches(CompilerState *state, PyObject *e);
 
 static inline bool
-PycException_Is(CompilerState *state, VirtualSource *sv)
+Exception_Is(CompilerState *state, VirtualSource *sv)
 {
     return state->frame.exc->source == VirtualTime_New(sv);
 }
 static inline bool
-PycException_IsPython(CompilerState *state)
+Exception_IsPython(CompilerState *state)
 {
     Source src = state->frame.exc->source;
     if (is_virtualtime(src)) {
@@ -117,23 +114,24 @@ PycException_IsPython(CompilerState *state)
 }
 
 /* fetch a Python exception set at compile-time (that is, now) and turn into
-   a pseudo-exception (typically to be re-raised at run-time). */
+   an exception raised in the code being compiled (typically to be raised
+   at run-time). */
 void psyco_virtualize_exception(CompilerState *state);
 
 /*****************************************************************/
 /***   Promotion                                               ***/
 
-/* Raise a pseudo-exception meaning "promote 'value' from run-time to
+/* Raises a request to "promote 'value' from run-time to
    compile-time". If 'promotion->fs' is not NULL, only promote if the
    run-time value turns out to be in the given set.
 */
-void PycException_Promote(CompilerState *state, Value *value,
-                          Promotion *promotion);
+void Exception_Promote(CompilerState *state, Value *value,
+                       Promotion *promotion);
 
 /* A powerful function: it appears to return the value of the
    variable 'value', even if it is a run-time variable. Implemented
    by raising a EPromotion exception if needed. Returns -1 in
-   this case; use PycException_Occurred() to know if it is really
+   this case; use Exception_Occurred() to know if it is really
    an exception or a plain normal -1. */
 static inline long
 psyco_atcompiletime(CompilerState *state, Value *value)
@@ -142,7 +140,7 @@ psyco_atcompiletime(CompilerState *state, Value *value)
         return -1;
     }
     if (is_runtime(value->source)) {
-        PycException_Promote(state, value, &psyco_nonfixed_promotion);
+        Exception_Promote(state, value, &psyco_nonfixed_promotion);
         return -1;
     }
     else {
@@ -160,7 +158,7 @@ psyco_pyobj_atcompiletime(CompilerState *state, Value *value)
         return NULL;
     }
     if (is_runtime(value->source)) {
-        PycException_Promote(state, value, &psyco_nonfixed_pyobj_promotion);
+        Exception_Promote(state, value, &psyco_nonfixed_pyobj_promotion);
         return NULL;
     }
     else {

@@ -159,7 +159,7 @@ Condition frame_object_exists(CompilerState *state);
 Value *thread_exc_info(CompilerState *state);
 
 /* Psyco meta-equivalent of PyErr_Occurred(). Not to be confused with
-   PycException_Occurred(), which tells whether a Psyco-level exception
+   Exception_Occurred(), which tells whether a Psyco-level exception
    is currently set. */
 Condition PsycoErr_Occurred(CompilerState *state);
 
