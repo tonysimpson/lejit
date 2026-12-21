@@ -613,24 +613,40 @@ cimpl_handle_pending(void)
     return _Py_HandlePending(PyThreadState_Get());
 }
 
+/* CALL, with its part of the stack as ceval has it: the callable, self or
+   NULL, then 'count' arguments. As ceval, it lets the callee use the slot
+   before the arguments (PY_VECTORCALL_ARGUMENTS_OFFSET), which is self's
+   when there is none. */
+static PyObject *
+vectorcall(PyObject **stack, int count)
+{
+    PyObject **arguments = stack + 2;
+    if (stack[1] != NULL) {
+        arguments--;
+        count++;
+    }
+    return PyObject_Vectorcall(stack[0], arguments,
+                               count | PY_VECTORCALL_ARGUMENTS_OFFSET, NULL);
+}
+
 /* CALL at 'position' in the bytecode. While the call runs, the frame is at
    the CALL with its locals, as in ceval, for whatever the call reads there:
    the line that warnings and tracebacks show, locals(), eval(). */
 static PyObject *
-cimpl_call(PyObject *callable, PyObject *args, PyObject **locals, int count,
+cimpl_call(PyObject **stack, int count, PyObject **locals, int local_count,
            int position)
 {
     _PyInterpreterFrame *frame = PyThreadState_Get()->current_frame;
-    store_locals(frame, locals, count);
+    store_locals(frame, locals, local_count);
     frame->instr_ptr = _PyFrame_GetBytecode(frame) + position / CODE_UNIT;
-    return PyObject_Call(callable, args, NULL);
+    return vectorcall(stack, count);
 }
 
 /* the same, from inlined code, which has no frame of its own */
 static PyObject *
-cimpl_call_inlined(PyObject *callable, PyObject *args)
+cimpl_call_inlined(PyObject **stack, int count)
 {
-    return PyObject_Call(callable, args, NULL);
+    return vectorcall(stack, count);
 }
 
 /* LOAD_ATTR for a method call: 1 if 'name' is a method of the object's
@@ -1655,33 +1671,26 @@ psyco_pycompiler_mainloop(CompilerState *state)
 
             case CALL: {
                 int i;
-                int arg_count = instr.oparg;
-                Value **args = STACK_POINTER() - arg_count;
-                Value *self_or_null = args[-1];
-                Value *callable = args[-2];
-                Value *args_tuple, *result;
-
-                if (!psyco_knowntobe(self_or_null, 0)) {
-                    /* self is the first argument */
-                    args--;
-                    arg_count++;
+                /* the callable, self or NULL, and the arguments */
+                ValueArray *stack = ValueArray_New(instr.oparg + 2);
+                Value *result;
+                for (i = 0; i < stack->count; i++) {
+                    stack->items[i] = NTOP(stack->count - i);
                 }
-                args_tuple =
-                    PsycoTuple_New(arg_count, args); /* virtual tuple */
                 if (state->frame.is_inlining) {
                     result = psyco_generic_call(state, cimpl_call_inlined,
-                                                CfCommonNewRefPyObject, "vv",
-                                                callable, args_tuple);
+                                                CfCommonNewRefPyObject, "il",
+                                                stack, (long)instr.oparg);
                 }
                 else {
                     ValueArray *locals = frame_locals(state);
                     result = psyco_generic_call(
-                        state, cimpl_call, CfCommonNewRefPyObject, "vvill",
-                        callable, args_tuple, locals, (long)locals->count,
+                        state, cimpl_call, CfCommonNewRefPyObject, "ilill",
+                        stack, (long)instr.oparg, locals, (long)locals->count,
                         (long)state->frame.next_instr);
                     ValueArray_Release(locals);
                 }
-                Value_Decref(args_tuple, state);
+                ValueArray_Release(stack);
                 if (result == NULL) {
                     break;
                 }

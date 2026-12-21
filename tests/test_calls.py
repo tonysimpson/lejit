@@ -180,3 +180,53 @@ except RecursionError:
     )
     assert process.returncode == 0, process.stderr
     assert process.stdout in ("200000\n", "RecursionError\n")
+
+
+def test_call_with_many_arguments(run_compiled):
+    def call_max(a):
+        return max(a, a + 1, 3, a + 7, 4, 5, a + 2, 6, 1)
+
+    assert run_compiled(call_max, 1) == 8
+
+
+def test_call_a_bound_method(run_compiled):
+    # a bound method's vectorcall puts self in the slot before the arguments
+    class Adder:
+        def __init__(self, n):
+            self.n = n
+
+        def add(self, a, b):
+            return self.n + a + b
+
+    def call_bound(n):
+        add = Adder(n).add
+        return add(1, 2), add(3, 4)
+
+    assert run_compiled(call_bound, 10, uses=[Adder]) == (13, 17)
+
+
+def test_arguments_are_not_put_in_a_tuple():
+    script = """
+import gc
+import lejit
+
+marker = []  # tracked, so a tuple holding it is too
+
+def tuple_holding_marker(argument):
+    return any(
+        type(o) is tuple and any(item is marker for item in o)
+        for o in gc.get_objects()
+    )
+
+def call(marker):
+    return tuple_holding_marker(marker)
+
+for _ in range(2):
+    found = call(marker)
+assert lejit.is_compiled(call)
+assert not found
+"""
+    process = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=30
+    )
+    assert process.returncode == 0, process.stderr
