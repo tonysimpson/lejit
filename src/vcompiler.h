@@ -207,8 +207,12 @@ typedef struct {
 /* value is a PyObject* and holds a reference */
 #define SkFlagPyObj 0x02
 
+/* value is a class that was freed (dispatcher.c:class_freed): another
+   object may now have its address */
+#define SkFlagFreed 0x04
+
 /* first unused flag */
-#define SkFlagEnd 0x04
+#define SkFlagEnd 0x08
 #define SkFlagMask (SkFlagEnd - 1)
 
 /* refcounting */

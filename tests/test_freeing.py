@@ -82,3 +82,49 @@ assert dead() is None
 _interpreters.destroy(interpreter)
 """
     run(script)
+
+
+def test_free_class():
+    # compiled code checks the type of 'self', and doesn't keep the class
+    script = """
+def make_class():
+    class Point:
+        def __init__(self, x):
+            self.x = x
+    return Point
+
+Point = make_class()
+for _ in range(3):
+    Point(1)
+assert lejit.is_compiled(Point.__init__)
+point_class = weakref.ref(Point)
+del Point
+gc.collect()
+assert point_class() is None
+"""
+    run(script)
+
+
+def test_new_class_where_a_freed_one_was():
+    # a new class often gets the address of the one freed before it: the
+    # code compiled for the old one mustn't be used for it
+    script = """
+def make_class(value):
+    class Number:
+        def __add__(self, other):
+            return value
+    return Number
+
+def add(a, b):
+    return a + b
+
+addresses = set()
+for i in range(200):
+    Number = make_class(i)
+    addresses.add(id(Number))
+    assert add(Number(), 1) == i
+    del Number
+assert lejit.is_compiled(add)
+assert len(addresses) < 200, "no address was reused"
+"""
+    run(script)

@@ -756,6 +756,12 @@ compatible_value(Value *a, Source bsource, int bcount, ValueArray **result,
             break;
 
         case CompileTime:
+            /* code compiled for a class that was freed is never used
+               again: a new object at its address is something else */
+            if ((CompileTime_Get(bsource)->refcount1_flags & SkFlagFreed) !=
+                0) {
+                return false;
+            }
             if (CompileTime_Get(a->source)->value !=
                 CompileTime_Get(bsource)->value) {
                 if ((CompileTime_Get(bsource)->refcount1_flags &
@@ -1540,6 +1546,102 @@ do_promotion_long(RuntimePromotion *fs, long value)
     return fix_fast_common_case(fs, value, result);
 }
 
+/* A class written in Python that a promotion site compiled code for. The
+   code holds no reference to it, so that it is freed as usual; when it is,
+   the site forgets it (class_freed). */
+typedef struct {
+    RuntimePromotion *site;
+    KnownSource *sk;   /* the class, as the code compiled for it knows it */
+    PyObject *weakref; /* to the class, calling class_freed */
+} PromotedClass;
+
+/* takes the freed class's case out of its site, so that a new object at
+   its address is compiled for afresh */
+static void
+forget_promoted_value(RuntimePromotion *fs, long key)
+{
+    PromotedValue **p = &fs->local_chained_list;
+    while (*p != NULL && (*p)->key != key) {
+        p = &(*p)->next;
+    }
+    if (*p == NULL) {
+        return;
+    }
+    PromotedValue *forgotten = *p;
+    *p = forgotten->next;
+    /* the site's first compare may be for this key: make it compare with
+       the next value, or with NULL, which never matches */
+    if (fs->local_chained_list != NULL) {
+        fix_fast_common_case(fs, fs->local_chained_list->key,
+                             (MachineCode *)(fs->local_chained_list + 1));
+    }
+    else {
+        fix_fast_common_case(fs, 0, (MachineCode *)(forgotten + 1));
+    }
+}
+
+static PyObject *
+class_freed(PyObject *capsule, PyObject *weakref)
+{
+    PromotedClass *c = PyCapsule_GetPointer(capsule, NULL);
+    forget_promoted_value(c->site, c->sk->value);
+    c->sk->refcount1_flags |= SkFlagFreed;
+    sk_decref(c->sk);
+    Py_DECREF(c->weakref);
+    PyMem_Free(c);
+    Py_RETURN_NONE;
+}
+
+static PyMethodDef class_freed_def = {"class_freed", class_freed, METH_O};
+
+/* calls class_freed when 'tp' is freed; false if it can't */
+static bool
+forget_when_freed(RuntimePromotion *fs, PyObject *tp, KnownSource *sk)
+{
+    PromotedClass *c = PyMem_Malloc(sizeof(PromotedClass));
+    if (c == NULL) {
+        return false;
+    }
+    PyObject *capsule = PyCapsule_New(c, NULL, NULL);
+    PyObject *callback =
+        capsule == NULL ? NULL : PyCFunction_New(&class_freed_def, capsule);
+    Py_XDECREF(capsule);
+    c->weakref = callback == NULL ? NULL : PyWeakref_NewRef(tp, callback);
+    Py_XDECREF(callback);
+    if (c->weakref == NULL) {
+        PyErr_Clear();
+        PyMem_Free(c);
+        return false;
+    }
+    c->site = fs;
+    c->sk = sk;
+    sk_incref(sk);
+    return true;
+}
+
+/* the value to compile for a new object at a promotion site: a class
+   written in Python isn't held, so that it can be freed; anything else is,
+   so that its address stays its own */
+static MachineCode *
+promote_object(RuntimePromotion *fs, PyObject *key)
+{
+    MachineCode *result;
+    if (PyType_Check(key) &&
+        PyType_HasFeature((PyTypeObject *)key, Py_TPFLAGS_HEAPTYPE)) {
+        KnownSource *sk = sk_new((long)key, SkFlagFixed);
+        sk_incref(sk); /* until forget_when_freed takes it */
+        result = do_promotion_internal(fs, (long)key, sk);
+        if (!forget_when_freed(fs, key, sk)) {
+            Py_INCREF(key); /* held for good, as anything else */
+        }
+        sk_decref(sk);
+        return result;
+    }
+    Py_INCREF(key);
+    return do_promotion_internal(fs, (long)key,
+                                 sk_new((long)key, SkFlagFixed | SkFlagPyObj));
+}
+
 static MachineCode *
 do_promotion_pyobj(RuntimePromotion *fs, PyObject *key)
 {
@@ -1550,9 +1652,7 @@ do_promotion_pyobj(RuntimePromotion *fs, PyObject *key)
     QUICK_LOOKUP_PROMOTION_VALUE(fs, key1, result);
     if (result == NULL) {
         /* no -> we must build new code */
-        Py_INCREF(key);
-        result = do_promotion_internal(
-            fs, key1, sk_new((long)key, SkFlagFixed | SkFlagPyObj));
+        result = promote_object(fs, key);
     }
     /* done -> jump to the codebuf */
     return fix_fast_common_case(fs, (long)key, result);
@@ -1580,9 +1680,7 @@ do_promotion_pyobj_mega(RuntimePromotion *fs, PyObject *key)
             }
         }
         /* no -> we must build new code */
-        Py_INCREF(key);
-        result = do_promotion_internal(
-            fs, key1, sk_new((long)key, SkFlagFixed | SkFlagPyObj));
+        result = promote_object(fs, key);
     }
     /* done -> jump to the codebuf */
     return fix_fast_common_case(fs, (long)key, result);
