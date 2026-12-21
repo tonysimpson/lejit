@@ -349,12 +349,11 @@ cimpl_raise_new(PyObject *type, PyObject **arguments, int count)
     Py_DECREF(exception);
 }
 
-/* raises the pseudo-exception: its class with its value, which a virtual
-   tuple holds the arguments in */
+/* raises an exception of class 'type' with 'value', as a pseudo-exception
+   holds them: a virtual tuple holds the arguments */
 static bool
-raise_pseudo_exception(CompilerState *state)
+raise_pseudo_exception(CompilerState *state, Value *type, Value *value)
 {
-    Value *value = state->frame.val;
     if (value != NULL &&
         value->source == VirtualTime_New(&psyco_computed_tuple)) {
         int count = PsycoTuple_Load(value);
@@ -363,14 +362,14 @@ raise_pseudo_exception(CompilerState *state)
         for (int i = 0; i < count; i++) {
             arguments->items[i] = PsycoTuple_GET_ITEM(value, i);
         }
-        raised = psyco_generic_call(state, cimpl_raise_new, CfNoReturnValue,
-                                    "vil", state->frame.exc, arguments,
-                                    (long)count) != NULL;
+        raised =
+            psyco_generic_call(state, cimpl_raise_new, CfNoReturnValue, "vil",
+                               type, arguments, (long)count) != NULL;
         ValueArray_Release(arguments);
         return raised;
     }
     return psyco_generic_call(state, PyErr_SetObject, CfNoReturnValue,
-                              value == NULL ? "vl" : "vv", state->frame.exc,
+                              value == NULL ? "vl" : "vv", type,
                               value) != NULL;
 }
 
@@ -379,7 +378,8 @@ static bool
 raise_virtual_exception(CompilerState *state)
 {
     if (!PycException_Is(state, &ERtPython)) {
-        if (!raise_pseudo_exception(state)) {
+        if (!raise_pseudo_exception(state, state->frame.exc,
+                                    state->frame.val)) {
             return false;
         }
         clear_pseudo_exception(state);
@@ -497,6 +497,84 @@ PsycoTraceBack_Here(CompilerState *state, int lasti)
 }
 
 /***************************************************************/
+/***   Virtual exceptions                                    ***/
+
+/* An exception raised at compile time and caught in the same function is
+   a virtual object until something needs it. It holds its class, the value
+   it is raised with, and the place that raised it, for its traceback
+   entry. */
+#define iEXCEPTION_VALUE (iOB_TYPE + 1)
+#define iEXCEPTION_LASTI (iOB_TYPE + 2)
+#define EXCEPTION_TOTAL (iOB_TYPE + 3)
+
+static VirtualSource psyco_computed_exception;
+
+/* makes the exception as ceval would have at the place that raised it:
+   raised there, with its traceback entry, then caught */
+static bool
+compute_exception(CompilerState *state, Value *v)
+{
+    Value **items = v->array->items;
+    ValueArray *no_locals = ValueArray_New(0);
+    Value *exception;
+    if (!raise_pseudo_exception(state, items[iOB_TYPE],
+                                items[iEXCEPTION_VALUE])) {
+        return false;
+    }
+    /* a handler catches it, so the frame's locals aren't stored */
+    if (psyco_generic_call(
+            state, cimpl_add_frame_traceback, CfNoReturnValue, "ill",
+            no_locals, 0L,
+            CompileTime_Get(items[iEXCEPTION_LASTI]->source)->value) == NULL) {
+        return false;
+    }
+    exception = psyco_generic_call(state, PyErr_GetRaisedException,
+                                   CfCommonNewRefPyObjectNoError, "");
+    if (exception == NULL) {
+        return false;
+    }
+    Value_Move(state, v, exception);
+    return true;
+}
+
+/* Whether the pseudo-exception can be caught as a virtual object: a
+   handler in this function catches it, and its class is one of Python's
+   own, which only runs C to make it */
+static bool
+catches_virtual_exception(CompilerState *state)
+{
+    ExceptionHandler handler;
+    PyObject *type;
+    if (state->frame.is_inlining ||
+        !is_compiletime(state->frame.exc->source)) {
+        return false;
+    }
+    type = (PyObject *)CompileTime_Get(state->frame.exc->source)->value;
+    if (!PyExceptionClass_Check(type) ||
+        PyType_HasFeature((PyTypeObject *)type, Py_TPFLAGS_HEAPTYPE)) {
+        return false;
+    }
+    return find_exception_handler(state->frame.co, state->frame.next_instr,
+                                  &handler);
+}
+
+/* the pseudo-exception as a virtual exception, raised at 'lasti' */
+static Value *
+PsycoException_New(CompilerState *state, int lasti)
+{
+    Value *v = Value_New(VirtualTime_New(&psyco_computed_exception));
+    v->array = ValueArray_New(EXCEPTION_TOTAL);
+    Value_Incref(state->frame.exc);
+    v->array->items[iOB_TYPE] = state->frame.exc;
+    if (state->frame.val != NULL) {
+        Value_Incref(state->frame.val);
+        v->array->items[iEXCEPTION_VALUE] = state->frame.val;
+    }
+    v->array->items[iEXCEPTION_LASTI] = Value_New(CompileTime_New(lasti));
+    return v;
+}
+
+/***************************************************************/
 /***                      Initialization                       ***/
 /***************************************************************/
 
@@ -532,6 +610,9 @@ psyco_pycompiler_init(void)
     ERtPython = psyco_vsource_not_important;
     EReturn = psyco_vsource_not_important;
     EInline = psyco_vsource_not_important;
+
+    /* an exception is mutable: it is made real before a call */
+    INIT_SVIRTUAL_NOCALL(psyco_computed_exception, compute_exception, 1);
 }
 
 /***************************************************************/
@@ -2245,6 +2326,22 @@ psyco_pycompiler_mainloop(CompilerState *state)
             }
 
             case CHECK_EXC_MATCH: {
+                /* decided now for a class known here, caught by a class
+                   given here: one of Python's own classes can't be given
+                   new bases */
+                PyTypeObject *caught = Psyco_KnownType(NTOP(2));
+                if (caught != NULL && is_compiletime(TOP()->source) &&
+                    !PyType_HasFeature(caught, Py_TPFLAGS_HEAPTYPE)) {
+                    PyObject *type =
+                        (PyObject *)CompileTime_Get(TOP()->source)->value;
+                    if (PyExceptionClass_Check(type)) {
+                        bool matches = PyErr_GivenExceptionMatches(
+                            (PyObject *)caught, type);
+                        POP_DECREF();
+                        PUSH(matches ? Value_True() : Value_False());
+                        goto fine;
+                    }
+                }
                 Value *matches = psyco_generic_call(
                     state, cimpl_check_exc_match, CfCommonIntBoolOrError, "vv",
                     NTOP(2), TOP());
@@ -2520,7 +2617,11 @@ psyco_pycompiler_mainloop(CompilerState *state)
 
         /* At this point, we got a real pseudo-exception. */
 
-        if (PycException_IsPython(state) &&
+        /* caught as a virtual object, it gets its traceback entry when it
+           is made */
+        bool caught_virtually = catches_virtual_exception(state);
+
+        if (PycException_IsPython(state) && !caught_virtually &&
             !(instr.opcode == RAISE_VARARGS && instr.oparg == 0) &&
             instr.opcode != RERAISE) {
             /* log traceback info for real Python exceptions; raising again
@@ -2576,11 +2677,15 @@ psyco_pycompiler_mainloop(CompilerState *state)
             ExceptionHandler handler;
             if (find_exception_handler(state->frame.co,
                                        state->frame.next_instr, &handler)) {
-                Value *exception;
+                Value *exception = NULL;
                 Value *lasti = NULL;
                 int lasti_at = reraised_lasti_at;
                 reraised_lasti_at = -1;
-                if (!raise_virtual_exception(state)) {
+                if (caught_virtually) {
+                    exception =
+                        PsycoException_New(state, state->frame.next_instr);
+                }
+                else if (!raise_virtual_exception(state)) {
                     break;
                 }
                 /* the place the frame shows: the raising instruction, or
@@ -2602,13 +2707,19 @@ psyco_pycompiler_mainloop(CompilerState *state)
                 if (lasti != NULL) {
                     PUSH(lasti);
                 }
-                exception =
-                    psyco_generic_call(state, PyErr_GetRaisedException,
-                                       CfCommonNewRefPyObjectNoError, "");
                 if (exception == NULL) {
-                    break;
+                    exception =
+                        psyco_generic_call(state, PyErr_GetRaisedException,
+                                           CfCommonNewRefPyObjectNoError, "");
+                    if (exception == NULL) {
+                        break;
+                    }
                 }
                 PUSH(exception);
+                /* for now it is made at once */
+                if (caught_virtually && !Value_Compute(exception, state)) {
+                    break;
+                }
                 SAVE_NEXT_INSTR(handler.target);
                 reached = true;
                 continue;

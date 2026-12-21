@@ -297,3 +297,70 @@ for _ in range(2):
 assert lejit.is_compiled(in_named_except)
 assert frame.f_lineno == in_named_except.__code__.co_firstlineno + 4
 """)
+
+
+def test_missing_key_caught_by_class():
+    # what catches a missing key is decided when compiling: a base class
+    # catches it, another class doesn't
+    check("""
+def lookup(table, key):
+    try:
+        try:
+            return table[key]
+        except ValueError:
+            return "value"
+    except LookupError as error:
+        return type(error).__name__, error.args
+
+for _ in range(2):
+    assert lookup({}, "x") == ("KeyError", ("x",))
+    assert lookup({"x": 1}, "x") == 1
+assert lejit.is_compiled(lookup)
+""")
+
+
+def test_missing_key_while_handled():
+    # the KeyError being handled is the one raised, with its traceback
+    # entry where it was raised
+    check("""
+def lookup(table, key):
+    try:
+        return table[key]
+    except KeyError:
+        error = sys.exception()
+        line = error.__traceback__.tb_lineno - lookup.__code__.co_firstlineno
+        return error.args, line, error.__traceback__.tb_next
+
+def after(table, key):
+    try:
+        table[key]
+    except KeyError:
+        pass
+    return sys.exception()
+
+for _ in range(2):
+    assert lookup({}, "x") == (("x",), 2, None)
+    assert after({}, "x") is None
+assert lejit.is_compiled(lookup)
+assert lejit.is_compiled(after)
+""")
+
+
+def test_missing_key_reraised():
+    # raised again, the KeyError shows the line it was first raised at
+    check("""
+def lookup(table, key):
+    try:
+        return table[key]
+    except KeyError:
+        raise
+
+for _ in range(2):
+    try:
+        lookup({}, "x")
+    except KeyError as error:
+        tb = error.__traceback__.tb_next
+        assert tb.tb_lineno - lookup.__code__.co_firstlineno == 2
+        assert tb.tb_next is None
+assert lejit.is_compiled(lookup)
+""")
