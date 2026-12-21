@@ -6,7 +6,9 @@
 #include "codemanager.h"
 #include "mergepoints.h"
 #include "psyco.h"
+#include "pycodegen.h" /* need_reference */
 #include <idispatcher.h>
+#include <ipyencoding.h> /* psyco_decref_c */
 
 /***************************************************************/
 /***                       Snapshots                           ***/
@@ -1425,6 +1427,7 @@ do_promotion_internal(RuntimePromotion *fs, long key, KnownSource *sk)
     CompilerState *new_state;
     CompilerState *state = fs->state;
     MergePoint *mp;
+    bool had_reference;
 
     /* get a copy of the compiler state */
     new_state = CompilerState_Duplicate(state);
@@ -1440,6 +1443,7 @@ do_promotion_internal(RuntimePromotion *fs, long key, KnownSource *sk)
 
     /* fix the value of 'v' */
     CHKTIME(v->source, RunTime); /* from run-time to compile-time */
+    had_reference = (v->source & RunTime_NoRef) == 0;
 #if REG_TOTAL > 0
     if (!RSOURCE_REG_IS_NONE(v->source)) {
         /* remove this value from 'state->regarray' */
@@ -1467,6 +1471,12 @@ do_promotion_internal(RuntimePromotion *fs, long key, KnownSource *sk)
         fs->local_chained_list = buf;
 
         state->code = insn_code_label(result);
+        if (had_reference) {
+            /* the reference the run-time value held, which isn't the
+               last: the promotion holds its own, except of a class, which
+               what it was read from still holds */
+            psyco_decref_c(state, (PyObject *)key);
+        }
         codeend = psyco_compile(state, mp, false);
         psyco_shrink_code_buffer(codebuf, codeend);
         /* XXX don't know what to do with reference to 'codebuf' */
@@ -1518,6 +1528,9 @@ detected_megamorphic_pyobj_site(RuntimePromotion *fs)
         fs->local_chained_list = buf;
 
         state->code = insn_code_label(result);
+        /* the value stays run-time, so it holds a reference from here:
+           what it was read from could let it go while it is used */
+        need_reference(state, v);
         codeend = psyco_compile(state, mp, false);
         psyco_shrink_code_buffer(codebuf, codeend);
         /* XXX don't know what to do with reference to 'codebuf' */

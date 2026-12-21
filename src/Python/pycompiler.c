@@ -2,6 +2,7 @@
 #include "../bytecode.h"
 #include "../codemanager.h"
 #include "../dispatcher.h"
+#include "../globalcells.h"
 #include "../mergepoints.h"
 #include "../processor.h"
 #include "../psyfunc.h"
@@ -738,6 +739,10 @@ cimpl_reraise_exception(PyObject *exception, long lasti, PyObject **locals,
     }
     PyErr_SetRaisedException(Py_NewRef(exception));
 }
+
+/* the current value of a global name, which LOAD_GLOBAL reads in place */
+#define GLOBALCELL_value                                                      \
+    DEF_FIELD(GlobalCell, PyObject *, value, NO_PREV_FIELD)
 
 /* the value in a cell, which LOAD_DEREF and STORE_DEREF read and write in
    place: it can change in any call, which can run code that shares the
@@ -1485,20 +1490,50 @@ psyco_pycompiler_mainloop(CompilerState *state)
             case LOAD_GLOBAL: {
                 /* the low bit says to push a NULL too, for a call */
                 PyObject *name = GETNAMEV(instr.oparg >> 1);
+                GlobalCell *cell = NULL;
                 Value *value;
-                /* XXX tony: Add back a fast implementation of this for the
-                  case when globals is known at compile-time.
-
-                  3.15 has no version tag on dicts, so this could use a dict
-                  watcher to see that the globals or builtins have changed.
-                  The found value would be cached in the compiled code.
-
-                  It would need to respawn if it changes to recompile with a
-                  different value, and it would need to deoptimise if it
-                  changed a lot. */
-
                 /* calls don't set the builtins of inlined code yet */
                 psyco_assert(state->frame.f_builtins != NULL);
+                if (is_compiletime(GLOBALS()->source)) {
+                    cell = psyco_global_cell(
+                        (PyObject *)CompileTime_Get(GLOBALS()->source)->value,
+                        state->frame.f_builtins, name);
+                }
+                if (cell != NULL) {
+                    /* The value is read from the cell and promoted, where
+                       the next instruction starts: what follows is compiled
+                       for the value the name has, and again for each new
+                       one, until there are too many. A name missing is
+                       loaded as ceval does. What is compiled can't depend
+                       on the cell's value now, as a respawn compiles this
+                       again later. */
+                    Value *vcell = Value_New(CompileTime_New((long)cell));
+                    value =
+                        psyco_get_field(state, vcell, FMUT(GLOBALCELL_value));
+                    Value_Decref(vcell, state);
+                    if (value == NULL) {
+                        break;
+                    }
+                    condition = integer_non_null(state, value);
+                    if (condition == CC_ERROR) {
+                        Value_Decref(value, state);
+                        break;
+                    }
+                    if (runtime_condition_t(state, condition)) {
+                        /* the promoted value is held by the code, and
+                           takes a reference only if it stays run-time */
+                        PUSH(value);
+                        if (instr.oparg & 1) {
+                            PUSH(Value_Zero());
+                        }
+                        SAVE_NEXT_INSTR(next_instr);
+                        PycException_Promote(
+                            state, value,
+                            &psyco_nonfixed_pyobj_promotion_mega);
+                        break;
+                    }
+                    Value_Decref(value, state);
+                }
                 value = psyco_generic_call(
                     state, cimpl_load_global, CfCommonNewRefPyObject, "vll",
                     GLOBALS(), state->frame.f_builtins, name);
