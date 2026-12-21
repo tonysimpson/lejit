@@ -113,7 +113,6 @@ psyco_dict_subscript(CompilerState *state, Value *dict, Value *key)
 {
     PyTypeObject *type = Psyco_NeedType(state, dict);
     Value *value;
-    Condition found;
     if (type == NULL) {
         return NULL;
     }
@@ -122,32 +121,17 @@ psyco_dict_subscript(CompilerState *state, Value *dict, Value *key)
                                   PyDict_Type.tp_as_mapping->mp_subscript,
                                   CfCommonNewRefPyObject, "vv", dict, key);
     }
-    value = psyco_generic_call(state, cimpl_dict_lookup,
-                               CfCommonNewRefPyObjectNoError, "vv", dict, key);
-    if (value == NULL) {
-        return NULL;
+    value =
+        Psyco_Found(state, psyco_generic_call(state, cimpl_dict_lookup,
+                                              CfCommonNewRefPyObjectNoError,
+                                              "vv", dict, key));
+    if (value == NULL && !PycException_Occurred(state)) {
+        /* KeyError(key), made where it is caught or leaves the function.
+           The key goes in a tuple, as _PyErr_SetKeyError does, so that a
+           tuple key isn't taken for the arguments. */
+        PycException_SetArgs(state, PyExc_KeyError, PsycoTuple_New(1, &key));
     }
-    found = integer_non_null(state, value);
-    if (found == CC_ERROR) {
-        Value_Decref(value, state);
-        return NULL;
-    }
-    if (runtime_condition_t(state, found)) {
-        return value;
-    }
-    value->source = remove_rtref(value->source); /* NULL holds none */
-    Value_Decref(value, state);
-    if (runtime_condition_f(state, PsycoErr_Occurred(state))) {
-        PycException_Raise(state, Value_New(VirtualTime_New(&ERtPython)),
-                           NULL);
-        return NULL;
-    }
-    /* KeyError(key), raised at compile time: it is made where it is caught
-       or leaves the function. The key goes in a tuple, as
-       _PyErr_SetKeyError does, so that a tuple key isn't taken for the
-       arguments. */
-    PycException_SetArgs(state, PyExc_KeyError, PsycoTuple_New(1, &key));
-    return NULL;
+    return value;
 }
 
 void

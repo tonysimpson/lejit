@@ -112,41 +112,49 @@ class_has_attribute(PyTypeObject *type, Value *name)
 }
 
 Value *
+Psyco_Found(CompilerState *state, Value *result)
+{
+    Condition found;
+    if (result == NULL) {
+        return NULL;
+    }
+    found = integer_non_null(state, result);
+    if (found == CC_ERROR) {
+        Value_Decref(result, state);
+        return NULL;
+    }
+    if (runtime_condition_t(state, found)) {
+        return result;
+    }
+    result->source = remove_rtref(result->source); /* NULL holds none */
+    Value_Decref(result, state);
+    if (runtime_condition_f(state, PsycoErr_Occurred(state))) {
+        PycException_Raise(state, Value_New(VirtualTime_New(&ERtPython)),
+                           NULL);
+    }
+    return NULL;
+}
+
+Value *
 PsycoObject_GetAttr(CompilerState *state, Value *o, Value *attr_name)
 {
     PyTypeObject *type = Psyco_KnownType(o);
     Value *value;
-    Condition found;
     if (type != NULL && (type->tp_getattro != PyObject_GenericGetAttr ||
                          class_has_attribute(type, attr_name))) {
         return psyco_generic_call(state, PyObject_GetAttr,
                                   CfCommonNewRefPyObject, "vv", o, attr_name);
     }
     value =
-        psyco_generic_call(state, cimpl_get_attr,
-                           CfCommonNewRefPyObjectNoError, "vv", o, attr_name);
-    if (value == NULL) {
-        return NULL;
+        Psyco_Found(state, psyco_generic_call(state, cimpl_get_attr,
+                                              CfCommonNewRefPyObjectNoError,
+                                              "vv", o, attr_name));
+    if (value == NULL && !PycException_Occurred(state)) {
+        /* the AttributeError is made where it is caught or leaves the
+           function */
+        PycException_SetAttributeError(state, o, attr_name);
     }
-    found = integer_non_null(state, value);
-    if (found == CC_ERROR) {
-        Value_Decref(value, state);
-        return NULL;
-    }
-    if (runtime_condition_t(state, found)) {
-        return value;
-    }
-    value->source = remove_rtref(value->source); /* NULL holds none */
-    Value_Decref(value, state);
-    if (runtime_condition_f(state, PsycoErr_Occurred(state))) {
-        PycException_Raise(state, Value_New(VirtualTime_New(&ERtPython)),
-                           NULL);
-        return NULL;
-    }
-    /* the attribute is missing, on a path of its own: the AttributeError is
-       made where it is caught or leaves the function */
-    PycException_SetAttributeError(state, o, attr_name);
-    return NULL;
+    return value;
 }
 
 bool
