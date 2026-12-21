@@ -25,6 +25,8 @@
 #include <internal/pycore_unicodeobject.h>
 /* MAKE_FUNCTION_DEFAULTS and the others */
 #include <internal/pycore_opcode_utils.h>
+/* _PyEval_CheckExceptTypeValid */
+#include <internal/pycore_ceval.h>
 #undef Py_BUILD_CORE
 
 #define KNOWN_VAR(type, varname, loc)                                         \
@@ -688,6 +690,49 @@ cimpl_build_string(PyObject **pieces, int count)
     return _PyUnicode_JoinArray(empty_string, pieces, count);
 }
 
+/* PUSH_EXC_INFO: the exception caught becomes the one being handled. The
+   one it replaces, or None, is returned, to go under it on the stack. */
+static PyObject *
+cimpl_push_exc_info(PyObject *exception)
+{
+    _PyErr_StackItem *exc_info = PyThreadState_Get()->exc_info;
+    PyObject *previous = exc_info->exc_value;
+    exc_info->exc_value = Py_NewRef(exception);
+    return previous != NULL ? previous : Py_None;
+}
+
+/* POP_EXCEPT: the exception that PUSH_EXC_INFO replaced is handled again */
+static void
+cimpl_pop_except(PyObject *previous)
+{
+    _PyErr_StackItem *exc_info = PyThreadState_Get()->exc_info;
+    Py_XSETREF(exc_info->exc_value,
+               previous == Py_None ? NULL : Py_NewRef(previous));
+}
+
+/* CHECK_EXC_MATCH: whether 'exception' is of 'type', a class or a tuple of
+   them */
+static int
+cimpl_check_exc_match(PyObject *exception, PyObject *type)
+{
+    if (_PyEval_CheckExceptTypeValid(PyThreadState_Get(), type) < 0) {
+        return -1;
+    }
+    return PyErr_GivenExceptionMatches(exception, type);
+}
+
+/* RERAISE: raises 'exception' again. With a place 'lasti' (in code units),
+   the frame shows the instruction that first raised it. */
+static void
+cimpl_reraise_exception(PyObject *exception, long lasti)
+{
+    if (lasti >= 0) {
+        _PyInterpreterFrame *frame = PyThreadState_Get()->current_frame;
+        frame->instr_ptr = _PyFrame_GetBytecode(frame) + lasti;
+    }
+    PyErr_SetRaisedException(Py_NewRef(exception));
+}
+
 /* the value in a cell, which LOAD_DEREF and STORE_DEREF read and write in
    place: it can change in any call, which can run code that shares the
    cell */
@@ -990,6 +1035,9 @@ psyco_pycompiler_mainloop(CompilerState *state)
     Instruction instr;
     MachineCode *code1;
     int saved_rec_limit;
+    /* where on the stack RERAISE found the place it gave the frame, which
+       the next handler gets; -1 if none */
+    int reraised_lasti_at = -1;
 
     /* save and restore the current Python exception throughout compilation */
     PyObject *old_py_exc = PyErr_GetRaisedException();
@@ -1745,6 +1793,7 @@ psyco_pycompiler_mainloop(CompilerState *state)
                 }
                 /* fall through */
             case JUMP_FORWARD:
+            case JUMP_BACKWARD_NO_INTERRUPT:
                 next_instr = jump_target(instr);
                 mp = psyco_next_merge_point(state->frame.merge_points,
                                             next_instr);
@@ -1886,6 +1935,64 @@ psyco_pycompiler_mainloop(CompilerState *state)
                 }
                 goto fine;
             }
+
+            case PUSH_EXC_INFO: {
+                Value *exception;
+                Value *previous = psyco_generic_call(
+                    state, cimpl_push_exc_info, CfCommonNewRefPyObjectNoError,
+                    "v", TOP());
+                if (previous == NULL) {
+                    break;
+                }
+                POP(exception);
+                PUSH(previous);
+                PUSH(exception);
+                goto fine;
+            }
+
+            case POP_EXCEPT:
+                if (psyco_generic_call(state, cimpl_pop_except,
+                                       CfNoReturnValue, "v", TOP()) == NULL) {
+                    break;
+                }
+                POP_DECREF();
+                goto fine;
+
+            case CHECK_EXC_MATCH: {
+                Value *matches = psyco_generic_call(
+                    state, cimpl_check_exc_match, CfCommonIntBoolOrError, "vv",
+                    NTOP(2), TOP());
+                if (matches == NULL) {
+                    break;
+                }
+                condition = integer_non_null(state, matches);
+                Value_Decref(matches, state);
+                if (condition == CC_ERROR) {
+                    break;
+                }
+                /* the bool is made before the type is released, which
+                   can emit code that changes the flags */
+                Value *result = PsycoBool_FromCondition(state, condition);
+                POP_DECREF();
+                PUSH(result);
+                goto fine;
+            }
+
+            case RERAISE:
+                /* functions with exception handlers aren't inlined, so the
+                   frame is this code's */
+                psyco_assert(!state->frame.is_inlining);
+                if (instr.oparg) {
+                    reraised_lasti_at = STACK_LEVEL() - instr.oparg - 1;
+                    psyco_generic_call(state, cimpl_reraise_exception,
+                                       CfPyErrAlways, "vv", TOP(),
+                                       NTOP(instr.oparg + 1));
+                }
+                else {
+                    psyco_generic_call(state, cimpl_reraise_exception,
+                                       CfPyErrAlways, "vl", TOP(), -1L);
+                }
+                break;
 
             case MAKE_CELL: {
                 /* a new cell, holding the local's value if it is an
@@ -2128,9 +2235,10 @@ psyco_pycompiler_mainloop(CompilerState *state)
         /* At this point, we got a real pseudo-exception. */
 
         if (PycException_IsPython(state) &&
-            !(instr.opcode == RAISE_VARARGS && instr.oparg == 0)) {
-            /* log traceback info for real Python exceptions;
-               cimpl_reraise() does its own */
+            !(instr.opcode == RAISE_VARARGS && instr.oparg == 0) &&
+            instr.opcode != RERAISE) {
+            /* log traceback info for real Python exceptions; raising again
+               adds none, as in ceval, and cimpl_reraise() does its own */
             PsycoTraceBack_Here(state, state->frame.next_instr);
         }
 
@@ -2171,6 +2279,52 @@ psyco_pycompiler_mainloop(CompilerState *state)
             /* the exception goes on in the parent frame */
             if (PycException_IsPython(state)) {
                 PsycoTraceBack_Here(state, state->frame.next_instr);
+            }
+        }
+
+        /* the handler for the instruction that raised, as in ceval's
+           exception_unwind: the stack cut to the handler's depth, the
+           instruction's place pushed if the handler wants it, then the
+           exception */
+        if (PycException_IsPython(state)) {
+            ExceptionHandler handler;
+            if (find_exception_handler(state->frame.co,
+                                       state->frame.next_instr, &handler)) {
+                Value *exception;
+                Value *lasti = NULL;
+                int lasti_at = reraised_lasti_at;
+                reraised_lasti_at = -1;
+                if (!raise_virtual_exception(state)) {
+                    break;
+                }
+                /* the place the frame shows: the raising instruction, or
+                   the one RERAISE put back */
+                if (handler.lasti) {
+                    if (lasti_at >= 0) {
+                        lasti = stack_a[lasti_at];
+                        Value_Incref(lasti);
+                    }
+                    else {
+                        lasti = Value_New(CompileTime_New(
+                            state->frame.next_instr / CODE_UNIT));
+                    }
+                }
+                clear_pseudo_exception(state);
+                while (STACK_LEVEL() > handler.depth) {
+                    POP_DECREF();
+                }
+                if (lasti != NULL) {
+                    PUSH(lasti);
+                }
+                exception =
+                    psyco_generic_call(state, PyErr_GetRaisedException,
+                                       CfCommonNewRefPyObjectNoError, "");
+                if (exception == NULL) {
+                    break;
+                }
+                PUSH(exception);
+                SAVE_NEXT_INSTR(handler.target);
+                continue;
             }
         }
 

@@ -1,3 +1,6 @@
+import subprocess
+import sys
+
 import pytest
 
 
@@ -9,7 +12,6 @@ def test_exception(run_compiled):
         run_compiled(add, 1, "b")
 
 
-@pytest.mark.xfail(strict=True, reason="not compiled on 3.15 yet")
 def test_finally(run_compiled):
     def add(a, b):
         try:
@@ -21,7 +23,6 @@ def test_finally(run_compiled):
     assert run_compiled(add, 1, 2) == 3
 
 
-@pytest.mark.xfail(strict=True, reason="not compiled on 3.15 yet")
 def test_finally_with_exception(run_compiled):
     def add(a, b):
         try:
@@ -34,7 +35,6 @@ def test_finally_with_exception(run_compiled):
         run_compiled(add, 1, "b")
 
 
-@pytest.mark.xfail(strict=True, reason="not compiled on 3.15 yet")
 def test_except(run_compiled):
     def add(a, b):
         try:
@@ -45,7 +45,6 @@ def test_except(run_compiled):
     assert run_compiled(add, 1, 2) == 3
 
 
-@pytest.mark.xfail(strict=True, reason="not compiled on 3.15 yet")
 def test_except_with_exception(run_compiled):
     def add(a, b):
         try:
@@ -54,3 +53,213 @@ def test_except_with_exception(run_compiled):
             return None
 
     assert run_compiled(add, 1, "b") is None
+
+
+def check(script):
+    process = subprocess.run(
+        [sys.executable, "-c", "import sys\nimport lejit\n" + script],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert process.returncode == 0, process.stderr
+
+
+def test_except_other_type(run_compiled):
+    def lookup(items, key):
+        try:
+            return items[key]
+        except TypeError:
+            return None
+
+    with pytest.raises(RuntimeError, match="KeyError: 'b'"):
+        run_compiled(lookup, {"a": 1}, "b")
+
+
+def test_except_tuple_as(run_compiled):
+    def lookup(items, key):
+        try:
+            return items[key]
+        except (KeyError, IndexError) as error:
+            found = type(error).__name__
+        return found, "error" in locals()
+
+    assert run_compiled(lookup, [1], 5) == ("IndexError", False)
+
+
+def test_caught_many_times(run_compiled):
+    def count_missing(items, keys):
+        missing = 0
+        for key in keys:
+            try:
+                items[key]
+            except KeyError:
+                missing = missing + 1
+        return missing
+
+    assert run_compiled(count_missing, {1: 1, 3: 3}, list(range(1000))) == 998
+
+
+def test_finally_on_return(run_compiled):
+    def tidy(log):
+        try:
+            return len(log)
+        finally:
+            log.append("tidied")
+
+    assert run_compiled(tidy, []) == 0
+
+
+def test_nested(run_compiled):
+    def nested(a):
+        try:
+            try:
+                return 1 / a
+            except ZeroDivisionError:
+                raise ValueError("inner")
+        except ValueError as error:
+            return str(error), type(error.__context__).__name__
+
+    assert run_compiled(nested, 0) == ("inner", "ZeroDivisionError")
+
+
+def test_bare_raise(run_compiled):
+    def again(a):
+        try:
+            return 1 / a
+        except ZeroDivisionError:
+            raise
+
+    with pytest.raises(RuntimeError, match="ZeroDivisionError"):
+        run_compiled(again, 0)
+
+
+def test_except_type_not_an_exception(run_compiled):
+    def bad(a):
+        try:
+            return 1 / a
+        except 5:
+            return None
+
+    with pytest.raises(RuntimeError, match="catching classes that do not"):
+        run_compiled(bad, 0)
+
+
+def test_break_and_continue(run_compiled):
+    def first_number(items):
+        for item in items:
+            try:
+                number = int(item)
+            except ValueError:
+                continue
+            finally:
+                items = None
+            break
+        return number, items
+
+    assert run_compiled(first_number, ["a", "b", "3", "4"]) == (3, None)
+
+
+def test_exception_being_handled():
+    check("""
+def inside(a):
+    try:
+        1 / a
+    except ZeroDivisionError:
+        return type(sys.exception()).__name__, sys.exc_info()[0].__name__
+
+def after(a):
+    try:
+        1 / a
+    except ZeroDivisionError:
+        pass
+    return sys.exception()
+
+def called_from_handler():
+    return type(sys.exception()).__name__
+
+def calls(a):
+    try:
+        1 / a
+    except ZeroDivisionError:
+        return called_from_handler()
+
+for _ in range(2):
+    assert inside(0) == ("ZeroDivisionError", "ZeroDivisionError")
+    assert after(0) is None
+    assert calls(0) == "ZeroDivisionError"
+assert lejit.is_compiled(inside)
+assert lejit.is_compiled(after)
+assert lejit.is_compiled(calls)
+""")
+
+
+def test_traceback_through_finally():
+    # the traceback shows where the exception was raised, not the finally
+    check("""
+def divide(a):
+    x = 1
+    try:
+        x = 1 / a
+    finally:
+        x = 2
+    return x
+
+for _ in range(2):
+    try:
+        divide(0)
+    except ZeroDivisionError as error:
+        tb = error.__traceback__.tb_next
+assert lejit.is_compiled(divide)
+assert tb.tb_lineno == divide.__code__.co_firstlineno + 3, tb.tb_lineno
+assert tb.tb_next is None
+# the frame itself ended in the finally, as in ceval
+assert tb.tb_frame.f_lineno == divide.__code__.co_firstlineno + 5
+""")
+
+
+def test_signal_inside_try():
+    check("""
+import signal
+
+class Stop(Exception):
+    pass
+
+def stop(signum, frame):
+    raise Stop
+
+signal.signal(signal.SIGALRM, stop)
+
+def run_until_stopped(n):
+    try:
+        while True:
+            sum(range(n))
+    except Stop:
+        return "stopped"
+
+for _ in range(2):
+    signal.setitimer(signal.ITIMER_REAL, 0.05)
+    assert run_until_stopped(1000) == "stopped"
+assert lejit.is_compiled(run_until_stopped)
+""")
+
+
+def test_line_after_error_in_except():
+    # the frame shows the line that raised last, through the handlers that
+    # clean up the except clause
+    check("""
+def in_named_except():
+    try:
+        1 / 0
+    except Exception as error:
+        1 / 0
+        pass
+
+for _ in range(2):
+    try:
+        in_named_except()
+    except ZeroDivisionError as error:
+        frame = error.__traceback__.tb_next.tb_frame
+assert lejit.is_compiled(in_named_except)
+assert frame.f_lineno == in_named_except.__code__.co_firstlineno + 4
+""")

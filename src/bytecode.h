@@ -68,10 +68,63 @@ static inline int
 jump_target(Instruction instr)
 {
     int distance = instr.oparg * CODE_UNIT;
-    if (instr.opcode == JUMP_BACKWARD) {
+    if (instr.opcode == JUMP_BACKWARD ||
+        instr.opcode == JUMP_BACKWARD_NO_INTERRUPT) {
         return instr.next - distance;
     }
     return instr.next + distance;
+}
+
+/* An entry of the exception table: an exception raised by an instruction
+   from 'start' up to 'end' goes to 'target', with the stack cut to 'depth'
+   items, then the raising instruction's place pushed if 'lasti', then the
+   exception. Positions are in bytes. */
+typedef struct {
+    int start, end, target, depth;
+    bool lasti;
+} ExceptionHandler;
+
+/* a number of the exception table, in 6-bit pieces, the first one flagged
+   with 128 and each but the last with 64 */
+static inline const unsigned char *
+read_table_number(const unsigned char *p, int *number)
+{
+    int value = *p & 63;
+    while (*p & 64) {
+        p++;
+        value = (value << 6) | (*p & 63);
+    }
+    *number = value;
+    return p + 1;
+}
+
+/* The handler for an exception raised by the instruction at 'pos', as
+   ceval's get_exception_handler finds it; false if there is none */
+static inline bool
+find_exception_handler(PyCodeObject *co, int pos, ExceptionHandler *handler)
+{
+    const unsigned char *p =
+        (const unsigned char *)PyBytes_AS_STRING(co->co_exceptiontable);
+    const unsigned char *end = p + PyBytes_GET_SIZE(co->co_exceptiontable);
+    while (p < end) {
+        int start, size, target, depth_lasti;
+        p = read_table_number(p, &start);
+        p = read_table_number(p, &size);
+        p = read_table_number(p, &target);
+        p = read_table_number(p, &depth_lasti);
+        if (pos < start * CODE_UNIT) {
+            return false; /* the entries are in order */
+        }
+        if (pos < (start + size) * CODE_UNIT) {
+            handler->start = start * CODE_UNIT;
+            handler->end = (start + size) * CODE_UNIT;
+            handler->target = target * CODE_UNIT;
+            handler->depth = depth_lasti >> 1;
+            handler->lasti = depth_lasti & 1;
+            return true;
+        }
+    }
+    return false;
 }
 
 #endif /* _BYTECODE_H */

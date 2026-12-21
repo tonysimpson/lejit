@@ -56,6 +56,10 @@ fncall_init(struct fncall_arg_s *fncall, PyCodeObject *co)
     if (co->co_ncellvars != 0 || co->co_nfreevars != 0) {
         return false;
     }
+    /* inlined code has no exception handlers */
+    if (PyBytes_GET_SIZE(co->co_exceptiontable) > 0) {
+        return false;
+    }
     fncall->co = co;
     fncall->merge_points = psyco_get_merge_points(co, 0);
     return fncall->merge_points != Py_None;

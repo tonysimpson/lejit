@@ -48,11 +48,18 @@ _find_merge_points(PyCodeObject *co)
 
     entry_count[0] = 2; /* start of code is always a merge point */
     for (pos = 0; pos < size; pos = instr.next) {
+        ExceptionHandler handler;
         instr = read_instruction(bytecode, pos);
+        /* the error paths of every instruction it covers join there */
+        if (find_exception_handler(co, pos, &handler)) {
+            entry_count[handler.target] = 8;
+        }
         switch (instr.opcode) {
         case RETURN_VALUE:
+        case RERAISE:
             break;
         case JUMP_BACKWARD:
+        case JUMP_BACKWARD_NO_INTERRUPT:
             add_entry(entry_count, jump_target(instr));
             break;
         case POP_JUMP_IF_FALSE:
@@ -116,11 +123,6 @@ _build_merge_points(PyCodeObject *co, int module)
     if (co->co_kwonlyargcount) {
         goto not_ok;
     }
-    /* it has a try or with */
-    if (PyBytes_GET_SIZE(co->co_exceptiontable) > 0) {
-        goto not_ok;
-    }
-
     for (pos = 0; pos < size; pos = instr.next) {
         instr = read_instruction(bytecode, pos);
         switch (instr.opcode) {
@@ -190,6 +192,11 @@ _build_merge_points(PyCodeObject *co, int module)
         case BUILD_STRING:
         case MAKE_FUNCTION:
         case SET_FUNCTION_ATTRIBUTE:
+        case JUMP_BACKWARD_NO_INTERRUPT:
+        case PUSH_EXC_INFO:
+        case POP_EXCEPT:
+        case CHECK_EXC_MATCH:
+        case RERAISE:
         case MAKE_CELL:
         case COPY_FREE_VARS:
         case LOAD_DEREF:
