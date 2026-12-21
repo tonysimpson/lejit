@@ -300,3 +300,36 @@ for _ in range(2):
     assert error.__traceback__.tb_lineno - read_y.__code__.co_firstlineno == 2
 assert lejit.is_compiled(read_y)
 """)
+
+
+def test_missing_attribute_after_its_class_changes():
+    # a load site remembers a class with nothing of the name; any change to
+    # the class, or the instance's class, makes it look again
+    check("""
+class Point:
+    def __init__(self):
+        self.x = 1
+
+class Child(Point):
+    pass
+
+def read_y(point):
+    try:
+        return point.y
+    except AttributeError:
+        return "missing"
+
+for _ in range(2):
+    assert read_y(Point()) == "missing"
+assert lejit.is_compiled(read_y)
+Point.y = "class"
+assert read_y(Point()) == "class"
+Point.y = property(lambda self: "property")
+assert read_y(Point()) == "property"
+del Point.y
+assert read_y(Point()) == "missing"
+point = Point()
+point.__class__ = Child
+Child.y = "child"
+assert read_y(point) == "child"
+""")

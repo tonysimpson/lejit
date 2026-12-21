@@ -87,18 +87,31 @@ PsycoObject_Repr(CompilerState *state, Value *v)
     return vstr;
 }
 
+/* A load site's memory of the class it last found using the generic lookup
+   with nothing of the attribute's name: the class's version tag, which any
+   change to the class replaces. 0 for none. Kept while the code lives. */
+typedef struct {
+    unsigned int class_tag;
+} AttributeSite;
+
 /* the attribute 'name' of 'obj', as PyObject_GetAttr gives it; but NULL
    with no error set where only the instance's dict could hold it and
-   doesn't: its class uses the generic lookup and has nothing of that name */
+   doesn't: its class uses the generic lookup and has nothing of that name.
+   Where the class is the one 'site' remembers, it isn't looked up again. */
 static PyObject *
-cimpl_get_attr(PyObject *obj, PyObject *name)
+cimpl_get_attr(PyObject *obj, PyObject *name, AttributeSite *site)
 {
     PyTypeObject *type = Py_TYPE(obj);
-    if (type->tp_getattro == PyObject_GenericGetAttr &&
-        _PyType_Lookup(type, name) == NULL) {
-        return _PyObject_GenericGetAttrWithDict(obj, name, NULL, 1);
+    unsigned int tag = type->tp_version_tag;
+    if (tag == 0 || tag != site->class_tag) {
+        if (type->tp_getattro != PyObject_GenericGetAttr ||
+            _PyType_Lookup(type, name) != NULL) {
+            return PyObject_GetAttr(obj, name);
+        }
+        /* the lookup gave the class a tag, if it can have one */
+        site->class_tag = type->tp_version_tag;
     }
-    return PyObject_GetAttr(obj, name);
+    return _PyObject_GenericGetAttrWithDict(obj, name, NULL, 1);
 }
 
 /* whether a class that can't change has an attribute of a known name */
@@ -138,16 +151,21 @@ Value *
 PsycoObject_GetAttr(CompilerState *state, Value *o, Value *attr_name)
 {
     PyTypeObject *type = Psyco_KnownType(o);
+    AttributeSite *site;
     Value *value;
     if (type != NULL && (type->tp_getattro != PyObject_GenericGetAttr ||
                          class_has_attribute(type, attr_name))) {
         return psyco_generic_call(state, PyObject_GetAttr,
                                   CfCommonNewRefPyObject, "vv", o, attr_name);
     }
-    value =
-        Psyco_Found(state, psyco_generic_call(state, cimpl_get_attr,
-                                              CfCommonNewRefPyObjectNoError,
-                                              "vv", o, attr_name));
+    site = PyMem_Calloc(1, sizeof(AttributeSite));
+    if (site == NULL) {
+        OUT_OF_MEMORY();
+    }
+    value = Psyco_Found(
+        state, psyco_generic_call(state, cimpl_get_attr,
+                                  CfCommonNewRefPyObjectNoError, "vvl", o,
+                                  attr_name, (long)site));
     if (value == NULL && !Exception_Occurred(state)) {
         /* the AttributeError is made where it is caught or leaves the
            function */
