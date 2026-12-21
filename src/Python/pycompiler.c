@@ -17,6 +17,7 @@
 #include "../Objects/ptupleobject.h"
 
 #include "pyframe.h"
+#include <messages.h> /* made by setup.py */
 #include <ipyencoding.h>
 #define Py_BUILD_CORE
 #include <internal/pycore_lazyimportobject.h>
@@ -542,7 +543,7 @@ cimpl_raise_caught(PyObject *exception, int lasti)
 static PyObject *
 cimpl_new_attribute_error(PyObject *obj, PyObject *name)
 {
-    PyErr_Format(PyExc_AttributeError, "'%.100s' object has no attribute '%U'",
+    PyErr_Format(PyExc_AttributeError, MESSAGE_NO_ATTRIBUTE,
                  Py_TYPE(obj)->tp_name, name);
     _PyObject_SetAttributeErrorContext(obj, name);
     return PyErr_GetRaisedException();

@@ -1,4 +1,5 @@
 #include "pabstract.h"
+#include <messages.h> /* made by setup.py */
 #include "pclassobject.h"
 #include "pfuncobject.h"
 #include "piterobject.h"
@@ -157,8 +158,7 @@ PsycoObject_Size(CompilerState *state, Value *o)
             f = m2->mp_length;
         }
         else {
-            Exception_SetFormat(state, PyExc_TypeError,
-                                "object of type '%.200s' has no len()",
+            Exception_SetFormat(state, PyExc_TypeError, MESSAGE_NO_LEN,
                                 tp->tp_name);
             return NULL;
         }
