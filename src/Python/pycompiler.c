@@ -19,6 +19,8 @@
 #include <ipyencoding.h>
 #define Py_BUILD_CORE
 #include <internal/pycore_lazyimportobject.h>
+/* _PyObject_GetMethod */
+#include <internal/pycore_object.h>
 #undef Py_BUILD_CORE
 
 #define KNOWN_VAR(type, varname, loc)                                         \
@@ -629,6 +631,19 @@ static PyObject *
 cimpl_call_inlined(PyObject *callable, PyObject *args)
 {
     return PyObject_Call(callable, args, NULL);
+}
+
+/* LOAD_ATTR for a method call: 1 if 'name' is a method of the object's
+   type, which goes in method[0] without being bound to the object, 0 if it
+   is any other attribute, which goes in method[0], -1 with an exception */
+static int
+cimpl_load_method(PyObject *object, PyObject *name, PyObject **method)
+{
+    *method = NULL;
+    if (_PyObject_GetMethod(object, name, method)) {
+        return 1;
+    }
+    return *method == NULL ? -1 : 0;
 }
 
 static int
@@ -1398,21 +1413,50 @@ psyco_pycompiler_mainloop(CompilerState *state)
             }
 
             case LOAD_ATTR: {
-                /* The low bit asks for a method and its self, for a call.
-                   ceval pushes them without making a bound method; a bound
-                   method with a NULL beside it calls the same. */
                 Value *name = Value_New(
                     CompileTime_New(((long)GETNAMEV(instr.oparg >> 1))));
-                Value *value = PsycoObject_GetAttr(state, TOP(), name);
+                Value *value;
+                if (instr.oparg & 1) {
+                    /* for a method call, as in ceval: a method and the
+                       object as its self, without making a bound method,
+                       or any other attribute and NULL */
+                    ValueArray *method = ValueArray_New(1);
+                    Value *found = psyco_generic_call(
+                        state, cimpl_load_method, CfCommonIntBoolOrError,
+                        "vvO", TOP(), name, method);
+                    Value_Decref(name, state);
+                    if (found == NULL) {
+                        ValueArray_Release(method);
+                        break;
+                    }
+                    condition = integer_non_null(state, found);
+                    Value_Decref(found, state);
+                    value = method->items[0];
+                    ValueArray_Release(method);
+                    if (condition == CC_ERROR) {
+                        Value_Decref(value, state);
+                        break;
+                    }
+                    if (runtime_condition_f(state, condition)) {
+                        Value *self;
+                        POP(self);
+                        PUSH(value);
+                        PUSH(self);
+                    }
+                    else {
+                        POP_DECREF();
+                        PUSH(value);
+                        PUSH(Value_Zero());
+                    }
+                    goto fine;
+                }
+                value = PsycoObject_GetAttr(state, TOP(), name);
                 Value_Decref(name, state);
                 if (value == NULL) {
                     break;
                 }
                 POP_DECREF();
                 PUSH(value);
-                if (instr.oparg & 1) {
-                    PUSH(Value_Zero());
-                }
                 goto fine;
             }
 

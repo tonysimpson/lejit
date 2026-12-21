@@ -159,3 +159,64 @@ assert lejit.is_compiled(greet)
 Greeter.greet = lambda self: "goodbye"
 assert greet(Greeter()) == "goodbye"
 """)
+
+
+def test_method_called_without_a_bound_method():
+    check("""
+import gc
+from types import MethodType
+
+class Bound:
+    def any_bound_method(self):
+        return any(type(o) is MethodType for o in gc.get_objects())
+
+def call(bound):
+    return bound.any_bound_method()
+
+for _ in range(2):
+    found = call(Bound())
+assert lejit.is_compiled(call)
+assert not found
+""")
+
+
+def test_methods_of_every_kind(run_compiled):
+    class Kinds:
+        def plain(self, n):
+            return ("plain", n)
+
+        @classmethod
+        def of_class(cls, n):
+            return (cls.__name__, n)
+
+        @staticmethod
+        def static(n):
+            return ("static", n)
+
+    def on_instance(n):
+        return ("instance", n)
+
+    def call_all():
+        kinds = Kinds()
+        kinds.on_instance = on_instance
+        return [
+            kinds.plain(1),
+            kinds.of_class(2),
+            kinds.static(3),
+            kinds.on_instance(4),
+            "abc".upper(),
+        ]
+
+    expected = [("plain", 1), ("Kinds", 2), ("static", 3), ("instance", 4), "ABC"]
+    assert run_compiled(call_all, uses=[Kinds, on_instance]) == expected
+
+
+def test_missing_method(run_compiled):
+    class Plain:
+        pass
+
+    def call_missing():
+        return Plain().missing()
+
+    with pytest.raises(RuntimeError, match="AttributeError.*missing"):
+        run_compiled(call_missing, uses=[Plain])
