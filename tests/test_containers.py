@@ -46,6 +46,45 @@ def test_dict_lookup_missing(run_compiled):
     assert run_compiled(lookup, (1, 2)) == ("missing", ((1, 2),))
 
 
+def missing_in_inner(key):
+    table = {"x": 1}
+    return table[key]
+
+
+def test_dict_lookup_missing_leaves(run_compiled):
+    # the KeyError leaves the function, showing where it was raised
+    def lookup(key):
+        try:
+            missing_in_inner(key)
+        except KeyError as error:
+            tb = error.__traceback__
+            while tb.tb_next is not None:
+                tb = tb.tb_next
+            code = tb.tb_frame.f_code
+            return error.args, code.co_name, tb.tb_lineno - code.co_firstlineno
+
+    assert run_compiled(lookup, "y", uses=[missing_in_inner]) == (
+        ("y",),
+        "missing_in_inner",
+        2,
+    )
+
+
+def test_dict_lookup_missing_while_handling(run_compiled):
+    # raised in a handler, the KeyError has the exception handled there as
+    # its context
+    def lookup(key):
+        try:
+            raise ValueError("first")
+        except ValueError:
+            try:
+                return {"x": 1}[key]
+            except KeyError as error:
+                return repr(error.__context__)
+
+    assert run_compiled(lookup, "y") == "ValueError('first')"
+
+
 def test_dict_lookup_unhashable(run_compiled):
     def lookup(key):
         return {"x": 1}[key]

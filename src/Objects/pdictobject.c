@@ -1,9 +1,7 @@
 #include "pdictobject.h"
 #include "../Python/pycompiler.h"
+#include "ptupleobject.h"
 #include <ipyencoding.h>
-#define Py_BUILD_CORE
-#include <internal/pycore_pyerrors.h> /* _PyErr_SetKeyError */
-#undef Py_BUILD_CORE
 
 #define DICT_ma_used FMUT(DEF_FIELD(PyDictObject, int, ma_used, OB_type))
 #define iDICT_MA_USED FIELD_INDEX(DICT_ma_used)
@@ -144,7 +142,11 @@ psyco_dict_subscript(CompilerState *state, Value *dict, Value *key)
                            NULL);
         return NULL;
     }
-    psyco_generic_call(state, _PyErr_SetKeyError, CfPyErrAlways, "v", key);
+    /* KeyError(key), raised at compile time: it is made where it is caught
+       or leaves the function. The key goes in a tuple, as
+       _PyErr_SetKeyError does, so that a tuple key isn't taken for the
+       arguments. */
+    PycException_SetValue(state, PyExc_KeyError, PsycoTuple_New(1, &key));
     return NULL;
 }
 

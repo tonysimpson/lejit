@@ -23,6 +23,9 @@
         ((vtuple)->array->items[iTUPLE_OB_ITEM + (index)]) = (value);         \
     } while (0)
 
+/* the source of a virtual tuple */
+extern VirtualSource psyco_computed_tuple;
+
 /***************************************************************/
 /* virtual tuples.
    If 'source' is not NULL it gives the content of the tuple.

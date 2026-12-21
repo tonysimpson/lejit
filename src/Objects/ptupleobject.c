@@ -7,7 +7,7 @@
 /***************************************************************/
 /***   Virtual tuples                                        ***/
 
-static VirtualSource psyco_computed_tuple;
+VirtualSource psyco_computed_tuple;
 
 #if ALL_CHECKS
 static void

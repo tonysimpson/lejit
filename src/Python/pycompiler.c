@@ -336,14 +336,50 @@ psyco_virtualize_exception(CompilerState *state)
     Py_DECREF(raised);
 }
 
+/* raises type(*arguments), as _PyErr_SetKeyError does, with no tuple made
+   for the arguments */
+static void
+cimpl_raise_new(PyObject *type, PyObject **arguments, int count)
+{
+    PyObject *exception = PyObject_Vectorcall(type, arguments, count, NULL);
+    if (exception == NULL) {
+        return;
+    }
+    PyErr_SetObject((PyObject *)Py_TYPE(exception), exception);
+    Py_DECREF(exception);
+}
+
+/* raises the pseudo-exception: its class with its value, which a virtual
+   tuple holds the arguments in */
+static bool
+raise_pseudo_exception(CompilerState *state)
+{
+    Value *value = state->frame.val;
+    if (value != NULL &&
+        value->source == VirtualTime_New(&psyco_computed_tuple)) {
+        int count = PsycoTuple_Load(value);
+        ValueArray *arguments = ValueArray_New(count);
+        bool raised;
+        for (int i = 0; i < count; i++) {
+            arguments->items[i] = PsycoTuple_GET_ITEM(value, i);
+        }
+        raised = psyco_generic_call(state, cimpl_raise_new, CfNoReturnValue,
+                                    "vil", state->frame.exc, arguments,
+                                    (long)count) != NULL;
+        ValueArray_Release(arguments);
+        return raised;
+    }
+    return psyco_generic_call(state, PyErr_SetObject, CfNoReturnValue,
+                              value == NULL ? "vl" : "vv", state->frame.exc,
+                              value) != NULL;
+}
+
 /* If the current Python exception is virtual, raise it for real */
 static bool
 raise_virtual_exception(CompilerState *state)
 {
     if (!PycException_Is(state, &ERtPython)) {
-        if (psyco_generic_call(state, PyErr_SetObject, CfNoReturnValue,
-                               state->frame.val == NULL ? "vl" : "vv",
-                               state->frame.exc, state->frame.val) == NULL) {
+        if (!raise_pseudo_exception(state)) {
             return false;
         }
         clear_pseudo_exception(state);
