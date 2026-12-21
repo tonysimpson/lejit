@@ -182,6 +182,7 @@ _build_merge_points(PyCodeObject *co, int module)
         case POP_ITER:
         case PUSH_NULL:
         case CALL:
+        case CALL_KW:
         case BUILD_SLICE:
             continue;
         default:

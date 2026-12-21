@@ -230,3 +230,47 @@ assert not found
         [sys.executable, "-c", script], capture_output=True, text=True, timeout=30
     )
     assert process.returncode == 0, process.stderr
+
+
+def test_call_with_keywords(run_compiled):
+    def describe(name, size=1, colour="red"):
+        return (name, size, colour)
+
+    def call_describe(n):
+        return describe("box", colour="blue"), describe(name="cup", size=n)
+
+    expected = (("box", 1, "blue"), ("cup", 3, "red"))
+    assert run_compiled(call_describe, 3, uses=[describe]) == expected
+
+
+def test_call_builtin_with_keywords(run_compiled):
+    def sort_and_join(a, b):
+        return sorted([a, b, 2], reverse=True), "-".join(["x", "y"])
+
+    assert run_compiled(sort_and_join, 5, 1) == ([5, 2, 1], "x-y")
+
+
+def test_call_method_with_keywords(run_compiled):
+    class Box:
+        def __init__(self, size):
+            self.size = size
+
+        def grow(self, by=1, times=1):
+            return self.size + by * times
+
+    def call_grow(n):
+        box = Box(size=n)
+        return box.grow(times=3), box.grow(2, times=n)
+
+    assert run_compiled(call_grow, 4, uses=[Box]) == (7, 12)
+
+
+def test_call_with_unexpected_keyword(run_compiled):
+    def takes_one(a):
+        return a
+
+    def call_wrongly():
+        return takes_one(1, b=2)
+
+    with pytest.raises(RuntimeError, match="unexpected keyword argument 'b'"):
+        run_compiled(call_wrongly, uses=[takes_one])
