@@ -23,6 +23,8 @@
 #include <internal/pycore_object.h>
 /* _PyUnicode_JoinArray */
 #include <internal/pycore_unicodeobject.h>
+/* MAKE_FUNCTION_DEFAULTS and the others */
+#include <internal/pycore_opcode_utils.h>
 #undef Py_BUILD_CORE
 
 #define KNOWN_VAR(type, varname, loc)                                         \
@@ -673,6 +675,26 @@ static PyObject *
 cimpl_build_string(PyObject **pieces, int count)
 {
     return _PyUnicode_JoinArray(empty_string, pieces, count);
+}
+
+/* the field of a virtual function that SET_FUNCTION_ATTRIBUTE sets */
+static int
+function_attribute_index(int oparg)
+{
+    switch (oparg) {
+    case MAKE_FUNCTION_DEFAULTS:
+        return iFUNC_DEFAULTS;
+    case MAKE_FUNCTION_KWDEFAULTS:
+        return iFUNC_KWDEFAULTS;
+    case MAKE_FUNCTION_ANNOTATIONS:
+        return iFUNC_ANNOTATIONS;
+    case MAKE_FUNCTION_ANNOTATE:
+        return iFUNC_ANNOTATE;
+    case MAKE_FUNCTION_CLOSURE:
+        return iFUNC_CLOSURE;
+    }
+    psyco_fatal_msg("unknown function attribute");
+    return 0;
 }
 
 /* LOAD_ATTR for a method call: 1 if 'name' is a method of the object's
@@ -1805,49 +1827,26 @@ psyco_pycompiler_mainloop(CompilerState *state)
             }
 
             case MAKE_FUNCTION: {
-                Value *qualname = NTOP(1);
-                Value *code = NTOP(2);
-                Value *function = PsycoFunction_NewWithQualName(
-                    state, code, GLOBALS(), qualname);
+                Value *function = PsycoFunction_New(TOP(), GLOBALS());
                 POP_DECREF();
-                POP_DECREF();
-                if (function == NULL) {
+                PUSH(function);
+                goto fine;
+            }
+
+            case SET_FUNCTION_ATTRIBUTE: {
+                /* on the function that MAKE_FUNCTION just made, which is
+                   still virtual */
+                int index = function_attribute_index(instr.oparg);
+                Value *function, *attribute;
+                POP(function);
+                POP(attribute);
+                psyco_assert(is_virtualtime(function->source));
+                Value_Decref(function->array->items[index], state);
+                function->array->items[index] = attribute;
+                PUSH(function);
+                if (!psyco_forking(state, attribute->array)) {
                     break;
                 }
-                if (instr.oparg & 0x08) {
-                    POP(function->array->items[iFUNC_CLOSURE]);
-                    if (!psyco_forking(
-                            state,
-                            function->array->items[iFUNC_CLOSURE]->array)) {
-                        break;
-                    }
-                }
-                if (instr.oparg & 0x04) {
-                    POP(function->array->items[iFUNC_ANNOTATIONS]);
-                    if (!psyco_forking(
-                            state, function->array->items[iFUNC_ANNOTATIONS]
-                                       ->array)) {
-                        break;
-                    }
-                }
-                if (instr.oparg & 0x02) {
-                    POP(function->array->items[iFUNC_KWDEFAULTS]);
-                    if (!psyco_forking(
-                            state,
-                            function->array->items[iFUNC_KWDEFAULTS]->array)) {
-                        break;
-                    }
-                }
-                if (instr.oparg & 0x01) {
-                    POP(function->array->items[iFUNC_DEFAULTS]);
-                    if (!psyco_forking(
-                            state,
-                            function->array->items[iFUNC_DEFAULTS]->array)) {
-                        break;
-                    }
-                }
-
-                PUSH(function);
                 goto fine;
             }
 

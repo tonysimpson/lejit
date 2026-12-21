@@ -188,6 +188,8 @@ _build_merge_points(PyCodeObject *co, int module)
         case FORMAT_WITH_SPEC:
         case CONVERT_VALUE:
         case BUILD_STRING:
+        case MAKE_FUNCTION:
+        case SET_FUNCTION_ATTRIBUTE:
             continue;
         default:
             goto not_ok;

@@ -44,7 +44,6 @@ def test_recursion(run_compiled):
     assert run_compiled(fib, 15) == 610
 
 
-@pytest.mark.xfail(strict=True, reason="not compiled on 3.15 yet")
 def test_call_inner_function(run_compiled):
     def call_inner():
         def add_5(a):
@@ -55,7 +54,6 @@ def test_call_inner_function(run_compiled):
     assert run_compiled(call_inner) == 6
 
 
-@pytest.mark.xfail(strict=True, reason="not compiled on 3.15 yet")
 def test_pass_inner_function(run_compiled):
     def map_inner():
         def add_5(a):
@@ -274,3 +272,45 @@ def test_call_with_unexpected_keyword(run_compiled):
 
     with pytest.raises(RuntimeError, match="unexpected keyword argument 'b'"):
         run_compiled(call_wrongly, uses=[takes_one])
+
+
+def test_inner_function_with_defaults(run_compiled):
+    def make_and_call(x):
+        def scale(a, factor=x, *, offset=1):
+            return a * factor + offset
+
+        return scale(2), scale(2, 10), scale(2, offset=0)
+
+    assert run_compiled(make_and_call, 3) == (7, 21, 6)
+
+
+def test_inner_function_attributes(run_compiled):
+    def make():
+        def inner(a: int, b=5) -> str:
+            "Its docstring."
+            return a
+
+        return (
+            inner.__name__,
+            inner.__qualname__,
+            inner.__doc__,
+            inner.__defaults__,
+            inner.__annotations__ == {"a": int, "return": str},
+        )
+
+    expected = ("inner", "make.<locals>.inner", "Its docstring.", (5,), True)
+    assert run_compiled(make) == expected
+
+
+def test_each_def_makes_a_new_function(run_compiled):
+    def two_functions():
+        made = []
+        for n in range(2):
+
+            def inner(a=n):
+                return a
+
+            made.append(inner)
+        return made[0] is made[1], made[0]() + made[1]()
+
+    assert run_compiled(two_functions) == (False, 1)
