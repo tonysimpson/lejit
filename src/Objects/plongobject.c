@@ -64,8 +64,15 @@ PsycoLong_FROM_LONG(CompilerState *state, Value *v)
                                             : (CfCommonCheckNotImplemented),  \
                                &PyFloat_Type)
 
-RETLONG(2, plong_add, nb_add)
-RETLONG(2, plong_sub, nb_subtract)
+/* + and - only read their arguments, so they can't see the exception being
+   handled, and with two constants the result is worked out when compiling:
+   a number about as big as they are */
+#define RETLONG_PURE(cname, slotname)                                         \
+    DEF_KNOWN_RET_TYPE_2(cname, PyLong_Type.tp_as_number->slotname,           \
+                         CfPure | CfCommonCheckNotImplemented, &PyLong_Type)
+
+RETLONG_PURE(plong_add, nb_add)
+RETLONG_PURE(plong_sub, nb_subtract)
 RETLONG(2, plong_mul, nb_multiply)
 RETLONG(2, plong_mod, nb_remainder)
 RETLONG(1, plong_neg, nb_negative)
@@ -81,6 +88,7 @@ RETLONG(2, plong_div, nb_floor_divide)
 RETFLOAT(2, plong_true_divide, nb_true_divide)
 
 #undef RETLONG
+#undef RETLONG_PURE
 #undef RETFLOAT
 
 static Value *

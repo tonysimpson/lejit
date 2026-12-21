@@ -479,3 +479,25 @@ for _ in range(2):
     assert calls() == ((("b",), ("a",)), "ValueError('first')")
 assert lejit.is_compiled(lookup)
 """)
+
+
+def test_missing_key_counted():
+    # int arithmetic in the handler doesn't need the KeyError, and a call
+    # after it still sees it
+    check("""
+def count(table, keys):
+    missing = 0
+    for key in keys:
+        try:
+            table[key]
+        except KeyError:
+            missing += 1
+            if missing == 3:
+                return missing, repr(sys.exception())
+    return missing
+
+for _ in range(2):
+    assert count({}, range(10)) == (3, "KeyError(2)")
+    assert count({}, range(2)) == 2
+assert lejit.is_compiled(count)
+""")
