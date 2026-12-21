@@ -184,6 +184,10 @@ _build_merge_points(PyCodeObject *co, int module)
         case CALL:
         case CALL_KW:
         case BUILD_SLICE:
+        case FORMAT_SIMPLE:
+        case FORMAT_WITH_SPEC:
+        case CONVERT_VALUE:
+        case BUILD_STRING:
             continue;
         default:
             goto not_ok;

@@ -21,6 +21,8 @@
 #include <internal/pycore_lazyimportobject.h>
 /* _PyObject_GetMethod */
 #include <internal/pycore_object.h>
+/* _PyUnicode_JoinArray */
+#include <internal/pycore_unicodeobject.h>
 #undef Py_BUILD_CORE
 
 #define KNOWN_VAR(type, varname, loc)                                         \
@@ -447,11 +449,13 @@ KnownSource psyco_skTrue;  /* known value 'Py_True' */
 KnownSource psyco_skNotImplemented;
 
 static PyObject *s_builtin_object; /* intern string '__builtins__' */
+static PyObject *empty_string;     /* "", which BUILD_STRING joins with */
 
 void
 psyco_pycompiler_init(void)
 {
     s_builtin_object = PyUnicode_InternFromString("__builtins__");
+    empty_string = PyUnicode_FromString("");
 
     psyco_skZero.refcount1_flags = SkFlagFixed;
     psyco_skZero.value = (long)0;
@@ -652,6 +656,23 @@ static PyObject *
 cimpl_call_inlined(PyObject **stack, int count, PyObject *kwnames)
 {
     return vectorcall(stack, count, kwnames);
+}
+
+/* FORMAT_SIMPLE, for an f-string's {value}: a str is itself */
+static PyObject *
+cimpl_format_simple(PyObject *value)
+{
+    if (PyUnicode_CheckExact(value)) {
+        return Py_NewRef(value);
+    }
+    return PyObject_Format(value, NULL);
+}
+
+/* BUILD_STRING, which joins an f-string's 'count' pieces */
+static PyObject *
+cimpl_build_string(PyObject **pieces, int count)
+{
+    return _PyUnicode_JoinArray(empty_string, pieces, count);
 }
 
 /* LOAD_ATTR for a method call: 1 if 'name' is a method of the object's
@@ -1403,6 +1424,69 @@ psyco_pycompiler_mainloop(CompilerState *state)
                     POP_DECREF();
                 }
                 PUSH(list);
+                goto fine;
+            }
+
+            case FORMAT_SIMPLE: {
+                Value *formatted;
+                if (Psyco_KnownType(TOP()) == &PyUnicode_Type) {
+                    goto fine; /* a str is itself */
+                }
+                formatted =
+                    psyco_generic_call(state, cimpl_format_simple,
+                                       CfCommonNewRefPyObject, "v", TOP());
+                if (formatted == NULL) {
+                    break;
+                }
+                POP_DECREF();
+                PUSH(formatted);
+                goto fine;
+            }
+
+            case FORMAT_WITH_SPEC: {
+                Value *formatted = psyco_generic_call(state, PyObject_Format,
+                                                      CfCommonNewRefPyObject,
+                                                      "vv", NTOP(2), TOP());
+                if (formatted == NULL) {
+                    break;
+                }
+                POP_DECREF();
+                POP_DECREF();
+                PUSH(formatted);
+                goto fine;
+            }
+
+            case CONVERT_VALUE: {
+                /* str(), repr() or ascii(), for !s, !r or !a */
+                Value *converted = psyco_generic_call(
+                    state, _PyEval_ConversionFuncs[instr.oparg],
+                    CfCommonNewRefPyObject, "v", TOP());
+                if (converted == NULL) {
+                    break;
+                }
+                POP_DECREF();
+                PUSH(converted);
+                goto fine;
+            }
+
+            case BUILD_STRING: {
+                int i;
+                ValueArray *pieces = ValueArray_New(instr.oparg);
+                Value *joined;
+                for (i = 0; i < instr.oparg; i++) {
+                    pieces->items[i] = NTOP(instr.oparg - i);
+                }
+                joined = psyco_generic_call(state, cimpl_build_string,
+                                            CfCommonNewRefPyObject, "il",
+                                            pieces, (long)instr.oparg);
+                ValueArray_Release(pieces);
+                if (joined == NULL) {
+                    break;
+                }
+                for (i = instr.oparg; i--;) {
+                    POP_DECREF();
+                }
+                PUSH(joined);
                 goto fine;
             }
 
