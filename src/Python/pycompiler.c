@@ -25,7 +25,7 @@
 #include <internal/pycore_unicodeobject.h>
 /* MAKE_FUNCTION_DEFAULTS and the others */
 #include <internal/pycore_opcode_utils.h>
-/* _PyEval_CheckExceptTypeValid */
+/* _PyEval_CheckExceptTypeValid, _Py_SpecialMethods */
 #include <internal/pycore_ceval.h>
 #undef Py_BUILD_CORE
 
@@ -801,6 +801,54 @@ cimpl_load_method(PyObject *object, PyObject *name, PyObject **method)
         return 1;
     }
     return *method == NULL ? -1 : 0;
+}
+
+/* LOAD_SPECIAL: the special method 'index' of _Py_SpecialMethods
+   (__enter__ or __exit__), looked up on the object's type, as in ceval: 1
+   if it is a method that takes the object as its self, which goes in
+   method[0], 0 if it is already bound, which goes in method[0] too, -1 with
+   an exception */
+static int
+cimpl_load_special(PyObject *object, int index, PyObject **method)
+{
+    _PyStackRef method_and_self[2] = {PyStackRef_NULL,
+                                      PyStackRef_FromPyObjectNew(object)};
+    int found = _PyObject_LookupSpecialMethod(_Py_SpecialMethods[index].name,
+                                              method_and_self);
+    *method = NULL;
+    if (found <= 0) {
+        PyStackRef_XCLOSE(method_and_self[1]);
+        if (found == 0) {
+            PyErr_Format(PyExc_TypeError,
+                         _PyEval_SpecialMethodCanSuggest(object, index)
+                             ? _Py_SpecialMethods[index].error_suggestion
+                             : _Py_SpecialMethods[index].error,
+                         object);
+        }
+        return -1;
+    }
+    *method = PyStackRef_AsPyObjectSteal(method_and_self[0]);
+    if (PyStackRef_IsNull(method_and_self[1])) {
+        return 0;
+    }
+    PyStackRef_CLOSE(method_and_self[1]);
+    return 1;
+}
+
+/* WITH_EXCEPT_START: __exit__(type, exception, traceback), with 'self' its
+   self, or NULL if it is already bound */
+static PyObject *
+cimpl_with_except_start(PyObject *exit, PyObject *self, PyObject *exception)
+{
+    PyObject *traceback = PyException_GetTraceback(exception);
+    PyObject *stack[5] = {NULL, self, (PyObject *)Py_TYPE(exception),
+                          exception, traceback == NULL ? Py_None : traceback};
+    int has_self = self != NULL;
+    PyObject *result = PyObject_Vectorcall(
+        exit, stack + 2 - has_self,
+        (3 + has_self) | PY_VECTORCALL_ARGUMENTS_OFFSET, NULL);
+    Py_XDECREF(traceback);
+    return result;
 }
 
 static int
@@ -1927,12 +1975,64 @@ psyco_pycompiler_mainloop(CompilerState *state)
                     POP_DECREF();
                 }
                 PUSH(result);
-                /* as ceval does after a call, which may have taken a while */
-                if (runtime_condition_f(state, eval_breaker_is_set(state)) &&
+                /* as ceval does after a call, which may have taken a while,
+                   but not after __enter__ (the call right after
+                   LOAD_SPECIAL): an interrupt then comes inside the with,
+                   where __exit__ runs */
+                if (bytecode[state->frame.next_instr - CODE_UNIT] !=
+                        LOAD_SPECIAL &&
+                    runtime_condition_f(state, eval_breaker_is_set(state)) &&
                     psyco_generic_call(state, cimpl_handle_pending,
                                        CfCommonIntZeroOk, "") == NULL) {
                     break;
                 }
+                goto fine;
+            }
+
+            case LOAD_SPECIAL: {
+                /* as LOAD_ATTR for a method call: the method and the
+                   object as its self, or a bound method and NULL */
+                Value *method;
+                ValueArray *found_method = ValueArray_New(1);
+                Value *found = psyco_generic_call(
+                    state, cimpl_load_special, CfCommonIntBoolOrError, "vlO",
+                    TOP(), (long)instr.oparg, found_method);
+                if (found == NULL) {
+                    ValueArray_Release(found_method);
+                    break;
+                }
+                condition = integer_non_null(state, found);
+                Value_Decref(found, state);
+                method = found_method->items[0];
+                ValueArray_Release(found_method);
+                if (condition == CC_ERROR) {
+                    Value_Decref(method, state);
+                    break;
+                }
+                if (runtime_condition_t(state, condition)) {
+                    Value *self;
+                    POP(self);
+                    PUSH(method);
+                    PUSH(self);
+                }
+                else {
+                    POP_DECREF();
+                    PUSH(method);
+                    PUSH(Value_Zero());
+                }
+                goto fine;
+            }
+
+            case WITH_EXCEPT_START: {
+                /* under the exception: the one it replaced, the place, and
+                   __exit__ with its self */
+                Value *result = psyco_generic_call(
+                    state, cimpl_with_except_start, CfCommonNewRefPyObject,
+                    "vvv", NTOP(5), NTOP(4), TOP());
+                if (result == NULL) {
+                    break;
+                }
+                PUSH(result);
                 goto fine;
             }
 

@@ -197,6 +197,8 @@ _build_merge_points(PyCodeObject *co, int module)
         case POP_EXCEPT:
         case CHECK_EXC_MATCH:
         case RERAISE:
+        case LOAD_SPECIAL:
+        case WITH_EXCEPT_START:
         case MAKE_CELL:
         case COPY_FREE_VARS:
         case LOAD_DEREF:
