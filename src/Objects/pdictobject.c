@@ -146,7 +146,7 @@ psyco_dict_subscript(CompilerState *state, Value *dict, Value *key)
        or leaves the function. The key goes in a tuple, as
        _PyErr_SetKeyError does, so that a tuple key isn't taken for the
        arguments. */
-    PycException_SetValue(state, PyExc_KeyError, PsycoTuple_New(1, &key));
+    PycException_SetArgs(state, PyExc_KeyError, PsycoTuple_New(1, &key));
     return NULL;
 }
 

@@ -1,5 +1,6 @@
 #include "piterobject.h"
 #include "plistobject.h"
+#include "ptupleobject.h"
 /* for plist_getitem */
 
 Value *
@@ -71,7 +72,8 @@ piter_iternext(CompilerState *state, Value *v)
     if (result == NULL) {
         Value *matches = PycException_Matches(state, PyExc_IndexError);
         if (runtime_NON_NULL_t(state, matches) == true) {
-            PycException_SetValue(state, PyExc_StopIteration, Value_None());
+            PycException_SetArgs(state, PyExc_StopIteration,
+                                 PsycoTuple_New(0, NULL));
         }
     }
     else {

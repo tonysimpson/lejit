@@ -501,3 +501,32 @@ for _ in range(2):
     assert count({}, range(2)) == 2
 assert lejit.is_compiled(count)
 """)
+
+
+def test_message_exception_caught_and_leaving():
+    # an exception LeJIT raises with a message, here for a constant index
+    # past the end of a tuple it knows: caught, and leaving the function
+    check("""
+def caught():
+    items = (1, 2)
+    try:
+        return items[5]
+    except IndexError as error:
+        line = error.__traceback__.tb_lineno - caught.__code__.co_firstlineno
+        return error.args, line
+
+def leaves():
+    items = (1, 2)
+    return items[5]
+
+for _ in range(2):
+    assert caught() == (("tuple index out of range",), 3)
+    try:
+        leaves()
+    except IndexError as error:
+        assert error.args == ("tuple index out of range",)
+        tb = error.__traceback__.tb_next
+        assert tb.tb_lineno - leaves.__code__.co_firstlineno == 2
+assert lejit.is_compiled(caught)
+assert lejit.is_compiled(leaves)
+""")

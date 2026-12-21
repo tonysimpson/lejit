@@ -8,6 +8,7 @@
 #include "../dispatcher.h"
 #include "../vcompiler.h"
 #include "ipyencoding.h"
+#include "../Objects/ptupleobject.h"
 
 Register RegistersLoop[REG_TOTAL] = {
     /* RAX > */ REG_NONE,
@@ -309,7 +310,8 @@ run_time_result_check(CompilerState *state, int flags)
         }
         /* NULL result with no error set; it is the end of the
            iteration. Raise a pseudo PyErr_StopIteration. */
-        PycException_SetValue(state, PyExc_StopIteration, Value_None());
+        PycException_SetArgs(state, PyExc_StopIteration,
+                             PsycoTuple_New(0, NULL));
         return NULL;
     case CfPyErrAlways: /* always set an exception */
         goto error;

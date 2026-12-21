@@ -88,7 +88,9 @@ void PycException_SetFormat(CompilerState *state, PyObject *e, const char *fmt,
 /* consumes a reference on 'v': */
 void PycException_SetObject(CompilerState *state, PyObject *e, PyObject *v);
 /* consumes a reference on 'v': */
-void PycException_SetValue(CompilerState *state, PyObject *e, Value *v);
+/* raises an exception of class 'e' made with 'args', a tuple (taking the
+   reference) */
+void PycException_SetArgs(CompilerState *state, PyObject *e, Value *args);
 
 /* checking for the Python class of an exception */
 Value *PycException_Matches(CompilerState *state, PyObject *e);
