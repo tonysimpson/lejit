@@ -28,6 +28,21 @@ frame_object_exists(CompilerState *state)
     return CC_NE;
 }
 
+Value *
+thread_exc_info(CompilerState *state)
+{
+    Register reg;
+    Value *exc_info;
+    BEGIN_CODE
+    NEED_FREE_REG(reg);
+    MOV_R_O(reg, REG_X64_RBP, TSTATE_OFFSET);
+    MOV_R_O(reg, reg, offsetof(PyThreadState, exc_info));
+    END_CODE
+    exc_info = Value_New(RunTime_New(reg, false, false));
+    REG_NUMBER(state, reg) = exc_info;
+    return exc_info;
+}
+
 Condition
 PsycoErr_Occurred(CompilerState *state)
 {

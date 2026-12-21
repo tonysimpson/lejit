@@ -48,6 +48,60 @@ for _ in range(2):
 """)
 
 
+def test_locals_when_leaving_through_a_handler():
+    # the locals the frame had when the exception left it, past a handler
+    # that didn't match, and one that changed a local and raised again
+    check("""
+def not_matched(a):
+    b = a + 1
+    try:
+        c = 1 / a
+    except KeyError:
+        pass
+
+def raised_again(a):
+    b = 1
+    try:
+        1 / a
+    except ZeroDivisionError:
+        b = 2
+        raise
+
+def frame_of(function):
+    try:
+        function(0)
+    except ZeroDivisionError as e:
+        return e.__traceback__.tb_next.tb_frame
+    raise SystemExit("no exception")
+
+for _ in range(2):
+    assert frame_of(not_matched).f_locals == {"a": 0, "b": 1}
+    assert frame_of(raised_again).f_locals == {"a": 0, "b": 2}
+assert lejit.is_compiled(not_matched)
+assert lejit.is_compiled(raised_again)
+""")
+
+
+def test_locals_seen_while_handling():
+    # a call from the handler sees the locals as they are then
+    check("""
+def locals_of_handler():
+    return dict(sys.exception().__traceback__.tb_frame.f_locals)
+
+def handles(a):
+    b = 1
+    try:
+        1 / a
+    except ZeroDivisionError:
+        b = 2
+        return locals_of_handler()
+
+for _ in range(2):
+    assert handles(0) == {"a": 0, "b": 2}
+assert lejit.is_compiled(handles)
+""")
+
+
 def test_line_in_the_traceback():
     check("""
 frame = frame_of_failure(3, 4)

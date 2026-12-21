@@ -374,6 +374,9 @@ cimpl_add_traceback(PyCodeObject *code, PyObject *globals, int lasti)
 static void
 store_locals(_PyInterpreterFrame *frame, PyObject **locals, int count)
 {
+    if (count == 0) {
+        return;
+    }
     _PyStackRef old[count];
     /* all the new values are taken before the old ones are released, which
        can run any code */
@@ -422,6 +425,20 @@ frame_locals(CompilerState *state)
     return locals;
 }
 
+/* The locals to store in the frame for an exception at 'position': none
+   if a handler in this function catches it. The frame goes on, and its
+   locals are stored when something can read them: at a call, at return,
+   or at the RERAISE where the exception leaves. */
+static ValueArray *
+locals_for_exception(CompilerState *state, int position)
+{
+    ExceptionHandler handler;
+    if (find_exception_handler(state->frame.co, position, &handler)) {
+        return ValueArray_New(0);
+    }
+    return frame_locals(state);
+}
+
 /* record a traceback entry for the current Python exception */
 static inline void
 PsycoTraceBack_Here(CompilerState *state, int lasti)
@@ -435,7 +452,7 @@ PsycoTraceBack_Here(CompilerState *state, int lasti)
                            (long)state->frame.co, GLOBALS(), (long)lasti);
     }
     else {
-        ValueArray *locals = frame_locals(state);
+        ValueArray *locals = locals_for_exception(state, lasti);
         psyco_generic_call(state, cimpl_add_frame_traceback, CfNoReturnValue,
                            "ill", locals, (long)locals->count, (long)lasti);
         ValueArray_Release(locals);
@@ -690,25 +707,10 @@ cimpl_build_string(PyObject **pieces, int count)
     return _PyUnicode_JoinArray(empty_string, pieces, count);
 }
 
-/* PUSH_EXC_INFO: the exception caught becomes the one being handled. The
-   one it replaces, or None, is returned, to go under it on the stack. */
-static PyObject *
-cimpl_push_exc_info(PyObject *exception)
-{
-    _PyErr_StackItem *exc_info = PyThreadState_Get()->exc_info;
-    PyObject *previous = exc_info->exc_value;
-    exc_info->exc_value = Py_NewRef(exception);
-    return previous != NULL ? previous : Py_None;
-}
-
-/* POP_EXCEPT: the exception that PUSH_EXC_INFO replaced is handled again */
-static void
-cimpl_pop_except(PyObject *previous)
-{
-    _PyErr_StackItem *exc_info = PyThreadState_Get()->exc_info;
-    Py_XSETREF(exc_info->exc_value,
-               previous == Py_None ? NULL : Py_NewRef(previous));
-}
+/* the exception being handled, which PUSH_EXC_INFO and POP_EXCEPT read and
+   write in place */
+#define EXC_INFO_exc_value                                                    \
+    DEF_FIELD(_PyErr_StackItem, PyObject *, exc_value, NO_PREV_FIELD)
 
 /* CHECK_EXC_MATCH: whether 'exception' is of 'type', a class or a tuple of
    them */
@@ -722,12 +724,16 @@ cimpl_check_exc_match(PyObject *exception, PyObject *type)
 }
 
 /* RERAISE: raises 'exception' again. With a place 'lasti' (in code units),
-   the frame shows the instruction that first raised it. */
+   the frame shows the instruction that first raised it. When the exception
+   leaves the function here, 'locals' are stored in the frame, which its
+   traceback shows; otherwise 'count' is 0. */
 static void
-cimpl_reraise_exception(PyObject *exception, long lasti)
+cimpl_reraise_exception(PyObject *exception, long lasti, PyObject **locals,
+                        int count)
 {
+    _PyInterpreterFrame *frame = PyThreadState_Get()->current_frame;
+    store_locals(frame, locals, count);
     if (lasti >= 0) {
-        _PyInterpreterFrame *frame = PyThreadState_Get()->current_frame;
         frame->instr_ptr = _PyFrame_GetBytecode(frame) + lasti;
     }
     PyErr_SetRaisedException(Py_NewRef(exception));
@@ -2037,12 +2043,36 @@ psyco_pycompiler_mainloop(CompilerState *state)
             }
 
             case PUSH_EXC_INFO: {
+                /* as ceval: the exception caught becomes the one being
+                   handled, and the one it replaces goes under it, or None.
+                   That one keeps the reference that exc_info had. */
                 Value *exception;
-                Value *previous = psyco_generic_call(
-                    state, cimpl_push_exc_info, CfCommonNewRefPyObjectNoError,
-                    "v", TOP());
+                Value *exc_info = thread_exc_info(state);
+                Value *previous =
+                    psyco_get_field(state, exc_info, FMUT(EXC_INFO_exc_value));
                 if (previous == NULL) {
+                    Value_Decref(exc_info, state);
                     break;
+                }
+                if (!psyco_put_field(state, exc_info,
+                                     FMUT(FPYREF(EXC_INFO_exc_value)),
+                                     TOP())) {
+                    Value_Decref(previous, state);
+                    Value_Decref(exc_info, state);
+                    break;
+                }
+                Value_Decref(exc_info, state);
+                condition = integer_non_null(state, previous);
+                if (condition == CC_ERROR) {
+                    Value_Decref(previous, state);
+                    break;
+                }
+                if (runtime_condition_f(state, condition)) {
+                    previous->source = add_rtref(previous->source);
+                }
+                else {
+                    Value_Decref(previous, state);
+                    previous = Value_None();
                 }
                 POP(exception);
                 PUSH(previous);
@@ -2050,13 +2080,49 @@ psyco_pycompiler_mainloop(CompilerState *state)
                 goto fine;
             }
 
-            case POP_EXCEPT:
-                if (psyco_generic_call(state, cimpl_pop_except,
-                                       CfNoReturnValue, "v", TOP()) == NULL) {
+            case POP_EXCEPT: {
+                /* as ceval: the exception PUSH_EXC_INFO replaced is handled
+                   again, taking the reference the stack had. None is put
+                   back as NULL when it is known; a None found only at run
+                   time is put back as None, which means the same. */
+                Value *previous = TOP();
+                Value *exc_info = thread_exc_info(state);
+                Value *old =
+                    psyco_get_field(state, exc_info, FMUT(EXC_INFO_exc_value));
+                bool stored;
+                if (old == NULL) {
+                    Value_Decref(exc_info, state);
                     break;
                 }
+                if (is_compiletime(previous->source) &&
+                    CompileTime_Get(previous->source)->value ==
+                        (long)Py_None) {
+                    Value *null = Value_Zero();
+                    stored = psyco_put_field(state, exc_info,
+                                             FMUT(EXC_INFO_exc_value), null);
+                    Value_Decref(null, state);
+                }
+                else if (is_runtime(previous->source)) {
+                    need_reference(state, previous);
+                    stored = psyco_put_field(
+                        state, exc_info, FMUT(EXC_INFO_exc_value), previous);
+                    previous->source = remove_rtref(previous->source);
+                }
+                else {
+                    stored = psyco_put_field(state, exc_info,
+                                             FMUT(FPYREF(EXC_INFO_exc_value)),
+                                             previous);
+                }
+                Value_Decref(exc_info, state);
+                if (!stored) {
+                    Value_Decref(old, state);
+                    break;
+                }
+                psyco_xdecref_rt(state, old);
+                Value_Decref(old, state);
                 POP_DECREF();
                 goto fine;
+            }
 
             case CHECK_EXC_MATCH: {
                 Value *matches = psyco_generic_call(
@@ -2078,21 +2144,27 @@ psyco_pycompiler_mainloop(CompilerState *state)
                 goto fine;
             }
 
-            case RERAISE:
+            case RERAISE: {
                 /* functions with exception handlers aren't inlined, so the
                    frame is this code's */
+                ValueArray *locals =
+                    locals_for_exception(state, state->frame.next_instr);
                 psyco_assert(!state->frame.is_inlining);
                 if (instr.oparg) {
                     reraised_lasti_at = STACK_LEVEL() - instr.oparg - 1;
                     psyco_generic_call(state, cimpl_reraise_exception,
-                                       CfPyErrAlways, "vv", TOP(),
-                                       NTOP(instr.oparg + 1));
+                                       CfPyErrAlways, "vvil", TOP(),
+                                       NTOP(instr.oparg + 1), locals,
+                                       (long)locals->count);
                 }
                 else {
                     psyco_generic_call(state, cimpl_reraise_exception,
-                                       CfPyErrAlways, "vl", TOP(), -1L);
+                                       CfPyErrAlways, "vlil", TOP(), -1L,
+                                       locals, (long)locals->count);
                 }
+                ValueArray_Release(locals);
                 break;
+            }
 
             case MAKE_CELL: {
                 /* a new cell, holding the local's value if it is an

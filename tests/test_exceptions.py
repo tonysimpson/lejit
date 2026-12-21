@@ -194,6 +194,40 @@ assert lejit.is_compiled(calls)
 """)
 
 
+def test_handled_exception_put_back():
+    # an exception caught while another is handled: the other one is
+    # handled again afterwards, and neither is kept
+    check("""
+import weakref
+
+class Tracked(Exception):
+    pass
+
+def inner(a):
+    try:
+        1 / a
+    except ZeroDivisionError:
+        pass
+    return type(sys.exception()).__name__
+
+def outer(a):
+    try:
+        raise Tracked(a)
+    except Tracked as error:
+        seen = weakref.ref(error)
+        return inner(0), type(sys.exception()).__name__, seen
+
+for _ in range(2):
+    names_inside, name_after, seen = outer(0)
+    assert names_inside == "Tracked"
+    assert name_after == "Tracked"
+    assert seen() is None
+    assert inner(0) == "NoneType"
+assert lejit.is_compiled(inner)
+assert lejit.is_compiled(outer)
+""")
+
+
 def test_traceback_through_finally():
     # the traceback shows where the exception was raised, not the finally
     check("""

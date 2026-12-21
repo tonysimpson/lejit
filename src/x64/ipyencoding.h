@@ -155,6 +155,8 @@ bool decref_create_new_lastref(CompilerState *state, Value *w);
 Condition eval_breaker_is_set(CompilerState *state);
 /* whether the running frame has a frame object, which outlives it */
 Condition frame_object_exists(CompilerState *state);
+/* the thread's tstate->exc_info, which holds the exception being handled */
+Value *thread_exc_info(CompilerState *state);
 
 /* Psyco meta-equivalent of PyErr_Occurred(). Not to be confused with
    PycException_Occurred(), which tells whether a Psyco-level exception
