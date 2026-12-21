@@ -24,6 +24,10 @@ compile_args = [
     "-Werror=int-conversion",
     # only export what we mark with Py_EXPORTED_SYMBOL
     "-fvisibility=hidden",
+    # no warnings from Python's own headers, which GCC then treats as system
+    # headers, though setuptools also passes them with -I
+    "-isystem",
+    sysconfig.get_path("include"),
 ]
 link_args = []
 if TRACE:
