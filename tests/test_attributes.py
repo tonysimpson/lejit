@@ -220,3 +220,56 @@ def test_missing_method(run_compiled):
 
     with pytest.raises(RuntimeError, match="AttributeError.*missing"):
         run_compiled(call_missing, uses=[Plain])
+
+
+def test_missing_instance_attribute_on_its_own_path():
+    # the instance's class has no attribute of that name, so the lookup
+    # reports the miss and the compiled code raises AttributeError itself
+    check("""
+class Point:
+    def __init__(self):
+        self.x = 1
+
+def read_y(point):
+    try:
+        return point.y
+    except AttributeError as error:
+        return str(error), error.name, error.obj is point
+
+for _ in range(2):
+    point = Point()
+    assert read_y(point) == ("'Point' object has no attribute 'y'", "y", True)
+    point.y = 2
+    assert read_y(point) == 2
+assert lejit.is_compiled(read_y)
+""")
+
+
+def test_missing_attribute_from_a_property_or_getattr():
+    # what the class gives decides the error, or a value
+    check("""
+class Point:
+    pass
+
+class Raising(Point):
+    @property
+    def y(self):
+        raise AttributeError("from the property")
+
+class Anything(Point):
+    def __getattr__(self, name):
+        return "any " + name
+
+def read_y(point):
+    try:
+        return point.y
+    except AttributeError as error:
+        return str(error)
+
+for _ in range(2):
+    assert read_y(Raising()) == "from the property"
+    assert read_y(Anything()) == "any y"
+assert lejit.is_compiled(read_y)
+Point.__getattr__ = lambda self, name: "late " + name
+assert read_y(Point()) == "late y"
+""")

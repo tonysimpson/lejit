@@ -1,4 +1,7 @@
 #include "pobject.h"
+#define Py_BUILD_CORE
+#include <internal/pycore_object.h> /* _PyObject_SetAttributeErrorContext */
+#undef Py_BUILD_CORE
 #include "../pycodegen.h"
 #include "pboolobject.h"
 
@@ -87,12 +90,75 @@ PsycoObject_Repr(CompilerState *state, Value *v)
     return vstr;
 }
 
+/* the attribute 'name' of 'obj', as PyObject_GetAttr gives it; but NULL
+   with no error set where only the instance's dict could hold it and
+   doesn't: its class uses the generic lookup and has nothing of that name */
+static PyObject *
+cimpl_get_attr(PyObject *obj, PyObject *name)
+{
+    PyTypeObject *type = Py_TYPE(obj);
+    if (type->tp_getattro == PyObject_GenericGetAttr &&
+        _PyType_Lookup(type, name) == NULL) {
+        return _PyObject_GenericGetAttrWithDict(obj, name, NULL, 1);
+    }
+    return PyObject_GetAttr(obj, name);
+}
+
+/* raises the AttributeError PyObject_GetAttr does where an instance has no
+   attribute 'name' */
+static void
+cimpl_raise_no_attribute(PyObject *obj, PyObject *name)
+{
+    PyErr_Format(PyExc_AttributeError, "'%.100s' object has no attribute '%U'",
+                 Py_TYPE(obj)->tp_name, name);
+    _PyObject_SetAttributeErrorContext(obj, name);
+}
+
+/* whether a class that can't change has an attribute of a known name */
+static bool
+class_has_attribute(PyTypeObject *type, Value *name)
+{
+    return PyType_HasFeature(type, Py_TPFLAGS_IMMUTABLETYPE) &&
+           is_compiletime(name->source) &&
+           _PyType_Lookup(
+               type, (PyObject *)CompileTime_Get(name->source)->value) != NULL;
+}
+
 Value *
 PsycoObject_GetAttr(CompilerState *state, Value *o, Value *attr_name)
 {
-    /* XXX tony: Add unicode optimization */
-    return psyco_generic_call(state, PyObject_GetAttr, CfCommonNewRefPyObject,
-                              "vv", o, attr_name);
+    PyTypeObject *type = Psyco_KnownType(o);
+    Value *value;
+    Condition found;
+    if (type != NULL && (type->tp_getattro != PyObject_GenericGetAttr ||
+                         class_has_attribute(type, attr_name))) {
+        return psyco_generic_call(state, PyObject_GetAttr,
+                                  CfCommonNewRefPyObject, "vv", o, attr_name);
+    }
+    value =
+        psyco_generic_call(state, cimpl_get_attr,
+                           CfCommonNewRefPyObjectNoError, "vv", o, attr_name);
+    if (value == NULL) {
+        return NULL;
+    }
+    found = integer_non_null(state, value);
+    if (found == CC_ERROR) {
+        Value_Decref(value, state);
+        return NULL;
+    }
+    if (runtime_condition_t(state, found)) {
+        return value;
+    }
+    value->source = remove_rtref(value->source); /* NULL holds none */
+    Value_Decref(value, state);
+    /* the attribute is missing, on a path of its own */
+    if (runtime_condition_f(state, PsycoErr_Occurred(state)) ||
+        psyco_generic_call(state, cimpl_raise_no_attribute, CfNoReturnValue,
+                           "vv", o, attr_name) != NULL) {
+        PycException_Raise(state, Value_New(VirtualTime_New(&ERtPython)),
+                           NULL);
+    }
+    return NULL;
 }
 
 bool
