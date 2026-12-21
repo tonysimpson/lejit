@@ -387,6 +387,22 @@ write_to_stack(CompilerState *state, MachineCode *code, Source source,
     return code;
 }
 
+/* makes room in the code buffer partway through an instruction's code, as
+   END_CODE does at its end, for code that can be long: a long input array
+   writes a word for each item */
+static MachineCode *
+code_room(CompilerState *state, MachineCode *code)
+{
+    if (code >= state->codelimit) {
+        state->code = code;
+        le_trace_end_code(state);
+        CompilerState_EmergencyCodeRoom(state);
+        le_trace_begin_code(state);
+        code = state->code;
+    }
+    return code;
+}
+
 Value *
 run_time_call(CompilerState *state, void *c_function, int flags, int arg_count,
               char argtags[], long args[], int total_output_array_size)
@@ -409,6 +425,7 @@ run_time_call(CompilerState *state, void *c_function, int flags, int arg_count,
                 stackbase += sizeof(long);
                 code = write_to_stack(state, code, array->items[--j]->source,
                                       stackbase);
+                code = code_room(state, code);
             }
             /* now the position of the first item */
             input_array_position[i] = stackbase;

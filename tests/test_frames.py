@@ -179,3 +179,44 @@ make_cycle()
 assert gc.collect() == 1
 """)
 
+
+# Each local is written for the frame, which makes long code: about 8 KB for
+# a call with 800 locals. Many such functions fill the code buffer, so that
+# one of those calls starts near its end.
+MANY_LOCALS = """
+names = [f"a{i}" for i in range(800)]
+source = "def many(save):\\n    " + " = ".join(names) + " = None\\n    save()\\n"
+functions = []
+for _ in range(200):
+    exec(source)
+    functions.append(many)
+"""
+
+
+def test_many_locals_kept_by_a_frame():
+    check(MANY_LOCALS + """
+saved = []
+
+def save_caller():
+    saved.append(sys._getframe(1))
+
+for many in functions:
+    many(save_caller)
+assert lejit.is_compiled(many)
+assert len(saved[-1].f_locals) == 801, len(saved[-1].f_locals)
+""")
+
+
+def test_many_locals_in_a_traceback():
+    check(MANY_LOCALS + """
+def fail():
+    raise ValueError
+
+for many in functions:
+    try:
+        many(fail)
+    except ValueError as e:
+        frame = e.__traceback__.tb_next.tb_frame
+assert lejit.is_compiled(many)
+assert len(frame.f_locals) == 801, len(frame.f_locals)
+""")
