@@ -3,11 +3,6 @@
 #include "../Objects/plongobject.h"
 #include "../Objects/ptupleobject.h"
 
-static PyCFunction cimpl_id;
-static PyCFunction cimpl_len;
-static PyCFunction cimpl_abs;
-static PyCFunction cimpl_divmod;
-
 static Value *
 pbuiltin_id(CompilerState *state, Value *vself, Value *vobj)
 {
@@ -33,16 +28,12 @@ pbuiltin_abs(CompilerState *state, Value *vself, Value *vobj)
 }
 
 static Value *
-pbuiltin_divmod(CompilerState *state, Value *vself, Value *vargs)
+pbuiltin_divmod(CompilerState *state, Value *vself, Value **args, int count)
 {
-    int tuplesize = PsycoTuple_Load(vargs); /* -1 if unknown */
-
-    if (tuplesize == 2) {
-        return PsycoNumber_Divmod(state, PsycoTuple_GET_ITEM(vargs, 0),
-                                  PsycoTuple_GET_ITEM(vargs, 1));
+    if (count != 2) {
+        return NULL; /* the call as any other, which raises */
     }
-    return psyco_generic_call(state, cimpl_divmod, CfCommonNewRefPyObject,
-                              "lv", NULL, vargs);
+    return PsycoNumber_Divmod(state, args[0], args[1]);
 }
 
 /***************************************************************/
@@ -50,14 +41,14 @@ pbuiltin_divmod(CompilerState *state, Value *vself, Value *vargs)
 void
 psyco_bltinmodule_init(void)
 {
-    PyObject *md = Psyco_DefineMetaModule("__builtin__");
+    PyObject *md = Psyco_DefineMetaModule("builtins");
 
 #define DEFMETA(name, flags)                                                  \
-    cimpl_##name = Psyco_DefineModuleFn(md, #name, flags, &pbuiltin_##name)
+    Psyco_DefineModuleFn(md, #name, flags, &pbuiltin_##name)
     DEFMETA(id, METH_O);
     DEFMETA(len, METH_O);
     DEFMETA(abs, METH_O);
-    DEFMETA(divmod, METH_VARARGS);
+    DEFMETA(divmod, METH_FASTCALL);
 #undef DEFMETA
     Py_XDECREF(md);
 }

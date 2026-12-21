@@ -141,6 +141,11 @@ PsycoObject_Size(CompilerState *state, Value *o)
     if (tp == NULL) {
         return NULL;
     }
+    if (Psyco_TypeCanChange(tp)) {
+        /* its class may gain or change __len__ after compiling */
+        return psyco_generic_call(state, PyObject_Size, CfCommonPySSizeTResult,
+                                  "v", o);
+    }
 
     m = tp->tp_as_sequence;
     if (m && m->sq_length) {
@@ -152,7 +157,10 @@ PsycoObject_Size(CompilerState *state, Value *o)
             f = m2->mp_length;
         }
         else {
-            return type_error(state, "len() of unsized object");
+            Exception_SetFormat(state, PyExc_TypeError,
+                                "object of type '%.200s' has no len()",
+                                tp->tp_name);
+            return NULL;
         }
     }
 

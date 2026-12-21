@@ -314,3 +314,59 @@ def test_each_def_makes_a_new_function(run_compiled):
         return made[0] is made[1], made[0]() + made[1]()
 
     assert run_compiled(two_functions) == (False, 1)
+
+
+def test_builtins_called_by_their_meta_versions(run_compiled):
+    # len, abs and divmod known while compiling are made by their meta
+    # versions, with CPython's results and errors
+    def call_builtins():
+        found = [len([1, 2]), len("abc"), abs(-3), abs(-2.5), divmod(-7, 2)]
+        for bad in (lambda: len(5), lambda: abs("x"), lambda: divmod(1)):
+            try:
+                bad()
+            except TypeError as error:
+                found.append(str(error))
+        return found
+
+    assert run_compiled(call_builtins) == [
+        2,
+        3,
+        3,
+        2.5,
+        (-4, 1),
+        "object of type 'int' has no len()",
+        "bad operand type for abs(): 'str'",
+        "divmod expected 2 arguments, got 1",
+    ]
+
+
+def test_len_after_its_class_changes():
+    # a class can gain or change __len__ after len() of it is compiled
+    script = """
+import lejit
+
+class Plain:
+    pass
+
+class Items(list):
+    pass
+
+def size(obj):
+    try:
+        return len(obj)
+    except TypeError as error:
+        return str(error)
+
+for _ in range(2):
+    assert size(Plain()) == "object of type 'Plain' has no len()"
+    assert size(Items([1, 2])) == 2
+assert lejit.is_compiled(size)
+Plain.__len__ = lambda self: 7
+Items.__len__ = lambda self: 99
+assert size(Plain()) == 7
+assert size(Items([1, 2])) == 99
+"""
+    process = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=30
+    )
+    assert process.returncode == 0, process.stderr

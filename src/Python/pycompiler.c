@@ -1021,6 +1021,70 @@ cimpl_call_inlined(PyObject **stack, int count, PyObject *kwnames)
     return vectorcall(stack, count, kwnames);
 }
 
+/* A call made at run time: 'stack' holds the callable, self or NULL, and
+   the 'count' arguments, with the keywords' names in 'kwnames' */
+static Value *
+call_at_run_time(CompilerState *state, ValueArray *stack, int count,
+                 Value *kwnames)
+{
+    ValueArray *locals;
+    Value *result;
+    if (state->frame.is_inlining) {
+        return psyco_generic_call(state, cimpl_call_inlined,
+                                  CfCommonNewRefPyObject, "ilv", stack,
+                                  (long)count, kwnames);
+    }
+    locals = frame_locals(state);
+    result =
+        psyco_generic_call(state, cimpl_call, CfCommonNewRefPyObject, "ilvill",
+                           stack, (long)count, kwnames, locals,
+                           (long)locals->count, (long)state->frame.next_instr);
+    ValueArray_Release(locals);
+    return result;
+}
+
+typedef Value *(*MetaO)(CompilerState *state, Value *self, Value *argument);
+typedef Value *(*MetaFastCall)(CompilerState *state, Value *self, Value **args,
+                               int count);
+
+/* A call with no keywords of a C function known while compiling, by its
+   meta version (Psyco_DefineModuleFn). Gives NULL with no exception set
+   where it has none, or doesn't take these arguments: then the call is made
+   as any other. The frame isn't stored first: a meta version that runs
+   Python leaves it showing the last call's locals and place. */
+static Value *
+call_meta_version(CompilerState *state, Value *callable, Value **args,
+                  int count)
+{
+    PyObject *function;
+    PyMethodDef *method;
+    void *meta;
+    Value *self;
+    Value *result = NULL;
+    if (!is_compiletime(callable->source)) {
+        return NULL;
+    }
+    function = (PyObject *)CompileTime_Get(callable->source)->value;
+    if (!Py_IS_TYPE(function, &PyCFunction_Type)) {
+        return NULL;
+    }
+    method = ((PyCFunctionObject *)function)->m_ml;
+    meta = Psyco_Lookup(method->ml_meth);
+    if (meta == NULL) {
+        return NULL;
+    }
+    /* the function holds its self */
+    self = Value_New(CompileTime_New((long)PyCFunction_GET_SELF(function)));
+    if (method->ml_flags == METH_O && count == 1) {
+        result = ((MetaO)meta)(state, self, args[0]);
+    }
+    else if (method->ml_flags == METH_FASTCALL) {
+        result = ((MetaFastCall)meta)(state, self, args, count);
+    }
+    Value_Decref(self, state);
+    return result;
+}
+
 /* FORMAT_SIMPLE, for an f-string's {value}: a str is itself */
 static PyObject *
 cimpl_format_simple(PyObject *value)
@@ -2367,22 +2431,18 @@ psyco_pycompiler_mainloop(CompilerState *state)
                 Value *kwnames = on_top ? TOP() : no_keywords;
                 /* the callable, self or NULL, and the arguments */
                 ValueArray *stack = ValueArray_New(instr.oparg + 2);
-                Value *result;
+                Value *result = NULL;
                 for (i = 0; i < stack->count; i++) {
                     stack->items[i] = NTOP(stack->count - i + on_top);
                 }
-                if (state->frame.is_inlining) {
-                    result = psyco_generic_call(
-                        state, cimpl_call_inlined, CfCommonNewRefPyObject,
-                        "ilv", stack, (long)instr.oparg, kwnames);
+                if (!on_top && psyco_knowntobe(stack->items[1], 0)) {
+                    /* no keywords, no self */
+                    result = call_meta_version(state, stack->items[0],
+                                               stack->items + 2, instr.oparg);
                 }
-                else {
-                    ValueArray *locals = frame_locals(state);
-                    result = psyco_generic_call(
-                        state, cimpl_call, CfCommonNewRefPyObject, "ilvill",
-                        stack, (long)instr.oparg, kwnames, locals,
-                        (long)locals->count, (long)state->frame.next_instr);
-                    ValueArray_Release(locals);
+                if (result == NULL && !Exception_Occurred(state)) {
+                    result =
+                        call_at_run_time(state, stack, instr.oparg, kwnames);
                 }
                 ValueArray_Release(stack);
                 Value_Decref(no_keywords, state);

@@ -43,7 +43,6 @@ void psy_listobject_init(void);    /* Objects/plistobject.c */
 void psy_longobject_init(void);    /* Objects/plongobject.c */
 void psy_methodobject_init(void);  /* Objects/pmethodobject.c */
 void psy_tupleobject_init(void);   /* Objects/ptupleobject.c */
-void psyco_initmath(void);         /* Modules/pmath.c */
 int le_eval_hook_init(void);       /* eval_hook.c */
 void codemanager_init();           /* codemanager.c */
 void entrypoints_init(void);       /* entrypoints.c */
@@ -67,7 +66,6 @@ initialize_all_files(void)
     psy_longobject_init();    /* Objects/plongobject.c */
     psy_methodobject_init();  /* Objects/pmethodobject.c */
     psy_tupleobject_init();   /* Objects/ptupleobject.c */
-    psyco_initmath();         /* Modules/pmath.c */
     codemanager_init();       /* codemanager.c */
     entrypoints_init();       /* entrypoints.c */
     le_eval_hook_init();      /* eval_hook.c */

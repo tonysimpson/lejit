@@ -238,7 +238,14 @@ PyObject *Psyco_DefineMetaModule(char *modulename);
 PyObject *Psyco_GetModuleObject(PyObject *module, char *name,
                                 PyTypeObject *expected_type);
 /* Maps a built-in function object from a module to a meta-implementation.
-   Returns a pointer to the C function itself. */
+   Returns a pointer to the C function itself. A call of it known while
+   compiling is made by the meta version, which takes the arguments as the
+   C function does, after the state: for METH_O
+     Value *meta(CompilerState *state, Value *self, Value *argument)
+   and for METH_FASTCALL
+     Value *meta(CompilerState *state, Value *self, Value **args, int count)
+   It gives NULL with no exception set for the call to be made as any other
+   (arguments it doesn't take). */
 PyCFunction Psyco_DefineModuleFn(PyObject *module, char *meth_name,
                                  int meth_flags, void *meta_fn);
 /* Same as above, but also alternatively accepts a callable type object
