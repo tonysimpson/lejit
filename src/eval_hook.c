@@ -1,7 +1,6 @@
+#include "eval_hook.h"
 #include "codemanager.h"
-#include "entrypoints.h"
 #include "mergepoints.h"
-#include "Python/pyframe.h"
 
 static _PyFrameEvalFunction original_eval_frame = NULL;
 
@@ -81,6 +80,37 @@ is_monitored(PyThreadState *tstate, PyCodeObject *co)
            has_tools(co->_co_monitoring->local_monitors.tools);
 }
 
+bool
+LeCode_CanRun(PyThreadState *tstate, PyCodeObject *co)
+{
+    /* If a signal handler is waiting to run, Python runs it inside the
+       frame. Python can still call functions while it shuts down, after it
+       has freed our module. */
+    return !(tstate->eval_breaker & _PY_EVAL_EVENTS_MASK) &&
+           !is_monitored(tstate, co) && !Py_IsFinalizing();
+}
+
+PyObject *
+LeFunction_Run(PyThreadState *tstate, PyFunctionObject *func,
+               CodeBufferObject *entry, PyObject *const *args, int count)
+{
+    PyCodeObject *co = (PyCodeObject *)func->func_code;
+    _PyInterpreterFrame *frame =
+        _PyThreadState_PushFrame(tstate, co->co_framesize);
+    if (frame == NULL) {
+        return PyErr_NoMemory();
+    }
+    /* as _PyEvalFramePushAndInit makes it, with new references to the
+       function and the arguments */
+    _PyFrame_Initialize(tstate, frame,
+                        PyStackRef_FromPyObjectNew((PyObject *)func), NULL, co,
+                        count, tstate->current_frame);
+    for (int i = 0; i < count; i++) {
+        frame->localsplus[i] = PyStackRef_FromPyObjectNew(args[i]);
+    }
+    return LeCode_Run(tstate, entry, frame);
+}
+
 #define DEFAULT_RECURSION 10
 
 static PyObject *
@@ -89,15 +119,11 @@ LeEval_EvalFrame(PyThreadState *tstate, _PyInterpreterFrame *frame,
 {
     PyCodeObject *co = _PyFrame_GetCode(frame);
     /* Only functions, not modules or class bodies. 'throwflag' means that
-       Python is raising an exception in a generator. Python can still call
-       functions while it shuts down, after it has freed our module. If a
-       signal handler is waiting to run, Python runs it inside this
-       function. Compiled code reads globals and builtins as dicts. */
+       Python is raising an exception in a generator. Compiled code reads
+       globals and builtins as dicts. */
     if ((co->co_flags & CO_OPTIMIZED) && !throwflag &&
         PyDict_CheckExact(frame->f_globals) &&
-        PyDict_CheckExact(frame->f_builtins) &&
-        !(tstate->eval_breaker & _PY_EVAL_EVENTS_MASK) &&
-        !is_monitored(tstate, co) && !Py_IsFinalizing()) {
+        PyDict_CheckExact(frame->f_builtins) && LeCode_CanRun(tstate, co)) {
         EntryPoints *entry_points = get_entry_points(co);
         PyObject *merge_points = entry_points->merge_points;
         if (merge_points == NULL) {

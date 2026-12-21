@@ -370,3 +370,118 @@ assert size(Items([1, 2])) == 99
         [sys.executable, "-c", script], capture_output=True, text=True, timeout=30
     )
     assert process.returncode == 0, process.stderr
+
+
+def run_script(script):
+    process = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=30
+    )
+    assert process.returncode == 0, process.stderr
+    return process.stdout
+
+
+def test_direct_call_after_the_code_changes():
+    # a compiled call of a function goes on calling its new code
+    script = """
+import lejit
+
+def add(a, b):
+    return a + b
+
+def times(a, b):
+    return a * b
+
+def call(a):
+    return add(a, 10)
+
+for _ in range(3):
+    assert call(2) == 12
+assert lejit.is_compiled(call) and lejit.is_compiled(add)
+add.__code__ = times.__code__
+assert call(2) == 20
+"""
+    run_script(script)
+
+
+def test_direct_call_of_a_function_with_other_globals():
+    # functions of one code can have other globals than those its code was
+    # compiled for
+    script = """
+import types
+import lejit
+
+SCALE = 2
+
+def scaled(a):
+    return a * SCALE
+
+other = types.FunctionType(scaled.__code__, {"SCALE": 100})
+function = scaled
+
+def call(a):
+    return function(a)
+
+for _ in range(3):
+    assert call(3) == 6
+assert lejit.is_compiled(call) and lejit.is_compiled(scaled)
+function = other
+for _ in range(3):
+    assert call(3) == 300
+"""
+    run_script(script)
+
+
+def test_profiler_turned_on_before_a_direct_call():
+    # a running compiled function turns a profiler on, and the profiler sees
+    # the function it then calls
+    script = """
+import sys
+import lejit
+
+events = []
+
+def profile(frame, event, arg):
+    if frame.f_code is add.__code__:
+        events.append(event)
+
+def add(a, b):
+    return a + b
+
+def call(a, turn_on):
+    if turn_on:
+        sys.setprofile(profile)
+    return add(a, 1)
+
+for _ in range(3):
+    call(1, False)
+assert lejit.is_compiled(call) and lejit.is_compiled(add)
+call(1, True)
+sys.setprofile(None)
+print(*events)
+"""
+    assert run_script(script) == "call return\n"
+
+
+def test_direct_calls_in_the_traceback():
+    script = """
+import traceback
+import lejit
+
+def inner(a):
+    return 1 // a
+
+def outer(a):
+    return inner(a) + 1
+
+for _ in range(3):
+    outer(1)
+assert lejit.is_compiled(outer) and lejit.is_compiled(inner)
+try:
+    outer(0)
+except ZeroDivisionError as error:
+    frames = traceback.extract_tb(error.__traceback__)
+    print(*[(frame.name, frame.line) for frame in frames[1:]])
+"""
+    assert run_script(script) == (
+        "('outer', 'return inner(a) + 1') ('inner', 'return 1 // a')\n"
+    )

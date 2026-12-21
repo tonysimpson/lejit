@@ -2,6 +2,7 @@
 #include "../bytecode.h"
 #include "../codemanager.h"
 #include "../dispatcher.h"
+#include "../eval_hook.h"
 #include "../globalcells.h"
 #include "../mergepoints.h"
 #include "../processor.h"
@@ -1042,6 +1043,88 @@ call_at_run_time(CompilerState *state, ValueArray *stack, int count,
                                 "vilvill", tstate, stack, (long)count, kwnames,
                                 locals, (long)locals->count,
                                 (long)state->frame.next_instr);
+    Value_Decref(tstate, state);
+    ValueArray_Release(locals);
+    return result;
+}
+
+/* A call site of a Python function known while compiling. The function is
+   held by the code that loaded it, and the code object here by the site, so
+   that its entry points stay while the site does. */
+typedef struct {
+    PyFunctionObject *function;
+    PyCodeObject *code; /* the function's code when the site was compiled */
+    EntryPoints *entry_points;
+    int position; /* of the CALL, in the bytecode */
+} DirectCallSite;
+
+/* CALL of the function of 'site' with its 'count' positional parameters,
+   where 'stack' holds it, NULL and the arguments. While its code is the
+   same, and compiled for its globals, the compiled code is called directly
+   in a frame of its own, without vectorcall and the eval hook. Otherwise the
+   call is made as any other, and the eval hook compiles the code if it can.
+   The frame is at the call with its locals, as in cimpl_call. */
+static PyObject *
+cimpl_call_compiled(PyThreadState *tstate, DirectCallSite *site,
+                    PyObject **stack, int count, PyObject **locals,
+                    int local_count)
+{
+    _PyInterpreterFrame *frame = tstate->current_frame;
+    PyFunctionObject *function = site->function;
+    EntryPoints *entry_points = site->entry_points;
+    store_locals(frame, locals, local_count);
+    frame->instr_ptr =
+        _PyFrame_GetBytecode(frame) + site->position / CODE_UNIT;
+    if (function->func_code == (PyObject *)site->code &&
+        entry_points->entry != NULL &&
+        entry_points->globals == function->func_globals &&
+        entry_points->builtins == function->func_builtins &&
+        LeCode_CanRun(tstate, site->code)) {
+        return LeFunction_Run(tstate, function, entry_points->entry, stack + 2,
+                              count);
+    }
+    return vectorcall(stack, count, NULL);
+}
+
+/* A call with no keywords and no self of a Python function known while
+   compiling, which takes exactly 'count' positional arguments: a direct
+   call (cimpl_call_compiled). Gives NULL with no exception set for any
+   other call. */
+static Value *
+call_compiled(CompilerState *state, ValueArray *stack, int count)
+{
+    Value *callable = stack->items[0];
+    PyFunctionObject *function;
+    PyCodeObject *co;
+    DirectCallSite *site;
+    ValueArray *locals;
+    Value *tstate;
+    Value *result;
+    if (state->frame.is_inlining || !is_compiletime(callable->source)) {
+        return NULL;
+    }
+    function = (PyFunctionObject *)CompileTime_Get(callable->source)->value;
+    if (!Py_IS_TYPE(function, &PyFunction_Type)) {
+        return NULL;
+    }
+    co = (PyCodeObject *)function->func_code;
+    if (co->co_argcount != count || co->co_kwonlyargcount != 0 ||
+        (co->co_flags & (CO_VARARGS | CO_VARKEYWORDS))) {
+        return NULL;
+    }
+    site = PyMem_Calloc(1, sizeof(DirectCallSite));
+    if (site == NULL) {
+        OUT_OF_MEMORY();
+    }
+    site->function = function;
+    site->code = (PyCodeObject *)Py_NewRef(co);
+    site->entry_points = get_entry_points(co);
+    site->position = state->frame.next_instr;
+    locals = frame_locals(state);
+    tstate = thread_state(state);
+    result = psyco_generic_call(
+        state, cimpl_call_compiled, CfCommonNewRefPyObject, "vlilil", tstate,
+        (long)site, stack, (long)count, locals, (long)locals->count);
     Value_Decref(tstate, state);
     ValueArray_Release(locals);
     return result;
@@ -2443,6 +2526,9 @@ psyco_pycompiler_mainloop(CompilerState *state)
                     /* no keywords, no self */
                     result = call_meta_version(state, stack->items[0],
                                                stack->items + 2, instr.oparg);
+                    if (result == NULL && !Exception_Occurred(state)) {
+                        result = call_compiled(state, stack, instr.oparg);
+                    }
                 }
                 if (result == NULL && !Exception_Occurred(state)) {
                     result =
