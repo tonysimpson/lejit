@@ -273,3 +273,30 @@ assert lejit.is_compiled(read_y)
 Point.__getattr__ = lambda self, name: "late " + name
 assert read_y(Point()) == "late y"
 """)
+
+
+def test_missing_attribute_made_when_seen():
+    # the AttributeError is made only when something may see it: here a
+    # call, sys.exception(), while it is handled
+    check("""
+import sys
+
+class Point:
+    def __init__(self):
+        self.x = 1
+
+def read_y(point):
+    try:
+        return point.y
+    except AttributeError:
+        return sys.exception()
+
+for _ in range(2):
+    point = Point()
+    error = read_y(point)
+    assert type(error) is AttributeError and error.obj is point
+    assert error.name == "y"
+    assert str(error) == "'Point' object has no attribute 'y'"
+    assert error.__traceback__.tb_lineno - read_y.__code__.co_firstlineno == 2
+assert lejit.is_compiled(read_y)
+""")

@@ -91,6 +91,9 @@ void PycException_SetObject(CompilerState *state, PyObject *e, PyObject *v);
 /* raises an exception of class 'e' made with 'args', a tuple (taking the
    reference) */
 void PycException_SetArgs(CompilerState *state, PyObject *e, Value *args);
+/* raises the AttributeError of 'obj' having no attribute 'name' */
+void PycException_SetAttributeError(CompilerState *state, Value *obj,
+                                    Value *name);
 
 /* checking for the Python class of an exception */
 Value *PycException_Matches(CompilerState *state, PyObject *e);

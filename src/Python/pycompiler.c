@@ -488,16 +488,21 @@ PsycoTraceBack_Here(CompilerState *state, int lasti)
    as BaseException is. One more item: the place it was raised at, when a
    handler in this function catches it. Made then, it is raised there, with
    its traceback entry and the exception handled then as its context, and
-   caught again. */
+   caught again. Then, for the AttributeError of a missing attribute, which
+   has no 'args': the object and the attribute's name, from which the
+   message and its 'obj' and 'name' are made. */
 #define EXC_args DEF_FIELD(PyBaseExceptionObject, PyObject *, args, OB_type)
 #define iEXC_ARGS FIELD_INDEX(EXC_args)
 #define iEXC_RAISED_AT FIELDS_TOTAL(EXC_args)
-#define EXC_TOTAL (iEXC_RAISED_AT + 1)
+#define iEXC_ATTR_OBJ (iEXC_RAISED_AT + 1)
+#define iEXC_ATTR_NAME (iEXC_RAISED_AT + 2)
+#define EXC_TOTAL (iEXC_RAISED_AT + 3)
 
 static VirtualSource psyco_computed_exception;
 
 /* an exception of class 'type' made with 'args', a tuple (taking the
-   reference) */
+   reference), or with no 'args' for an AttributeError of a missing
+   attribute */
 static Value *
 PsycoException_New(PyObject *type, Value *args)
 {
@@ -533,15 +538,44 @@ cimpl_raise_caught(PyObject *exception, int lasti)
     return PyErr_GetRaisedException();
 }
 
+/* the AttributeError PyObject_GetAttr raises where 'obj' has no attribute
+   'name' */
+static PyObject *
+cimpl_new_attribute_error(PyObject *obj, PyObject *name)
+{
+    PyErr_Format(PyExc_AttributeError, "'%.100s' object has no attribute '%U'",
+                 Py_TYPE(obj)->tp_name, name);
+    _PyObject_SetAttributeErrorContext(obj, name);
+    return PyErr_GetRaisedException();
+}
+
+void
+PycException_SetAttributeError(CompilerState *state, Value *obj, Value *name)
+{
+    Value *v = PsycoException_New(PyExc_AttributeError, NULL);
+    Value_Incref(obj);
+    Value_Incref(name);
+    v->array->items[iEXC_ATTR_OBJ] = obj;
+    v->array->items[iEXC_ATTR_NAME] = name;
+    PycException_Raise(
+        state, Value_New(CompileTime_New((long)PyExc_AttributeError)), v);
+}
+
 /* the exception object, from its class and arguments */
 static Value *
 new_exception(CompilerState *state, Value *v)
 {
     Value *type = v->array->items[iOB_TYPE];
     Value *args = v->array->items[iEXC_ARGS];
-    int count = PsycoTuple_Load(args);
+    int count;
     ValueArray *arguments;
     Value *exception;
+    if (args == NULL) {
+        return psyco_generic_call(
+            state, cimpl_new_attribute_error, CfCommonNewRefPyObject, "vv",
+            v->array->items[iEXC_ATTR_OBJ], v->array->items[iEXC_ATTR_NAME]);
+    }
+    count = PsycoTuple_Load(args);
     if (count < 0) {
         /* a long tuple of constants */
         return psyco_generic_call(state, PyObject_Call, CfCommonNewRefPyObject,

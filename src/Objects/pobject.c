@@ -1,7 +1,4 @@
 #include "pobject.h"
-#define Py_BUILD_CORE
-#include <internal/pycore_object.h> /* _PyObject_SetAttributeErrorContext */
-#undef Py_BUILD_CORE
 #include "../pycodegen.h"
 #include "pboolobject.h"
 
@@ -104,16 +101,6 @@ cimpl_get_attr(PyObject *obj, PyObject *name)
     return PyObject_GetAttr(obj, name);
 }
 
-/* raises the AttributeError PyObject_GetAttr does where an instance has no
-   attribute 'name' */
-static void
-cimpl_raise_no_attribute(PyObject *obj, PyObject *name)
-{
-    PyErr_Format(PyExc_AttributeError, "'%.100s' object has no attribute '%U'",
-                 Py_TYPE(obj)->tp_name, name);
-    _PyObject_SetAttributeErrorContext(obj, name);
-}
-
 /* whether a class that can't change has an attribute of a known name */
 static bool
 class_has_attribute(PyTypeObject *type, Value *name)
@@ -151,13 +138,14 @@ PsycoObject_GetAttr(CompilerState *state, Value *o, Value *attr_name)
     }
     value->source = remove_rtref(value->source); /* NULL holds none */
     Value_Decref(value, state);
-    /* the attribute is missing, on a path of its own */
-    if (runtime_condition_f(state, PsycoErr_Occurred(state)) ||
-        psyco_generic_call(state, cimpl_raise_no_attribute, CfNoReturnValue,
-                           "vv", o, attr_name) != NULL) {
+    if (runtime_condition_f(state, PsycoErr_Occurred(state))) {
         PycException_Raise(state, Value_New(VirtualTime_New(&ERtPython)),
                            NULL);
+        return NULL;
     }
+    /* the attribute is missing, on a path of its own: the AttributeError is
+       made where it is caught or leaves the function */
+    PycException_SetAttributeError(state, o, attr_name);
     return NULL;
 }
 
