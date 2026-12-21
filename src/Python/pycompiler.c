@@ -996,10 +996,10 @@ vectorcall(PyObject **stack, int count, PyObject *kwnames)
    reads there: the line that warnings and tracebacks show, locals(),
    eval(). */
 static PyObject *
-cimpl_call(PyObject **stack, int count, PyObject *kwnames, PyObject **locals,
-           int local_count, int position)
+cimpl_call(PyThreadState *tstate, PyObject **stack, int count,
+           PyObject *kwnames, PyObject **locals, int local_count, int position)
 {
-    _PyInterpreterFrame *frame = PyThreadState_Get()->current_frame;
+    _PyInterpreterFrame *frame = tstate->current_frame;
     store_locals(frame, locals, local_count);
     frame->instr_ptr = _PyFrame_GetBytecode(frame) + position / CODE_UNIT;
     return vectorcall(stack, count, kwnames);
@@ -1029,6 +1029,7 @@ call_at_run_time(CompilerState *state, ValueArray *stack, int count,
                  Value *kwnames)
 {
     ValueArray *locals;
+    Value *tstate;
     Value *result;
     if (state->frame.is_inlining) {
         return psyco_generic_call(state, cimpl_call_inlined,
@@ -1036,10 +1037,12 @@ call_at_run_time(CompilerState *state, ValueArray *stack, int count,
                                   (long)count, kwnames);
     }
     locals = frame_locals(state);
-    result =
-        psyco_generic_call(state, cimpl_call, CfCommonNewRefPyObject, "ilvill",
-                           stack, (long)count, kwnames, locals,
-                           (long)locals->count, (long)state->frame.next_instr);
+    tstate = thread_state(state);
+    result = psyco_generic_call(state, cimpl_call, CfCommonNewRefPyObject,
+                                "vilvill", tstate, stack, (long)count, kwnames,
+                                locals, (long)locals->count,
+                                (long)state->frame.next_instr);
+    Value_Decref(tstate, state);
     ValueArray_Release(locals);
     return result;
 }

@@ -157,6 +157,9 @@ Condition eval_breaker_is_set(CompilerState *state);
 Condition frame_object_exists(CompilerState *state);
 /* the thread's tstate->exc_info, which holds the exception being handled */
 Value *thread_exc_info(CompilerState *state);
+/* the thread state, which C functions called from compiled code would
+   otherwise find through thread-local storage */
+Value *thread_state(CompilerState *state);
 
 /* Psyco meta-equivalent of PyErr_Occurred(). Not to be confused with
    Exception_Occurred(), which tells whether a Psyco-level exception

@@ -43,6 +43,20 @@ thread_exc_info(CompilerState *state)
     return exc_info;
 }
 
+Value *
+thread_state(CompilerState *state)
+{
+    Register reg;
+    Value *tstate;
+    BEGIN_CODE
+    NEED_FREE_REG(reg);
+    MOV_R_O(reg, REG_X64_RBP, TSTATE_OFFSET);
+    END_CODE
+    tstate = Value_New(RunTime_New(reg, false, false));
+    REG_NUMBER(state, reg) = tstate;
+    return tstate;
+}
+
 Condition
 PsycoErr_Occurred(CompilerState *state)
 {
