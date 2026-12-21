@@ -16,6 +16,19 @@ eval_breaker_is_set(CompilerState *state)
 }
 
 Condition
+frame_object_exists(CompilerState *state)
+{
+    BEGIN_CODE
+    NEED_CC();
+    MOV_R_O(REG_TRANSIENT_1, REG_X64_RBP, TSTATE_OFFSET);
+    MOV_R_O(REG_TRANSIENT_1, REG_TRANSIENT_1,
+            offsetof(PyThreadState, current_frame));
+    CMP_I8_O(0, REG_TRANSIENT_1, offsetof(_PyInterpreterFrame, frame_obj));
+    END_CODE
+    return CC_NE;
+}
+
+Condition
 PsycoErr_Occurred(CompilerState *state)
 {
     BEGIN_CODE

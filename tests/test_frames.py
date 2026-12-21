@@ -138,3 +138,44 @@ for _ in range(2):
     del kept
 assert lejit.is_compiled(keep_argument)
 """)
+
+
+def test_frame_kept_after_return():
+    # a frame object outlives its frame, with the locals and line it ended on
+    check("""
+saved = []
+
+def save_caller():
+    saved.append(sys._getframe(1))
+
+def keep_and_call(a):
+    save_caller()
+    b = a + 1
+    if b:
+        pass
+
+for _ in range(2):
+    keep_and_call(1)
+assert lejit.is_compiled(keep_and_call)
+frame = saved[-1]
+assert frame.f_locals == {"a": 1, "b": 2}, frame.f_locals
+assert frame.f_lineno - frame.f_code.co_firstlineno == 4, frame.f_lineno
+""")
+
+
+def test_frame_in_its_own_locals():
+    # as in ceval, the frame and its locals make a cycle for the collector
+    check("""
+import gc
+
+def make_cycle():
+    frame = sys._getframe()
+
+for _ in range(2):
+    make_cycle()
+assert lejit.is_compiled(make_cycle)
+gc.collect()
+make_cycle()
+assert gc.collect() == 1
+""")
+

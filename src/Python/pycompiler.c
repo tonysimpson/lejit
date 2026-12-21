@@ -654,6 +654,16 @@ cimpl_call(PyObject **stack, int count, PyObject *kwnames, PyObject **locals,
     return vectorcall(stack, count, kwnames);
 }
 
+/* RETURN_VALUE, when the frame has a frame object: it keeps the locals and
+   the line the frame had when it returned */
+static void
+cimpl_store_frame(PyObject **locals, int count, int position)
+{
+    _PyInterpreterFrame *frame = PyThreadState_Get()->current_frame;
+    store_locals(frame, locals, count);
+    frame->instr_ptr = _PyFrame_GetBytecode(frame) + position / CODE_UNIT;
+}
+
 /* the same, from inlined code, which has no frame of its own */
 static PyObject *
 cimpl_call_inlined(PyObject **stack, int count, PyObject *kwnames)
@@ -1175,6 +1185,19 @@ psyco_pycompiler_mainloop(CompilerState *state)
 
             case RETURN_VALUE: {
                 Value *value;
+                if (!state->frame.is_inlining &&
+                    runtime_condition_f(state, frame_object_exists(state))) {
+                    ValueArray *locals = frame_locals(state);
+                    bool stored =
+                        psyco_generic_call(
+                            state, cimpl_store_frame, CfNoReturnValue, "ill",
+                            locals, (long)locals->count,
+                            (long)state->frame.next_instr) != NULL;
+                    ValueArray_Release(locals);
+                    if (!stored) {
+                        break;
+                    }
+                }
                 POP(value);
                 PycException_Raise(state, Value_New(VirtualTime_New(&EReturn)),
                                    value);
