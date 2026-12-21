@@ -20,7 +20,7 @@ LeCode_Run(PyThreadState *tstate, CodeBufferObject *codebuf,
     }
     /* As ceval does on entry, check that there is C stack left, then count
        the frame towards the limit that sys.setrecursionlimit sets */
-    if (Py_EnterRecursiveCall("")) {
+    if (_Py_EnterRecursiveCallTstate(tstate, "")) {
         _PyEval_FrameClearAndPop(tstate, frame);
         return NULL;
     }
@@ -41,7 +41,7 @@ LeCode_Run(PyThreadState *tstate, CodeBufferObject *codebuf,
     /* Python expects us to clean up the frame, as its own eval function
        does */
     _PyEval_FrameClearAndPop(tstate, frame);
-    Py_LeaveRecursiveCall();
+    _Py_LeaveRecursiveCallTstate(tstate);
     return result;
 }
 
