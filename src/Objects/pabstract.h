@@ -21,6 +21,9 @@ bool PsycoSequence_SetItem(CompilerState *state, Value *o, Value *i,
 Value *PsycoSequence_Contains(CompilerState *state, Value *seq, Value *ob);
 Value *PsycoSequence_Tuple(CompilerState *state, Value *seq);
 
+/* the int or __index__ 'v' as a C ssize_t, raising 'exc' where it doesn't
+   fit, as PyNumber_AsSsize_t does */
+Value *PsycoNumber_AsSsize_t(CompilerState *state, Value *v, PyObject *exc);
 Value *PsycoNumber_Positive(CompilerState *state, Value *o);
 Value *PsycoNumber_Negative(CompilerState *state, Value *o);
 Value *PsycoNumber_Invert(CompilerState *state, Value *o);

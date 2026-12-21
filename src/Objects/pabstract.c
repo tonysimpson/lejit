@@ -69,7 +69,8 @@ PsycoObject_GetItem(CompilerState *state, Value *o, Value *key)
 
         if (PyType_TypeCheck(ktp, &PyLong_Type)) {
             Value *result;
-            Value *key_value = PsycoLong_AsLong(state, key);
+            Value *key_value =
+                PsycoNumber_AsSsize_t(state, key, PyExc_IndexError);
             if (key_value == NULL) {
                 return NULL;
             }
@@ -111,7 +112,8 @@ PsycoObject_SetItem(CompilerState *state, Value *o, Value *key, Value *value)
 
         if (PyType_TypeCheck(ktp, &PyLong_Type)) {
             bool result;
-            Value *key_value = PsycoLong_AsLong(state, key);
+            Value *key_value =
+                PsycoNumber_AsSsize_t(state, key, PyExc_IndexError);
             if (key_value == NULL) {
                 return false;
             }
@@ -462,13 +464,8 @@ psequence_repeat(CompilerState *state, void *repeatfunc, Value *vseq,
     Value *vcount;
     Value *result;
 
-    if (PyType_TypeCheck(tp, &PyLong_Type)) {
-        vcount = PsycoLong_AsLong(state, vn);
-    }
-    else if (PsycoIndex_Check(tp)) {
-        vcount = psyco_generic_call(state, PyNumber_AsSsize_t,
-                                    CfCommonPySSizeTResult, "vl", vn,
-                                    (long)PyExc_OverflowError);
+    if (PyType_TypeCheck(tp, &PyLong_Type) || PsycoIndex_Check(tp)) {
+        vcount = PsycoNumber_AsSsize_t(state, vn, PyExc_OverflowError);
     }
     else {
         return type_error(state, "can't multiply sequence to non-int");
@@ -745,6 +742,15 @@ PsycoIter_Next(CompilerState *state, Value *iter)
 }
 
 Value *
+PsycoNumber_AsSsize_t(CompilerState *state, Value *v, PyObject *exc)
+{
+    /* the result may be negative, as an index counting from the end is */
+    return psyco_generic_call(state, PyNumber_AsSsize_t,
+                              CfReturnTypeLong | CfPyErrCheckMinus1, "vl", v,
+                              (long)exc);
+}
+
+Value *
 psyco_generic_subscript(CompilerState *state, Value *o, Value *key)
 {
     /* This is the meta-implementation of the mapping item assignment
@@ -759,7 +765,7 @@ psyco_generic_subscript(CompilerState *state, Value *o, Value *key)
 
     if (PyType_TypeCheck(ktp, &PyLong_Type)) {
         Value *result;
-        Value *key_value = PsycoLong_AsLong(state, key);
+        Value *key_value = PsycoNumber_AsSsize_t(state, key, PyExc_IndexError);
         if (key_value == NULL) {
             return NULL;
         }
@@ -793,7 +799,7 @@ psyco_generic_ass_subscript(CompilerState *state, Value *o, Value *key,
 
     if (PyType_TypeCheck(ktp, &PyLong_Type)) {
         bool result;
-        Value *key_value = PsycoLong_AsLong(state, key);
+        Value *key_value = PsycoNumber_AsSsize_t(state, key, PyExc_IndexError);
         if (key_value == NULL) {
             return NULL;
         }

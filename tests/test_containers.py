@@ -194,3 +194,23 @@ assert gc.is_tracked(has_a_list)
         [sys.executable, "-c", script], capture_output=True, text=True, timeout=30
     )
     assert process.returncode == 0, process.stderr
+
+
+def test_index_too_big_for_a_sequence(run_compiled):
+    # an index that doesn't fit a C ssize_t is an IndexError, as CPython's
+    # PyNumber_AsSsize_t(index, PyExc_IndexError) gives
+    def too_big():
+        found = []
+        for items in ([1, 2], (1, 2), "ab"):
+            try:
+                found.append(items[10**30])
+            except IndexError as error:
+                found.append(str(error))
+        try:
+            [1, 2][10**30] = 0
+        except IndexError as error:
+            found.append(str(error))
+        return found
+
+    message = "cannot fit 'int' into an index-sized integer"
+    assert run_compiled(too_big) == [message] * 4
