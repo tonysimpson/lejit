@@ -70,6 +70,7 @@ typedef struct {
     Value *val; /* exception value */
     PyObject *changing_globals; /* dict of names of globals that are detected
                                    to change */
+    bool writing_exc_info;      /* in psyco_write_exc_info() */
 } CompilerFrame;
 
 #define AUTO_RECURSION_MAX 200

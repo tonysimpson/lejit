@@ -364,3 +364,118 @@ for _ in range(2):
         assert tb.tb_next is None
 assert lejit.is_compiled(lookup)
 """)
+
+
+def test_missing_key_seen_by_calls():
+    # a call in the handler sees the KeyError as the exception handled,
+    # whether it is C or Python; after the handler, the one handled before
+    check("""
+def handled():
+    return sys.exception()
+
+def lookup(table, key):
+    try:
+        raise ValueError("first")
+    except ValueError:
+        try:
+            table[key]
+        except KeyError:
+            seen = repr(sys.exception()), repr(handled())
+        return seen, repr(sys.exception())
+
+for _ in range(2):
+    assert lookup({}, "x") == (("KeyError('x')", "KeyError('x')"), "ValueError('first')")
+assert lejit.is_compiled(lookup)
+""")
+
+
+def test_missing_key_seen_after_a_join():
+    # a call after paths in the handler meet sees the KeyError
+    check("""
+def lookup(table, key, flag):
+    try:
+        table[key]
+    except KeyError:
+        if flag:
+            where = 1
+        else:
+            where = 2
+        return where, repr(sys.exception())
+
+for _ in range(2):
+    assert lookup({}, "x", True) == (1, "KeyError('x')")
+    assert lookup({}, "x", False) == (2, "KeyError('x')")
+assert lejit.is_compiled(lookup)
+""")
+
+
+def test_missing_key_inside_its_handler():
+    # a KeyError raised while one is handled has that one as its context,
+    # and the first is handled again after the second's handler
+    check("""
+def lookup(table, first, second):
+    try:
+        table[first]
+    except KeyError:
+        try:
+            table[second]
+        except KeyError as error:
+            inner = repr(error), repr(error.__context__), repr(sys.exception())
+        return inner, repr(sys.exception())
+
+for _ in range(2):
+    assert lookup({}, "a", "b") == (
+        ("KeyError('b')", "KeyError('a')", "KeyError('b')"),
+        "KeyError('a')",
+    )
+assert lejit.is_compiled(lookup)
+""")
+
+
+def test_missing_key_returned():
+    # caught and returned, the KeyError is made as it was raised
+    check("""
+def lookup(table, key):
+    try:
+        raise ValueError("first")
+    except ValueError:
+        try:
+            table[key]
+        except KeyError as error:
+            return error
+
+for _ in range(2):
+    error = lookup({}, "x")
+    assert error.args == ("x",)
+    assert repr(error.__context__) == "ValueError('first')"
+    line = error.__traceback__.tb_lineno - lookup.__code__.co_firstlineno
+    assert line == 5, line
+    assert sys.exception() is None
+assert lejit.is_compiled(lookup)
+""")
+
+
+def test_missing_key_leaves_its_handler():
+    # a KeyError that leaves a KeyError's handler has it as its context,
+    # and leaves the exception handled as it was
+    check("""
+def lookup(table):
+    try:
+        table["a"]
+    except KeyError:
+        table["b"]
+
+def calls():
+    try:
+        raise ValueError("first")
+    except ValueError:
+        try:
+            lookup({})
+        except KeyError as error:
+            caught = error.args, error.__context__.args
+        return caught, repr(sys.exception())
+
+for _ in range(2):
+    assert calls() == ((("b",), ("a",)), "ValueError('first')")
+assert lejit.is_compiled(lookup)
+""")

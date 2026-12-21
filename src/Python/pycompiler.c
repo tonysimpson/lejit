@@ -514,9 +514,18 @@ static VirtualSource psyco_computed_exception;
 static bool
 compute_exception(CompilerState *state, Value *v)
 {
-    Value **items = v->array->items;
+    Value **items;
     ValueArray *no_locals = ValueArray_New(0);
     Value *exception;
+    /* it is raised as the exception handled then is: the writes waiting
+       are made first, which may make this exception too */
+    if (!psyco_write_exc_info(state)) {
+        return false;
+    }
+    if (!is_virtualtime(v->source)) {
+        return true;
+    }
+    items = v->array->items;
     if (!raise_pseudo_exception(state, items[iOB_TYPE],
                                 items[iEXCEPTION_VALUE])) {
         return false;
@@ -575,6 +584,137 @@ PsycoException_New(CompilerState *state, int lasti)
 }
 
 /***************************************************************/
+/***   The exception being handled, written late             ***/
+
+/* PUSH_EXC_INFO makes the exception caught the one being handled, in the
+   thread's exc_info, and puts the one it replaces under it on the stack.
+   For a virtual exception the write waits for a call, which could see it.
+   Until then, the place on the stack holds a virtual value, the write still
+   to do, whose one item is the exception caught. POP_EXCEPT then has
+   nothing to undo. */
+#define iWRITE_EXCEPTION 0
+
+static VirtualSource psyco_computed_exc_info_write;
+
+/* as ceval's PUSH_EXC_INFO: returns the exception handled before, or None */
+static PyObject *
+cimpl_push_exc_info(PyObject *exception)
+{
+    _PyErr_StackItem *exc_info = PyThreadState_Get()->exc_info;
+    PyObject *previous = exc_info->exc_value;
+    exc_info->exc_value = Py_NewRef(exception);
+    return previous == NULL ? Py_None : previous;
+}
+
+static bool
+is_exc_info_write(Value *v)
+{
+    return v != NULL &&
+           v->source == VirtualTime_New(&psyco_computed_exc_info_write);
+}
+
+/* the write, which leaves the exception handled before in its place */
+static bool
+write_exc_info(CompilerState *state, Value *v)
+{
+    Value *exception = v->array->items[iWRITE_EXCEPTION];
+    Value *previous;
+    /* the exception is made first: its context is the one handled before */
+    if (!Value_Compute(exception, state)) {
+        return false;
+    }
+    previous =
+        psyco_generic_call(state, cimpl_push_exc_info,
+                           CfCommonNewRefPyObjectNoError, "v", exception);
+    if (previous == NULL) {
+        return false;
+    }
+    ValueArray_Delete(v->array, state);
+    v->array = NullArray;
+    Value_Move(state, v, previous);
+    return true;
+}
+
+bool
+psyco_write_exc_info(CompilerState *state)
+{
+    bool written = true;
+    if (state->frame.writing_exc_info) {
+        /* this is one of the calls the writes make */
+        return true;
+    }
+    state->frame.writing_exc_info = true;
+    /* in the order they were caught, so that each is made with the one
+       caught before as its context */
+    for (int i = 0; i < state->frame.stack_level && written; i++) {
+        Value *v = state->values.items[state->frame.stack_base + i];
+        if (is_exc_info_write(v)) {
+            written = write_exc_info(state, v);
+        }
+    }
+    state->frame.writing_exc_info = false;
+    return written;
+}
+
+/* Whether 'array' holds a virtual exception, apart from in 'write' */
+static bool
+holds_virtual_exception(ValueArray *array, Value *write)
+{
+    for (int i = 0; i < array->count; i++) {
+        Value *v = array->items[i];
+        if (v == NULL || v == write) {
+            continue;
+        }
+        if (v->source == VirtualTime_New(&psyco_computed_exception) ||
+            holds_virtual_exception(v->array, write)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* makes the virtual exceptions in 'array' */
+static bool
+make_virtual_exceptions(CompilerState *state, ValueArray *array)
+{
+    for (int i = 0; i < array->count; i++) {
+        Value *v = array->items[i];
+        if (v == NULL) {
+            continue;
+        }
+        if (v->source == VirtualTime_New(&psyco_computed_exception) &&
+            !Value_Compute(v, state)) {
+            return false;
+        }
+        if (!make_virtual_exceptions(state, v->array)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* POP_EXCEPT for a write never made, with no other virtual exception:
+   there is nothing to put back. The write becomes None, so that no copy of
+   it is made later. */
+static void
+drop_exc_info_write(CompilerState *state, Value *write)
+{
+    ValueArray_Delete(write->array, state);
+    write->array = NullArray;
+    Value_Move(state, write, Value_None());
+}
+
+/* whatever makes the write real makes all the writes waiting */
+static bool
+compute_exc_info_write(CompilerState *state, Value *v)
+{
+    if (state->frame.writing_exc_info) {
+        return write_exc_info(state, v);
+    }
+    return psyco_write_exc_info(state);
+}
+
+/***************************************************************/
 /***                      Initialization                       ***/
 /***************************************************************/
 
@@ -613,6 +753,8 @@ psyco_pycompiler_init(void)
 
     /* an exception is mutable: it is made real before a call */
     INIT_SVIRTUAL_NOCALL(psyco_computed_exception, compute_exception, 1);
+    INIT_SVIRTUAL_NOCALL(psyco_computed_exc_info_write, compute_exc_info_write,
+                         1);
 }
 
 /***************************************************************/
@@ -2244,6 +2386,20 @@ psyco_pycompiler_mainloop(CompilerState *state)
             }
 
             case PUSH_EXC_INFO: {
+                if (TOP()->source ==
+                    VirtualTime_New(&psyco_computed_exception)) {
+                    /* the write waits for a call */
+                    Value *exception;
+                    Value *write = Value_New(
+                        VirtualTime_New(&psyco_computed_exc_info_write));
+                    write->array = ValueArray_New(1);
+                    Value_Incref(TOP());
+                    write->array->items[iWRITE_EXCEPTION] = TOP();
+                    POP(exception);
+                    PUSH(write);
+                    PUSH(exception);
+                    goto fine;
+                }
                 /* as ceval: the exception caught becomes the one being
                    handled, and the one it replaces goes under it, or None.
                    That one keeps the reference that exc_info had. */
@@ -2282,6 +2438,18 @@ psyco_pycompiler_mainloop(CompilerState *state)
             }
 
             case POP_EXCEPT: {
+                if (is_exc_info_write(TOP()) &&
+                    !holds_virtual_exception(&state->values, TOP())) {
+                    drop_exc_info_write(state, TOP());
+                    POP_DECREF();
+                    goto fine;
+                }
+                /* before the exception handled changes, the virtual
+                   exceptions are made, each with the one it was raised in
+                   as its context */
+                if (!make_virtual_exceptions(state, &state->values)) {
+                    break;
+                }
                 /* as ceval: the exception PUSH_EXC_INFO replaced is handled
                    again, taking the reference the stack had. None is put
                    back as NULL when it is known; a None found only at run
@@ -2716,10 +2884,6 @@ psyco_pycompiler_mainloop(CompilerState *state)
                     }
                 }
                 PUSH(exception);
-                /* for now it is made at once */
-                if (caught_virtually && !Value_Compute(exception, state)) {
-                    break;
-                }
                 SAVE_NEXT_INSTR(handler.target);
                 reached = true;
                 continue;

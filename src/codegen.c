@@ -182,6 +182,11 @@ psyco_generic_call(CompilerState *state, void *c_function, int flags,
 
     va_list vargs;
 
+    /* a call can see the exception being handled */
+    if (!(flags & CfPure) && !psyco_write_exc_info(state)) {
+        return NULL;
+    }
+
     va_start(vargs, arguments);
     extra_assert(c_function != NULL);
 

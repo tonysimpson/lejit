@@ -370,6 +370,10 @@ psyco_call_pyfunc(CompilerState *state, PyCodeObject *co, Value *vglobals,
        is not implemented (but this is probably not useful to implement);
        revert to the default behaviour */
 
+    /* the function called can see the exception being handled */
+    if (!psyco_write_exc_info(state)) {
+        return NULL;
+    }
     /* Force mutable arguments out of virtual-time,
        including the processor condition codes */
     /* This is expected to have already been done on default arguments;

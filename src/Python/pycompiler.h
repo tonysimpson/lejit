@@ -64,6 +64,10 @@ PycException_Occurred(CompilerState *state)
     return state->frame.exc != NULL;
 }
 
+/* Writes the exceptions caught that are waiting to be handled, before a
+   call that could see them. Returns false on error. */
+bool psyco_write_exc_info(CompilerState *state);
+
 /* raise an arbitrary pseudo-exception (consumes the references) */
 void PycException_Clear(CompilerState *state);
 static inline void
