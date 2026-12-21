@@ -26,6 +26,87 @@ def test_dict_with_unhashable_key(run_compiled):
         run_compiled(make_dict, [])
 
 
+def test_dict_lookup(run_compiled):
+    def lookup(key):
+        return {"x": 1, 2: "two"}[key]
+
+    assert run_compiled(lookup, "x") == 1
+    assert run_compiled(lookup, 2.0) == "two"
+
+
+def test_dict_lookup_missing(run_compiled):
+    def lookup(key):
+        try:
+            return {"x": 1}[key]
+        except KeyError as error:
+            return "missing", error.args
+
+    assert run_compiled(lookup, "y") == ("missing", ("y",))
+    # a tuple is wrapped, so that KeyError shows it as one key
+    assert run_compiled(lookup, (1, 2)) == ("missing", ((1, 2),))
+
+
+def test_dict_lookup_unhashable(run_compiled):
+    def lookup(key):
+        return {"x": 1}[key]
+
+    with pytest.raises(RuntimeError, match="unhashable"):
+        run_compiled(lookup, [])
+
+
+def test_dict_lookup_comparison_fails():
+    # comparing the keys raises, which isn't a missing key
+    run("""
+class Key:
+    def __hash__(self):
+        return 1
+
+    def __eq__(self, other):
+        raise ValueError("no comparing")
+
+def lookup(table, key):
+    try:
+        return table[key]
+    except ValueError as error:
+        return str(error)
+
+for _ in range(2):
+    assert lookup({Key(): 1}, Key()) == "no comparing"
+assert lejit.is_compiled(lookup)
+""")
+
+
+def test_dict_subclass_lookup():
+    # a subclass can have __missing__
+    run("""
+import collections
+
+class Default(dict):
+    def __missing__(self, key):
+        return key * 2
+
+def lookup(table, key):
+    return table[key]
+
+for _ in range(2):
+    assert lookup(Default(), 3) == 6
+    counts = collections.defaultdict(int)
+    assert lookup(counts, "new") == 0
+    assert counts == {"new": 0}
+assert lejit.is_compiled(lookup)
+""")
+
+
+def run(script):
+    process = subprocess.run(
+        [sys.executable, "-c", "import lejit\n" + script],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert process.returncode == 0, process.stderr
+
+
 def test_tuple(run_compiled):
     def make_tuple(a, b):
         c = a + b

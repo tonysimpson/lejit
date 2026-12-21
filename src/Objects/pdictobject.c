@@ -1,4 +1,9 @@
 #include "pdictobject.h"
+#include "../Python/pycompiler.h"
+#include <ipyencoding.h>
+#define Py_BUILD_CORE
+#include <internal/pycore_pyerrors.h> /* _PyErr_SetKeyError */
+#undef Py_BUILD_CORE
 
 #define DICT_ma_used FMUT(DEF_FIELD(PyDictObject, int, ma_used, OB_type))
 #define iDICT_MA_USED FIELD_INDEX(DICT_ma_used)
@@ -93,9 +98,60 @@ psyco_dict_length(CompilerState *state, Value *o)
     return psyco_get_field(state, o, DICT_ma_used);
 }
 
+/* the value at 'key', or NULL: with no exception if 'key' is missing, else
+   with the one comparing the keys raised */
+static PyObject *
+cimpl_dict_lookup(PyObject *dict, PyObject *key)
+{
+    PyObject *value;
+    PyDict_GetItemRef(dict, key, &value);
+    return value;
+}
+
+/* d[key]. Only an exact dict is looked up here, as a subclass can have
+   __missing__. */
+static Value *
+psyco_dict_subscript(CompilerState *state, Value *dict, Value *key)
+{
+    PyTypeObject *type = Psyco_NeedType(state, dict);
+    Value *value;
+    Condition found;
+    if (type == NULL) {
+        return NULL;
+    }
+    if (type != &PyDict_Type) {
+        return psyco_generic_call(state,
+                                  PyDict_Type.tp_as_mapping->mp_subscript,
+                                  CfCommonNewRefPyObject, "vv", dict, key);
+    }
+    value = psyco_generic_call(state, cimpl_dict_lookup,
+                               CfCommonNewRefPyObjectNoError, "vv", dict, key);
+    if (value == NULL) {
+        return NULL;
+    }
+    found = integer_non_null(state, value);
+    if (found == CC_ERROR) {
+        Value_Decref(value, state);
+        return NULL;
+    }
+    if (runtime_condition_t(state, found)) {
+        return value;
+    }
+    value->source = remove_rtref(value->source); /* NULL holds none */
+    Value_Decref(value, state);
+    if (runtime_condition_f(state, PsycoErr_Occurred(state))) {
+        PycException_Raise(state, Value_New(VirtualTime_New(&ERtPython)),
+                           NULL);
+        return NULL;
+    }
+    psyco_generic_call(state, _PyErr_SetKeyError, CfPyErrAlways, "v", key);
+    return NULL;
+}
+
 void
 psy_dictobject_init(void)
 {
     PyMappingMethods *m = PyDict_Type.tp_as_mapping;
     Psyco_DefineMeta(m->mp_length, psyco_dict_length);
+    Psyco_DefineMeta(m->mp_subscript, psyco_dict_subscript);
 }
