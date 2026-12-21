@@ -54,10 +54,15 @@ _find_merge_points(PyCodeObject *co)
         if (find_exception_handler(co, pos, &handler)) {
             entry_count[handler.target] = 8;
         }
+        /* count each place control goes next */
         switch (instr.opcode) {
         case RETURN_VALUE:
         case RERAISE:
+        case RAISE_VARARGS:
+        /* never run: FOR_ITER's exit jumps past it */
+        case END_FOR:
             break;
+        case JUMP_FORWARD:
         case JUMP_BACKWARD:
         case JUMP_BACKWARD_NO_INTERRUPT:
             add_entry(entry_count, jump_target(instr));
@@ -69,14 +74,11 @@ _find_merge_points(PyCodeObject *co)
             add_entry(entry_count, jump_target(instr));
             add_entry(entry_count, instr.next);
             break;
+        case FOR_ITER:
+            add_entry(entry_count, jump_target(instr) + CODE_UNIT);
+            add_entry(entry_count, instr.next);
+            break;
         default:
-            /* XXX tony: we only need MPs where we might
-               respawn/reenter need to tie this with pycompiler
-               and make effecient. Just making everything a
-               mergepoints works but I think it causes lots of
-               unnecessary reentry points to be written.
-             */
-            entry_count[pos] = 8;
             add_entry(entry_count, instr.next);
         }
     }
@@ -89,7 +91,10 @@ _find_merge_points(PyCodeObject *co)
 
     report = (MergePointReport *)PyMem_Malloc(
         sizeof(MergePointReport) + (sizeof(MergePoint) * mergepoint_count));
-    report->flags = mergepoint_count == 1 ? MP_FLAGS_INLINABLE : 0;
+    /* nothing is inlined yet: inlining is untried on 3.15. A function with
+       only one merge point could be, but with one at every instruction, as
+       before, there were none. */
+    report->flags = 0;
     report->mergepoint_count = mergepoint_count;
     for (pos = 0; pos <= size; pos++) {
         if (entry_count[pos] > 1) {

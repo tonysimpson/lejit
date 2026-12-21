@@ -1086,6 +1086,38 @@ jump_condition(CompilerState *state, int opcode, Value *value)
     }
 }
 
+/* At a merge point, share code with what is already compiled there, or
+   record this state for what comes later. Returns the end of the code when
+   compiling stops, as it does when a match is found; NULL to go on, which
+   an error also does, with a pseudo-exception set. */
+static MachineCode *
+compile_merge_point(CompilerState *state, MergePoint *mp)
+{
+    extra_assert(!is_respawning(state));
+    SAVE_NEXT_INSTR(mp->bytecode_position);
+    /* simplify the state->values array */
+    if (!psyco_limit_nested_weight(state, &state->values, NWI_NORMAL,
+                                   NESTED_WEIGHT_END)) {
+        return NULL;
+    }
+    psyco_delete_unused_vars(state, &mp->versions);
+    return psyco_compile(state, mp, true);
+}
+
+/* Compiling goes on at 'position', reached from elsewhere: the target of a
+   jump taken, or a handler. If it is a merge point, the code is shared
+   there. */
+static MachineCode *
+compile_reached(CompilerState *state, int position)
+{
+    MergePoint *mp =
+        psyco_exact_merge_point(state->frame.merge_points, position);
+    if (mp == NULL) {
+        return NULL;
+    }
+    return compile_merge_point(state, mp);
+}
+
 MachineCode *
 psyco_pycompiler_mainloop(CompilerState *state)
 {
@@ -1097,6 +1129,9 @@ psyco_pycompiler_mainloop(CompilerState *state)
     /* where on the stack RERAISE found the place it gave the frame, which
        the next handler gets; -1 if none */
     int reraised_lasti_at = -1;
+    /* whether compiling goes on at a place reached from elsewhere, where
+       the code may join what is compiled there already */
+    bool reached = false;
 
     /* save and restore the current Python exception throughout compilation */
     PyObject *old_py_exc = PyErr_GetRaisedException();
@@ -1107,9 +1142,11 @@ psyco_pycompiler_mainloop(CompilerState *state)
     Py_SetRecursionLimit(saved_rec_limit + 50);
 
     if (state->frame.next_instr < -1) {
-        /* there is a pending POP operation to be done */
+        /* there is a pending POP operation to be done: this is a jump
+           taken */
         POP_DECREF();
         state->frame.next_instr &= ~NEXT_INSTR_POP;
+        reached = true;
     }
 
     while (1) {
@@ -1124,6 +1161,18 @@ psyco_pycompiler_mainloop(CompilerState *state)
 
         /* main loop */
         while (1) {
+            if (reached) {
+                reached = false;
+                code1 = compile_reached(state, next_instr);
+                if (code1 != NULL) {
+                    goto finished;
+                }
+                if (PycException_Occurred(state)) {
+                    /* raised by the instruction there */
+                    instr = read_instruction(bytecode, next_instr);
+                    break;
+                }
+            }
             extra_assert(!PycException_Occurred(state));
             psyco_assert_coherent(state); /* this test is expensive */
 
@@ -2378,18 +2427,12 @@ psyco_pycompiler_mainloop(CompilerState *state)
 
             /* mark merge points via a call to psyco_compile() */
             if (mp->bytecode_position == next_instr) {
-                extra_assert(!is_respawning(state));
-                SAVE_NEXT_INSTR(next_instr);
-                /* simplify the state->values array */
-                if (!psyco_limit_nested_weight(state, &state->values,
-                                               NWI_NORMAL,
-                                               NESTED_WEIGHT_END)) {
-                    break;
-                }
-                psyco_delete_unused_vars(state, &mp->versions);
-                code1 = psyco_compile(state, mp, true);
+                code1 = compile_merge_point(state, mp);
                 if (code1 != NULL) {
                     goto finished;
+                }
+                if (PycException_Occurred(state)) {
+                    break;
                 }
                 mp++;
             }
@@ -2531,6 +2574,7 @@ psyco_pycompiler_mainloop(CompilerState *state)
                 }
                 PUSH(exception);
                 SAVE_NEXT_INSTR(handler.target);
+                reached = true;
                 continue;
             }
         }
