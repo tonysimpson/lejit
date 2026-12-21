@@ -72,3 +72,18 @@ add(1, 2)
 print(*events)
 """
     assert run(script) == "add\n"
+
+
+def test_tool_on_again_after_compiled_calls():
+    script = """
+def trace(frame, event, arg):
+    if frame.f_code is add.__code__:
+        events.append(event)
+
+for on in (True, False, True, False):
+    sys.setprofile(trace if on else None)
+    add(1, 2)
+    add(1, 2)
+print(*events)
+"""
+    assert run(script) == "call return call return call return call return\n"

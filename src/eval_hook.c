@@ -46,20 +46,39 @@ LeCode_Run(PyThreadState *tstate, CodeBufferObject *codebuf,
     return result;
 }
 
+/* Whether any tool is on for any event */
+static bool
+has_tools(uint8_t *tools)
+{
+    for (int event = 0; event < _PY_MONITORING_UNGROUPED_EVENTS; event++) {
+        if (tools[event]) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* The monitoring version at which no tool was on for all code. CPython
+   changes the version whenever such a tool is turned on or off, and keeps
+   it in each thread's eval_breaker. It starts as no version: versions have
+   the event bits clear. */
+static uintptr_t version_with_no_tools = _PY_EVAL_EVENTS_MASK;
+
 /* Is a debugger, profiler or coverage tool watching this code? Compiled code
    doesn't tell them anything, so Python has to run it */
 static bool
 is_monitored(PyThreadState *tstate, PyCodeObject *co)
 {
-    uint8_t *global_tools = tstate->interp->monitors.tools;
-    for (int event = 0; event < _PY_MONITORING_UNGROUPED_EVENTS; event++) {
-        if (global_tools[event] ||
-            (co->_co_monitoring &&
-             co->_co_monitoring->local_monitors.tools[event])) {
+    uintptr_t version = tstate->eval_breaker & ~_PY_EVAL_EVENTS_MASK;
+    if (version != version_with_no_tools) {
+        if (has_tools(tstate->interp->monitors.tools)) {
             return true;
         }
+        version_with_no_tools = version;
     }
-    return false;
+    /* tools for one code object don't change the version */
+    return co->_co_monitoring != NULL &&
+           has_tools(co->_co_monitoring->local_monitors.tools);
 }
 
 #define DEFAULT_RECURSION 10
@@ -80,7 +99,10 @@ LeEval_EvalFrame(PyThreadState *tstate, _PyInterpreterFrame *frame,
         !(tstate->eval_breaker & _PY_EVAL_EVENTS_MASK) &&
         !is_monitored(tstate, co) && !Py_IsFinalizing()) {
         EntryPoints *entry_points = get_entry_points(co);
-        PyObject *merge_points = psyco_get_merge_points(co, 0);
+        PyObject *merge_points = entry_points->merge_points;
+        if (merge_points == NULL) {
+            merge_points = psyco_get_merge_points(co, 0);
+        }
         if (merge_points != Py_None) {
             if (entry_points->entry == NULL) {
                 CompilerState *state = CompilerState_FromCode(
