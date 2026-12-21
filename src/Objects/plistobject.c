@@ -318,7 +318,6 @@ psy_listobject_init(void)
        extra overhead -- which is however completely removed by
        Psyco. So we redirect list iterators to generic iterators.
        (thus in Psyco, iter(l) never returns a listiterator) */
-    Psyco_DefineMeta(PyList_Type.tp_iter, &PsycoSeqIter_New);
 
     /* list object are mutable;
        they must be forced out of virtual-time across function calls */

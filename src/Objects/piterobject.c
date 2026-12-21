@@ -3,14 +3,14 @@
 #include "ptupleobject.h"
 /* for plist_getitem */
 
-Value *
-PsycoSeqIter_NEW(CompilerState *state, Value *seq)
+/* a virtual iterator of class 'type' over 'seq' (taking the reference) */
+static Value *
+new_iterator(CompilerState *state, Value *seq, PyTypeObject *type)
 {
     Value *zero;
     Value *result = Value_New(VirtualTime_New(&psyco_computed_seqiter));
     result->array = ValueArray_New(SEQITER_TOTAL);
-    result->array->items[iOB_TYPE] =
-        Value_New(CompileTime_New((long)(&PySeqIter_Type)));
+    result->array->items[iOB_TYPE] = Value_New(CompileTime_New((long)type));
     /* the iterator index is immediately run-time because it is
        very likely to be unpromoted to run-time anyway */
     zero = Value_Zero();
@@ -22,6 +22,20 @@ PsycoSeqIter_NEW(CompilerState *state, Value *seq)
     return result;
 }
 
+Value *
+PsycoSeqIter_NEW(CompilerState *state, Value *seq)
+{
+    return new_iterator(state, seq, &PySeqIter_Type);
+}
+
+/* iter(list): a list_iterator, laid out as a sequence iterator is */
+static Value *
+plist_iter(CompilerState *state, Value *list)
+{
+    Value_Incref(list);
+    return new_iterator(state, list, &PyListIter_Type);
+}
+
 static Value *
 piter_getiter(CompilerState *state, Value *v)
 {
@@ -29,8 +43,10 @@ piter_getiter(CompilerState *state, Value *v)
     return v;
 }
 
+/* the next item of a sequence or list iterator; 'real_next' is its class's
+   own, for one made real */
 static Value *
-piter_iternext(CompilerState *state, Value *v)
+virtual_iter_next(CompilerState *state, Value *v, iternextfunc real_next)
 {
     Value *seq;
     Value *index;
@@ -39,12 +55,16 @@ piter_iternext(CompilerState *state, Value *v)
 
     if (v->source != VirtualTime_New(&psyco_computed_seqiter)) {
         /* a real iterator may be used elsewhere, or have finished already */
-        return psyco_generic_call(state, PySeqIter_Type.tp_iternext,
-                                  CfCommonIterNext, "v", v);
+        return psyco_generic_call(state, real_next, CfCommonIterNext, "v", v);
     }
 
     seq = psyco_get_const(state, v, SEQITER_it_seq);
     if (seq == NULL) {
+        return NULL;
+    }
+    if (psyco_knowntobe(seq, 0)) {
+        /* finished: it stays so, as CPython's drops its sequence */
+        Exception_SetArgs(state, PyExc_StopIteration, PsycoTuple_New(0, NULL));
         return NULL;
     }
 
@@ -74,6 +94,7 @@ piter_iternext(CompilerState *state, Value *v)
         if (runtime_NON_NULL_t(state, matches) == true) {
             Exception_SetArgs(state, PyExc_StopIteration,
                               PsycoTuple_New(0, NULL));
+            Value_SetItem(state, v, iSEQITER_IT_SEQ, Value_Zero());
         }
     }
     else {
@@ -87,6 +108,39 @@ piter_iternext(CompilerState *state, Value *v)
     }
     Value_Decref(index, state);
     return result;
+}
+
+static Value *
+pseqiter_next(CompilerState *state, Value *v)
+{
+    return virtual_iter_next(state, v, PySeqIter_Type.tp_iternext);
+}
+
+static Value *
+plistiter_next(CompilerState *state, Value *v)
+{
+    return virtual_iter_next(state, v, PyListIter_Type.tp_iternext);
+}
+
+/* a finished iterator of class 'type', as CPython leaves one: made over
+   nothing and taken to its end */
+static PyObject *
+cimpl_finished_iterator(PyTypeObject *type)
+{
+    PyObject *empty =
+        type == &PyListIter_Type ? PyList_New(0) : PyTuple_New(0);
+    PyObject *iterator;
+    if (empty == NULL) {
+        return NULL;
+    }
+    iterator = type == &PyListIter_Type ? PyObject_GetIter(empty)
+                                        : PySeqIter_New(empty);
+    Py_DECREF(empty);
+    if (iterator != NULL) {
+        Py_XDECREF(Py_TYPE(iterator)->tp_iternext(iterator));
+        PyErr_Clear();
+    }
+    return iterator;
 }
 
 static bool
@@ -105,9 +159,27 @@ compute_seqiter(CompilerState *state, Value *v)
     if (seq == NULL) {
         return false;
     }
+    if (psyco_knowntobe(seq, 0)) {
+        newobj = psyco_generic_call(
+            state, cimpl_finished_iterator, CfCommonNewRefPyObject, "l",
+            CompileTime_Get(Value_GetItem(v, iOB_TYPE)->source)->value);
+        if (newobj == NULL) {
+            return false;
+        }
+        psyco_forget_field(state, v, SEQITER_it_index);
+        Value_Move(state, v, newobj);
+        return true;
+    }
 
-    newobj = psyco_generic_call(state, PySeqIter_New, CfCommonNewRefPyObject,
-                                "v", seq);
+    if (CompileTime_Get(Value_GetItem(v, iOB_TYPE)->source)->value ==
+        (long)&PyListIter_Type) {
+        newobj = psyco_generic_call(state, PyList_Type.tp_iter,
+                                    CfCommonNewRefPyObject, "v", seq);
+    }
+    else {
+        newobj = psyco_generic_call(state, PySeqIter_New,
+                                    CfCommonNewRefPyObject, "v", seq);
+    }
     if (newobj == NULL) {
         return false;
     }
@@ -139,7 +211,9 @@ void
 psy_iterobject_init(void)
 {
     Psyco_DefineMeta(PySeqIter_Type.tp_iter, &piter_getiter);
-    Psyco_DefineMeta(PySeqIter_Type.tp_iternext, &piter_iternext);
+    Psyco_DefineMeta(PySeqIter_Type.tp_iternext, &pseqiter_next);
+    Psyco_DefineMeta(PyList_Type.tp_iter, &plist_iter);
+    Psyco_DefineMeta(PyListIter_Type.tp_iternext, &plistiter_next);
 
     /* iterator object are mutable;
        they must be forced out of virtual-time across function calls */
