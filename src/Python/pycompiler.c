@@ -406,12 +406,13 @@ cimpl_add_frame_traceback(PyObject **locals, int count, int lasti)
     PyTraceBack_Here(f);
 }
 
-/* The locals, for store_locals: an array to pass as 'i'. A local known to
+/* The locals, cells and free variables, for store_locals: an array to pass
+   as 'i'. A local known to
    be unbound is known to be 0, which is NULL. */
 static ValueArray *
 frame_locals(CompilerState *state)
 {
-    int count = state->frame.co->co_nlocals;
+    int count = state->frame.co->co_nlocalsplus;
     ValueArray *locals = ValueArray_New(count);
     for (int i = 0; i < count; i++) {
         locals->items[i] = LOCALS_ARRAY[i];
@@ -675,6 +676,43 @@ static PyObject *
 cimpl_build_string(PyObject **pieces, int count)
 {
     return _PyUnicode_JoinArray(empty_string, pieces, count);
+}
+
+/* the value in a cell, which LOAD_DEREF and STORE_DEREF read and write in
+   place: it can change in any call, which can run code that shares the
+   cell */
+#define CELL_ob_ref DEF_FIELD(PyCellObject, PyObject *, ob_ref, OB_type)
+
+/* COPY_FREE_VARS: new references to the cells of the running function's
+   closure */
+static int
+cimpl_copy_free_vars(int count, PyObject **cells)
+{
+    _PyInterpreterFrame *frame = PyThreadState_Get()->current_frame;
+    PyFunctionObject *function =
+        (PyFunctionObject *)PyStackRef_AsPyObjectBorrow(frame->f_funcobj);
+    for (int i = 0; i < count; i++) {
+        cells[i] = Py_NewRef(PyTuple_GET_ITEM(function->func_closure, i));
+    }
+    return 0;
+}
+
+/* raises NameError for the empty cell in slot 'index' of the code */
+static void
+cimpl_unbound_cell(PyCodeObject *code, int index)
+{
+    _PyEval_FormatExcUnbound(PyThreadState_Get(), code, index);
+}
+
+/* DELETE_DEREF */
+static int
+cimpl_delete_deref(PyObject *cell, PyCodeObject *code, int index)
+{
+    if (PyCell_GET(cell) == NULL) {
+        cimpl_unbound_cell(code, index);
+        return -1;
+    }
+    return PyCell_Set(cell, NULL);
 }
 
 /* the field of a virtual function that SET_FUNCTION_ATTRIBUTE sets */
@@ -1825,6 +1863,88 @@ psyco_pycompiler_mainloop(CompilerState *state)
                 }
                 goto fine;
             }
+
+            case MAKE_CELL: {
+                /* a new cell, holding the local's value if it is an
+                   argument */
+                Value *cell = psyco_generic_call(state, PyCell_New,
+                                                 CfCommonNewRefPyObject, "v",
+                                                 GETLOCAL(instr.oparg));
+                if (cell == NULL) {
+                    break;
+                }
+                SETLOCAL(instr.oparg, cell);
+                goto fine;
+            }
+
+            case COPY_FREE_VARS: {
+                int first = co->co_nlocalsplus - instr.oparg;
+                ValueArray *cells = ValueArray_New(instr.oparg);
+                /* inlined code has no frame of its own, and functions with
+                   free variables aren't inlined */
+                psyco_assert(!state->frame.is_inlining);
+                if (!psyco_generic_call(state, cimpl_copy_free_vars,
+                                        CfCommonIntZeroOk, "lO",
+                                        (long)instr.oparg, cells)) {
+                    ValueArray_Release(cells);
+                    break;
+                }
+                for (int i = 0; i < instr.oparg; i++) {
+                    SETLOCAL(first + i, cells->items[i]);
+                }
+                ValueArray_Release(cells);
+                goto fine;
+            }
+
+            case LOAD_DEREF: {
+                Value *value = psyco_get_field(state, GETLOCAL(instr.oparg),
+                                               FMUT(CELL_ob_ref));
+                if (value == NULL) {
+                    break;
+                }
+                condition = integer_non_null(state, value);
+                if (condition == CC_ERROR) {
+                    Value_Decref(value, state);
+                    break;
+                }
+                if (!runtime_condition_t(state, condition)) {
+                    Value_Decref(value, state);
+                    psyco_generic_call(state, cimpl_unbound_cell,
+                                       CfPyErrAlways, "ll", (long)co,
+                                       (long)instr.oparg);
+                    break;
+                }
+                need_reference(state, value);
+                PUSH(value);
+                goto fine;
+            }
+
+            case STORE_DEREF: {
+                /* as PyCell_SetTakeRef: the old value is released after
+                   the new one is in the cell */
+                Value *cell = GETLOCAL(instr.oparg);
+                Value *old = psyco_get_field(state, cell, FMUT(CELL_ob_ref));
+                if (old == NULL) {
+                    break;
+                }
+                if (!psyco_put_field(state, cell, FMUT(FPYREF(CELL_ob_ref)),
+                                     TOP())) {
+                    Value_Decref(old, state);
+                    break;
+                }
+                psyco_xdecref_rt(state, old);
+                Value_Decref(old, state);
+                POP_DECREF();
+                goto fine;
+            }
+
+            case DELETE_DEREF:
+                if (!psyco_generic_call(
+                        state, cimpl_delete_deref, CfCommonIntZeroOk, "vll",
+                        GETLOCAL(instr.oparg), (long)co, (long)instr.oparg)) {
+                    break;
+                }
+                goto fine;
 
             case MAKE_FUNCTION: {
                 Value *function = PsycoFunction_New(TOP(), GLOBALS());

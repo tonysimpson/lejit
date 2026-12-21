@@ -190,6 +190,11 @@ _build_merge_points(PyCodeObject *co, int module)
         case BUILD_STRING:
         case MAKE_FUNCTION:
         case SET_FUNCTION_ATTRIBUTE:
+        case MAKE_CELL:
+        case COPY_FREE_VARS:
+        case LOAD_DEREF:
+        case STORE_DEREF:
+        case DELETE_DEREF:
             continue;
         default:
             goto not_ok;

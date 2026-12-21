@@ -80,7 +80,8 @@ static inline long reference_from_code(CompilerState* state, CompileTimeSource s
    none. It borrows them, as with 'v'.
 
    'o' means that the C function gets a pointer to a buffer in the stack
-   capable of containing as many words as specified by the array count.
+   capable of containing as many words as specified by the array count, or
+   NULL if there are none.
    psyco_generic_call() fills the array with run-time Values
    representing the output values.
 

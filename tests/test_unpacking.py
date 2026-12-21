@@ -24,12 +24,14 @@ def test_unpack_new_tuple(run_compiled):
     assert run_compiled(swap_twice, 1, 2) == (2, 1, 2)
 
 
-def test_unpack_nothing(run_compiled):
+# a list and a str are unpacked by a C call, with nowhere to put the items
+@pytest.mark.parametrize("values", [(), [], ""])
+def test_unpack_nothing(run_compiled, values):
     def unpack_nothing(values):
         [] = values
         return "empty"
 
-    assert run_compiled(unpack_nothing, ()) == "empty"
+    assert run_compiled(unpack_nothing, values) == "empty"
 
 
 @pytest.mark.parametrize(

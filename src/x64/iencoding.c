@@ -445,7 +445,13 @@ run_time_call(CompilerState *state, void *c_function, int flags, int arg_count,
                 array->items[--j] = Value_New(
                     RunTime_NewStack(stackbase, with_reference, false));
             }
-            CALL_SET_ARG_FROM_STACK_REF(array->items[0]->source, int_arg_i);
+            if (array->count == 0) {
+                CALL_SET_ARG_IMMED(0, int_arg_i);
+            }
+            else {
+                CALL_SET_ARG_FROM_STACK_REF(array->items[0]->source,
+                                            int_arg_i);
+            }
             int_arg_i--;
             break;
         }

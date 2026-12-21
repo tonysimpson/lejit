@@ -1085,20 +1085,10 @@ CompilerState_FromCode(PyCodeObject *co, PyObject *globals, PyObject *builtins,
         argc++;
     }
 
-    /* initialize the free and cell vars */
+    /* the local variables, cells and free variables start unbound: the code
+       makes the cells (MAKE_CELL) and copies the free variables
+       (COPY_FREE_VARS) */
     i = co->co_nlocalsplus;
-    if (i > co->co_nlocals) {
-        while (i > co->co_nlocals) {
-            state->stack_depth += sizeof(long);
-            /* borrowed references from the frame object */
-            rsrc = RunTime_NewStack(state->stack_depth, false, false);
-            v = Value_New(rsrc);
-            LOCALS_ARRAY[--i] = v;
-        }
-        /* skip the unbound local variables */
-        state->stack_depth += sizeof(long) * (i - argc);
-    }
-    /* initialize the local variables to zero (unbound) */
     while (i > argc) {
         v = Value_Zero();
         LOCALS_ARRAY[--i] = v;

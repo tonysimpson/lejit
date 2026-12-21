@@ -108,6 +108,22 @@ psyco_decref_rt(CompilerState *state, Value *v)
     END_CODE
 }
 
+/* emit Py_XDECREF(v) for run-time v */
+static inline void
+psyco_xdecref_rt(CompilerState *state, Value *v)
+{
+    Register reg;
+    BEGIN_CODE
+    RUNTIME_VALUE_IN_REG(v);
+    reg = RUNTIME_REG(v);
+    NEED_CC_REG(reg);
+    TEST_R_R(reg, reg);
+    BEGIN_SHORT_COND_JUMP(null, CC_E);
+    DEC_OB_REFCNT(reg);
+    END_SHORT_JUMP(null);
+    END_CODE
+}
+
 /* emit Py_DECREF(o) for a compile-time o */
 static inline void
 psyco_decref_c(CompilerState *state, PyObject *o)

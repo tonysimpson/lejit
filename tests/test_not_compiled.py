@@ -12,32 +12,6 @@ def test_keyword_only_argument(run_compiled):
         run_compiled(add, 1)
 
 
-def test_creating_a_closure(run_compiled):
-    def make_adder(x):
-        def add_x(a):
-            return a + x
-
-        return add_x
-
-    with pytest.raises(RuntimeError, match="not compiled"):
-        run_compiled(make_adder, 5)
-
-
-def test_closure(run_compiled):
-    def make_adder(x):
-        def add_x(a):
-            return a + x
-
-        return add_x
-
-    def is_closure_compiled():
-        add_x = make_adder(5)
-        list(map(add_x, [1]))  # LeJIT only records functions called from C
-        return lejit.is_compiled(add_x)
-
-    assert run_compiled(is_closure_compiled, uses=[make_adder]) is False
-
-
 def test_raise_in_a_generator_started_before_lejit():
     script = """
 def numbers():
