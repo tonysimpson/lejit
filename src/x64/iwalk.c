@@ -15,16 +15,37 @@
    has a record too, or to the entry glue, where C entered compiled
    code. The glue saved the slots of the run before it, so the walk goes on
    there. */
-#include "iwalk.h"
 #include "../vcompiler.h"
-#include "iencoding.h"
+#include "iencoding.h" /* which includes iwalk.h */
+
+/* Where a local is at a call */
+typedef enum {
+    LOCAL_IN_SLOT,
+    LOCAL_CONSTANT,
+    LOCAL_NOT_KNOWN,
+} LocalKind;
 
 typedef struct {
+    LocalKind kind;
+    union {
+        int slot; /* IN_SLOT: its offset from rsp at the call */
+        /* CONSTANT: the object, a reference of the record's, or NULL if
+           the local is unbound */
+        PyObject *constant;
+    };
+} LocalPlace;
+
+struct CallRecord {
     PyCodeObject *code; /* borrowed: the running function holds it */
     /* where the frame's own return address is, from rsp at the call, or
        negative where it isn't known */
     int return_address_at;
-} CallRecord;
+    int position; /* of the instruction, in bytes, or -1 if not known */
+    /* one for each of the code's co_nlocalsplus, or NULL where the record
+       doesn't know the locals */
+    LocalPlace *locals;
+};
+typedef struct CallRecord CallRecord;
 
 typedef struct {
     char *call;
@@ -64,9 +85,92 @@ running_code(CompilerState *state)
     return state->frame.co;
 }
 
+/* The locals of the code being compiled, or 0 when there are none: code
+   that isn't Python's */
+static int
+local_count(CompilerState *state)
+{
+    PyCodeObject *co = state->frame.co;
+    if (co == NULL ||
+        state->values.count < LOCALS_INDEX + co->co_nlocalsplus) {
+        return 0;
+    }
+    return co->co_nlocalsplus;
+}
+
+MachineCode *
+store_register_locals(CompilerState *state, MachineCode *code)
+{
+    int count = local_count(state);
+    for (int i = 0; i < count; i++) {
+        Value *local = LOCALS_ARRAY[i];
+        if (local != NULL && is_runtime(local->source) &&
+            getstack(local->source) == RUNTIME_STACK_NONE &&
+            getreg(local->source) != REG_NONE) {
+            SAVE_REG_VALUE(local, getreg(local->source));
+        }
+    }
+    return code;
+}
+
+static LocalPlace
+local_place(CompilerState *state, Value *local, const RegisterCopies *copies)
+{
+    if (local == NULL) {
+        return (LocalPlace){LOCAL_CONSTANT, .constant = NULL};
+    }
+    if (is_compiletime(local->source)) {
+        PyObject *object = (PyObject *)CompileTime_Get(local->source)->value;
+        Py_XINCREF(object);
+        return (LocalPlace){LOCAL_CONSTANT, .constant = object};
+    }
+    if (is_runtime(local->source)) {
+        int at = (int)getstack(local->source);
+        Register reg = getreg(local->source);
+        if (at == RUNTIME_STACK_NONE && reg != REG_NONE && copies != NULL) {
+            at = copies->at[reg];
+        }
+        if (at != RUNTIME_STACK_NONE) {
+            return (LocalPlace){LOCAL_IN_SLOT,
+                                .slot = state->stack_depth - at};
+        }
+    }
+    return (LocalPlace){LOCAL_NOT_KNOWN};
+}
+
+/* The instruction the call is made for, as ceval keeps it in instr_ptr.
+   An inlined call's is the caller's, which isn't mapped yet. */
+static int
+position(CompilerState *state)
+{
+    if (state->frame.co == NULL || state->frame.is_inlining) {
+        return -1;
+    }
+    return state->frame.next_instr & ~NEXT_INSTR_POP;
+}
+
+/* Where each local is at the call, or NULL. An inlined call's locals are
+   the caller's, which aren't mapped yet. */
+static LocalPlace *
+local_places(CompilerState *state, const RegisterCopies *copies)
+{
+    int count = local_count(state);
+    if (count == 0 || state->frame.is_inlining) {
+        return NULL;
+    }
+    LocalPlace *places = PyMem_Malloc(count * sizeof(LocalPlace));
+    if (places == NULL) {
+        OUT_OF_MEMORY();
+    }
+    for (int i = 0; i < count; i++) {
+        places[i] = local_place(state, LOCALS_ARRAY[i], copies);
+    }
+    return places;
+}
+
 MachineCode *
 write_call_record(CompilerState *state, MachineCode *code,
-                  int return_address_at)
+                  int return_address_at, const RegisterCopies *copies)
 {
     if (call_record_count == call_record_room) {
         int room = call_record_room ? 2 * call_record_room : 1024;
@@ -79,7 +183,8 @@ write_call_record(CompilerState *state, MachineCode *code,
         call_record_room = room;
     }
     call_records[call_record_count] =
-        (CallRecord){running_code(state), return_address_at};
+        (CallRecord){running_code(state), return_address_at, position(state),
+                     local_places(state, copies)};
     NOP_RIP(call_record_count);
     call_record_count++;
     return code;
@@ -98,6 +203,29 @@ call_record_at(const MachineCode *return_address)
 }
 
 bool
+compiled_call_knows_locals(const CompiledCall *call)
+{
+    return call->record->locals != NULL;
+}
+
+bool
+compiled_call_local(const CompiledCall *call, int index, PyObject **value)
+{
+    LocalPlace place = call->record->locals[index];
+    switch (place.kind) {
+    case LOCAL_IN_SLOT:
+        *value = *(PyObject **)(call->rsp + place.slot);
+        return true;
+    case LOCAL_CONSTANT:
+        *value = place.constant;
+        return true;
+    case LOCAL_NOT_KNOWN:
+        break;
+    }
+    return false;
+}
+
+bool
 walk_compiled_calls(CallVisitor visit, void *data)
 {
     char *call = innermost.call;
@@ -111,7 +239,8 @@ walk_compiled_calls(CallVisitor visit, void *data)
                 break;
             }
             CallRecord *record = call_record_at(return_address);
-            if (!visit(record->code, data)) {
+            CompiledCall found = {record->code, record->position, record, rsp};
+            if (!visit(&found, data)) {
                 return false;
             }
             if (record->return_address_at < 0) {

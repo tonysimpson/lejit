@@ -7,7 +7,6 @@
 
 #include "../Python/pycheader.h"
 #include "../psyco.h"
-#include "iwalk.h"
 #include <string.h>
 #define MACHINE_CODE_FORMAT "86x64"
 /* XXX hack remove float support - add back by fixing
@@ -24,6 +23,8 @@
 /* Set to 0 to limit registers to RAX>RDI */
 
 #define REG_TOTAL 16
+#include "iwalk.h"
+
 /* Compiled code never changes rbp. The entry glue sets it once per run.
    Three things rely on that:
    - compiled code reads tstate through it (TSTATE_OFFSET);
@@ -1217,19 +1218,22 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
         MOV_FS_R(innermost_call_at, REG_X64_RSP);                             \
         CALL_R(r);                                                            \
         code = write_call_record(                                             \
-            state, code, STACK_DEPTH_SINCE_CALL() - (int)sizeof(long));       \
+            state, code, STACK_DEPTH_SINCE_CALL() - (int)sizeof(long), NULL); \
         STACK_CORRECTION(_initial_stack_depth - state->stack_depth);          \
         state->stack_depth = _initial_stack_depth;                            \
     } while (0);                                                              \
     }                                                                         \
     while (0)
-#define END_CALL_I(immed)                                                     \
+#define END_CALL_I(immed) END_CALL_I_COPIES(immed, NULL)
+/* the same, where the call pushed registers for its record */
+#define END_CALL_I_COPIES(immed, copies)                                      \
     do {                                                                      \
         extra_assert(_args_left == 0);                                        \
         MOV_FS_R(innermost_call_at, REG_X64_RSP);                             \
         CALL_I(immed);                                                        \
         code = write_call_record(                                             \
-            state, code, STACK_DEPTH_SINCE_CALL() - (int)sizeof(long));       \
+            state, code, STACK_DEPTH_SINCE_CALL() - (int)sizeof(long),        \
+            (copies));                                                        \
         STACK_CORRECTION(_initial_stack_depth - state->stack_depth);          \
         state->stack_depth = _initial_stack_depth;                            \
     } while (0);                                                              \

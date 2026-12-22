@@ -87,3 +87,74 @@ def run():
         return compiled_codes()
     return helper()
 """) == "['helper', 'run']\n"
+
+
+LOCALS_SCRIPT = """
+import ctypes
+import dis
+import lejit
+
+compiled_locals = ctypes.PyDLL(lejit.__file__).test_compiled_locals
+compiled_locals.restype = ctypes.py_object
+
+{test}
+
+def calls(code):
+    return [i.offset for i in dis.get_instructions(code) if i.opname == "CALL"]
+
+for _ in range(3):  # later calls run compiled
+    found = run()
+for code, position, locals, not_known in found:
+    print(code.co_name, position in calls(code), locals, not_known)
+"""
+
+
+def walked_locals(test):
+    command = [sys.executable, "-c", LOCALS_SCRIPT.format(test=test)]
+    process = subprocess.run(command, capture_output=True, text=True, timeout=30)
+    assert process.returncode == 0, process.stderr
+    return process.stdout
+
+
+def test_locals_at_a_call():
+    # c is only in a register until the call stores it; later isn't set yet
+    assert walked_locals("""
+def adds(a, b):
+    c = a + b
+    k = 5
+    found = compiled_locals()
+    later = 1
+    return found
+
+def run():
+    return adds("a", "b")[:1]
+""") == "adds True {'a': 'a', 'b': 'b', 'c': 'ab', 'k': 5} []\n"
+
+
+def test_locals_of_each_call():
+    assert walked_locals("""
+def inner(x):
+    return compiled_locals()
+
+def doubles(a):
+    y = a * 2
+    return inner(y)
+
+def run():
+    return doubles("a")[:2]
+""") == ("inner True {'x': 'aa'} []\ndoubles True {'a': 'a', 'y': 'aa'} []\n")
+
+
+def test_a_local_deleted_is_unbound_while_its_value_is_freed():
+    assert walked_locals("""
+class Dies:
+    def __del__(self):
+        seen.append(compiled_locals())
+
+def run(a=1):
+    dies = Dies()
+    del dies
+    return seen[-1]
+
+seen = []
+""").splitlines()[1] == "run False {'a': 1} []"

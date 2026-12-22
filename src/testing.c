@@ -122,9 +122,10 @@ test_make_code_conditional(long value, int distance)
 }
 
 static bool
-append_code(PyCodeObject *code, void *codes)
+append_code(const CompiledCall *call, void *codes)
 {
-    return PyList_Append(codes, code ? (PyObject *)code : Py_None) == 0;
+    PyObject *code = call->code ? (PyObject *)call->code : Py_None;
+    return PyList_Append(codes, code) == 0;
 }
 
 /* The code of each compiled call running on this thread, innermost first */
@@ -136,4 +137,53 @@ test_compiled_codes(void)
         Py_CLEAR(codes);
     }
     return codes;
+}
+
+/* Appends (code, position, locals, not known) for the call: a dict of the
+   bound locals its record knows, and a list of the names of those it
+   doesn't. Both are None if the record knows no locals. */
+static bool
+append_locals(const CompiledCall *call, void *found)
+{
+    PyObject *code = call->code ? (PyObject *)call->code : Py_None;
+    if (call->code == NULL || !compiled_call_knows_locals(call)) {
+        PyObject *item =
+            Py_BuildValue("(OiOO)", code, call->position, Py_None, Py_None);
+        bool appended = item != NULL && PyList_Append(found, item) == 0;
+        Py_XDECREF(item);
+        return appended;
+    }
+    PyObject *locals = PyDict_New();
+    PyObject *not_known = PyList_New(0);
+    bool ok = locals != NULL && not_known != NULL;
+    for (int i = 0; ok && i < call->code->co_nlocalsplus; i++) {
+        PyObject *value;
+        PyObject *name = PyTuple_GET_ITEM(call->code->co_localsplusnames, i);
+        if (!compiled_call_local(call, i, &value)) {
+            ok = PyList_Append(not_known, name) == 0;
+        }
+        else if (value != NULL) {
+            ok = PyDict_SetItem(locals, name, value) == 0;
+        }
+    }
+    PyObject *item =
+        ok ? Py_BuildValue("(OiOO)", code, call->position, locals, not_known)
+           : NULL;
+    bool appended = item != NULL && PyList_Append(found, item) == 0;
+    Py_XDECREF(item);
+    Py_XDECREF(locals);
+    Py_XDECREF(not_known);
+    return appended;
+}
+
+/* (code, position, locals, not known) of each compiled call running on
+   this thread, innermost first, as append_locals gives them */
+Py_EXPORTED_SYMBOL PyObject *
+test_compiled_locals(void)
+{
+    PyObject *found = PyList_New(0);
+    if (found != NULL && !walk_compiled_calls(append_locals, found)) {
+        Py_CLEAR(found);
+    }
+    return found;
 }

@@ -105,9 +105,28 @@ decref_dealloc_calling(MachineCode *code, CompilerState *state, Register reg)
     BEGIN_SHORT_COND_JUMP(immortal, CC_S); /* as _Py_IsImmortal() */
     SUB_DA_I8(reg, 1);
     BEGIN_SHORT_COND_JUMP(still_used, CC_NE); /* NE is the not zero flag */
+    /* The free may run Python, which may read the locals. This path is
+       taken only at run time, so the compiler's state stays as it is: the
+       values held only in registers are pushed for the call's record, and
+       dropped after. */
+    RegisterCopies copies;
+    int pushed = 0;
+    for (int i = 0; i < REG_TOTAL; i++) {
+        Value *content = REG_NUMBER(state, i);
+        copies.at[i] = RUNTIME_STACK_NONE;
+        if (content != NULL && i != reg &&
+            RUNTIME_STACK(content) == RUNTIME_STACK_NONE) {
+            PUSH_R(i);
+            psyco_inc_stackdepth(state);
+            copies.at[i] = state->stack_depth;
+            pushed++;
+        }
+    }
     BEGIN_CALL(1);
     CALL_SET_ARG_FROM_REG(reg, 0);
-    END_CALL_I(_Py_Dealloc);
+    END_CALL_I_COPIES(_Py_Dealloc, &copies);
+    STACK_CORRECTION(-pushed * (int)sizeof(long));
+    state->stack_depth -= pushed * (int)sizeof(long);
     END_SHORT_JUMP(still_used);
     END_SHORT_JUMP(immortal);
     return code;

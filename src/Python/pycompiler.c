@@ -862,10 +862,13 @@ psyco_pycompiler_init(void)
 #define GETNAMEV(i) (PyTuple_GET_ITEM(co->co_names, i))
 
 #define GETLOCAL(i) (LOCALS_ARRAY[i])
+/* the old value is released after the local is set, as in ceval: its free
+   may run Python, which may read the local */
 #define SETLOCAL(i, v)                                                        \
     do {                                                                      \
-        Value_Decref(GETLOCAL(i), state);                                     \
+        Value *_old = GETLOCAL(i);                                            \
         GETLOCAL(i) = v;                                                      \
+        Value_Decref(_old, state);                                            \
     } while (0)
 
 #define STACK_POINTER() (stack_a + state->frame.stack_level)

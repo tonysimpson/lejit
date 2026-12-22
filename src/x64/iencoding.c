@@ -414,6 +414,7 @@ run_time_call(CompilerState *state, void *c_function, int flags, int arg_count,
     Value *vresult;
     BEGIN_CODE
     NEED_CC();
+    code = store_register_locals(state, code);
     stackbase = state->stack_depth;
     state->stack_depth += total_output_array_size;
     STACK_CORRECTION(total_output_array_size);
@@ -544,12 +545,15 @@ psyco_call_psyco(CompilerState *state, CodeBufferObject *codebuf,
         PUSH_CC();
     }
 
-    /* PUSH RTs with reg set */
+    /* PUSH RTs with reg set, where the call's record finds them */
+    RegisterCopies copies;
     for (i = 0; i < REG_TOTAL; i++) {
         Value *content = REG_NUMBER(state, i);
+        copies.at[i] = RUNTIME_STACK_NONE;
         if (content != NULL) {
             PUSH_R(i);
             psyco_inc_stackdepth(state);
+            copies.at[i] = state->stack_depth;
         }
     }
 
@@ -581,8 +585,8 @@ psyco_call_psyco(CompilerState *state, CodeBufferObject *codebuf,
     state->stack_depth += stack_correction;
 
     CALL_I(codebuf->codestart);
-    code = write_call_record(state, code,
-                             STACK_DEPTH_SINCE_CALL() - (int)sizeof(long));
+    code = write_call_record(
+        state, code, STACK_DEPTH_SINCE_CALL() - (int)sizeof(long), &copies);
     /* psyco callees remove args :| */
     state->stack_depth = initial_stack_depth;
     /* remove stack correction */
