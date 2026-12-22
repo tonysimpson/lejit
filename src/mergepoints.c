@@ -225,11 +225,11 @@ not_ok:
 PyObject *
 psyco_get_merge_points(PyCodeObject *co, int module)
 {
-    EntryPoint *entry_point = get_entry_point(co);
-    if (entry_point->merge_points == NULL) {
-        entry_point->merge_points = _build_merge_points(co, module);
+    CodeRecord *code_record = get_code_record(co);
+    if (code_record->merge_points == NULL) {
+        code_record->merge_points = _build_merge_points(co, module);
     }
-    return entry_point->merge_points;
+    return code_record->merge_points;
 }
 
 MergePoint *

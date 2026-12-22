@@ -91,7 +91,7 @@ LeCode_CanRun(PyThreadState *tstate, PyCodeObject *co)
 
 PyObject *
 LeFunction_Run(PyThreadState *tstate, PyFunctionObject *func,
-               CodeBufferObject *entry, PyObject *const *args, int count)
+               CodeBufferObject *codebuf, PyObject *const *args, int count)
 {
     PyCodeObject *co = (PyCodeObject *)func->func_code;
     _PyInterpreterFrame *frame =
@@ -107,7 +107,7 @@ LeFunction_Run(PyThreadState *tstate, PyFunctionObject *func,
     for (int i = 0; i < count; i++) {
         frame->localsplus[i] = PyStackRef_FromPyObjectNew(args[i]);
     }
-    return LeCode_Run(tstate, entry, frame);
+    return LeCode_Run(tstate, codebuf, frame);
 }
 
 static PyObject *
@@ -121,9 +121,11 @@ LeEval_EvalFrame(PyThreadState *tstate, _PyInterpreterFrame *frame,
     if ((co->co_flags & CO_OPTIMIZED) && !throwflag &&
         PyDict_CheckExact(frame->f_globals) &&
         PyDict_CheckExact(frame->f_builtins) && LeCode_CanRun(tstate, co)) {
-        Entry *entry = get_entry(co, frame->f_globals, frame->f_builtins);
-        if (entry != NULL && compile_entry(co, entry) != NULL) {
-            return LeCode_Run(tstate, entry->codebuf, frame);
+        EntryPoint *entry_point =
+            get_entry_point(co, frame->f_globals, frame->f_builtins);
+        if (entry_point != NULL &&
+            compile_entry_point(co, entry_point) != NULL) {
+            return LeCode_Run(tstate, entry_point->codebuf, frame);
         }
     }
     return original_eval_frame(tstate, frame, throwflag);

@@ -14,11 +14,11 @@
 bool LeCode_CanRun(PyThreadState *tstate, PyCodeObject *co);
 
 /* Calls 'func' with its 'count' positional arguments by its compiled code
-   'entry', in a frame of its own, as ceval would call it. The caller has
+   'codebuf', in a frame of its own, as ceval would call it. The caller has
    checked that the code can run, and takes the arguments in the order of
    the function's parameters. */
 PyObject *LeFunction_Run(PyThreadState *tstate, PyFunctionObject *func,
-                         CodeBufferObject *entry, PyObject *const *args,
+                         CodeBufferObject *codebuf, PyObject *const *args,
                          int count);
 
 #endif /* _EVAL_HOOK_H */

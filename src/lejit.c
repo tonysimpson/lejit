@@ -150,16 +150,18 @@ const static char MODULE_NAME[] = "lejit";
 static PyObject *
 is_compiled(PyObject *self, PyObject *function)
 {
-    Entry *entry;
+    EntryPoint *entry_point;
     if (!PyFunction_Check(function)) {
         PyErr_SetString(PyExc_TypeError,
                         "is_compiled() needs a Python function");
         return NULL;
     }
-    entry = find_entry((PyCodeObject *)PyFunction_GET_CODE(function),
-                       PyFunction_GET_GLOBALS(function),
-                       ((PyFunctionObject *)function)->func_builtins);
-    return PyBool_FromLong(entry != NULL && entry->codebuf != NULL);
+    entry_point =
+        find_entry_point((PyCodeObject *)PyFunction_GET_CODE(function),
+                         PyFunction_GET_GLOBALS(function),
+                         ((PyFunctionObject *)function)->func_builtins);
+    return PyBool_FromLong(entry_point != NULL &&
+                           entry_point->codebuf != NULL);
 }
 
 static PyMethodDef module_methods[] = {

@@ -1050,12 +1050,12 @@ call_at_run_time(CompilerState *state, ValueArray *stack, int count,
 
 /* A call site of a Python function known while compiling. The function is
    held by the code that loaded it, and the code object here by the site, so
-   that its entry stays while the site does. */
+   that its entry point stays while the site does. */
 typedef struct {
     PyFunctionObject *function;
     PyCodeObject *code; /* the function's code when the site was compiled */
-    Entry *entry;       /* for the function's globals and builtins */
-    int position;       /* of the CALL, in the bytecode */
+    EntryPoint *entry_point; /* for the function's globals and builtins */
+    int position;            /* of the CALL, in the bytecode */
 } DirectCallSite;
 
 /* CALL of the function of 'site' with its 'count' positional parameters,
@@ -1076,9 +1076,9 @@ cimpl_call_compiled(PyThreadState *tstate, DirectCallSite *site,
         _PyFrame_GetBytecode(frame) + site->position / CODE_UNIT;
     if (function->func_code == (PyObject *)site->code &&
         LeCode_CanRun(tstate, site->code)) {
-        CodeBufferObject *codebuf = site->entry->codebuf;
+        CodeBufferObject *codebuf = site->entry_point->codebuf;
         if (codebuf == NULL) {
-            codebuf = compile_entry(site->code, site->entry);
+            codebuf = compile_entry_point(site->code, site->entry_point);
         }
         if (codebuf != NULL) {
             return LeFunction_Run(tstate, function, codebuf, stack + 2, count);
@@ -1097,7 +1097,7 @@ call_compiled(CompilerState *state, ValueArray *stack, int count)
     Value *callable = stack->items[0];
     PyFunctionObject *function;
     PyCodeObject *co;
-    Entry *entry;
+    EntryPoint *entry_point;
     DirectCallSite *site;
     ValueArray *locals;
     Value *tstate;
@@ -1120,8 +1120,9 @@ call_compiled(CompilerState *state, ValueArray *stack, int count)
         !PyDict_CheckExact(function->func_builtins)) {
         return NULL;
     }
-    entry = get_entry(co, function->func_globals, function->func_builtins);
-    if (entry == NULL) {
+    entry_point =
+        get_entry_point(co, function->func_globals, function->func_builtins);
+    if (entry_point == NULL) {
         return NULL;
     }
     site = PyMem_Calloc(1, sizeof(DirectCallSite));
@@ -1130,7 +1131,7 @@ call_compiled(CompilerState *state, ValueArray *stack, int count)
     }
     site->function = function;
     site->code = (PyCodeObject *)Py_NewRef(co);
-    site->entry = entry;
+    site->entry_point = entry_point;
     site->position = state->frame.next_instr;
     locals = frame_locals(state);
     tstate = thread_state(state);
