@@ -207,6 +207,20 @@ for i in range(20):
 """)
 
 
+def test_compiled_code_goes_with_its_globals():
+    # code compiled for globals that are freed isn't used for new globals
+    # that reuse their memory: a function made in them hasn't been compiled
+    check("""
+import types
+
+for i in range(20):
+    read = types.FunctionType(read_limit.__code__, {"limit": i})
+    assert not lejit.is_compiled(read)
+    assert read() == i and lejit.is_compiled(read)
+    del read
+""")
+
+
 def test_not_leaked():
     # each read takes a reference and gives it back: only the compiled
     # code's own reference stays

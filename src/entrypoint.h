@@ -7,12 +7,16 @@
 
 #include "psyco.h"
 
+struct EntryPoint;
+
 /* The code compiled for one code object with one set of globals and
-   builtins. It stays while the code object does, so call sites can keep a
-   pointer to it. */
+   builtins. It stays while the code object and both dicts do, so call
+   sites can keep a pointer to it: their function holds its code and its
+   globals and builtins. */
 typedef struct Entry {
-    PyObject *globals;  /* borrowed */
-    PyObject *builtins; /* borrowed */
+    struct EntryPoint *entry_point; /* the one it is in */
+    PyObject *globals;              /* borrowed */
+    PyObject *builtins;             /* borrowed */
     /* the compiled code, NULL if not compiled yet */
     CodeBufferObject *codebuf;
     /* set while the code is compiled: compiling can run Python code, which
@@ -26,7 +30,7 @@ typedef struct Entry {
    object is freed. co_extra can't do that reliably: if another interpreter
    frees the code object, that interpreter's cleanup functions are called
    instead of ours. */
-typedef struct {
+typedef struct EntryPoint {
     PyWeakReference weakref;
     PyObject *merge_points; /* see mergepoints.h, NULL if not looked for yet */
     Entry *entries;         /* one for each globals and builtins it ran with */
@@ -44,7 +48,7 @@ Entry *find_entry(PyCodeObject *co, PyObject *globals, PyObject *builtins);
 
 /* The entry of 'co', a function's code, for these globals and builtins,
    both exact dicts, made if there isn't one. NULL if LeJIT can't compile
-   'co'. */
+   'co', or can't watch the dicts to know when they are freed. */
 Entry *get_entry(PyCodeObject *co, PyObject *globals, PyObject *builtins);
 
 /* The compiled code of 'entry', an entry of 'co', compiled now if it isn't

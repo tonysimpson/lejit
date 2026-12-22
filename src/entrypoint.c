@@ -10,17 +10,117 @@ static PyTypeObject EntryPoint_Type = {
     .tp_flags = Py_TPFLAGS_DEFAULT,
 };
 
-/* Python calls this when the code object is freed.
-   We don't free the compiled code yet. */
+/* An entry goes when its code object or either of its dicts is freed: a
+   new dict can have the memory of a freed one. The watcher's id, once
+   added, or -1 if it couldn't be; and the entries of each dict it watches,
+   {id(dict): {id(entry), ...}}. */
+static int watcher_id = -1;
+static PyObject *entries_of_dicts;
+
+/* takes 'entry' out of the entries of 'dict' */
+static void
+unwatch(PyObject *dict, Entry *entry)
+{
+    PyObject *id = PyLong_FromVoidPtr(dict);
+    PyObject *entries =
+        id == NULL ? NULL : PyDict_GetItemWithError(entries_of_dicts, id);
+    PyObject *entry_id = PyLong_FromVoidPtr(entry);
+    if (entries != NULL && entry_id != NULL) {
+        PySet_Discard(entries, entry_id);
+    }
+    PyErr_Clear();
+    Py_XDECREF(id);
+    Py_XDECREF(entry_id);
+}
+
+/* adds 'entry' to the entries of 'dict', which is watched: -1 with an
+   exception set if it can't be */
+static int
+watch(PyObject *dict, Entry *entry)
+{
+    PyObject *id, *entries, *entry_id;
+    int added;
+    if (watcher_id < 0) {
+        PyErr_SetString(PyExc_RuntimeError, "no dict watcher");
+        return -1;
+    }
+    id = PyLong_FromVoidPtr(dict);
+    if (id == NULL) {
+        return -1;
+    }
+    entries = PyDict_GetItemWithError(entries_of_dicts, id);
+    if (entries == NULL) {
+        int stored;
+        if (PyErr_Occurred() || PyDict_Watch(watcher_id, dict) < 0 ||
+            (entries = PySet_New(NULL)) == NULL) {
+            Py_DECREF(id);
+            return -1;
+        }
+        PyObject_GC_UnTrack(entries); /* it holds only ints */
+        stored = PyDict_SetItem(entries_of_dicts, id, entries);
+        Py_DECREF(entries);
+        if (stored < 0) {
+            Py_DECREF(id);
+            return -1;
+        }
+    }
+    Py_DECREF(id);
+    entry_id = PyLong_FromVoidPtr(entry);
+    added = entry_id == NULL ? -1 : PySet_Add(entries, entry_id);
+    Py_XDECREF(entry_id);
+    return added;
+}
+
+/* takes 'entry' out of its entry point and its dicts' entries, and frees
+   it. Its compiled code isn't freed yet. */
+static void
+remove_entry(Entry *entry)
+{
+    Entry **link = &entry->entry_point->entries;
+    while (*link != entry) {
+        link = &(*link)->next;
+    }
+    *link = entry->next;
+    unwatch(entry->globals, entry);
+    unwatch(entry->builtins, entry);
+    PyMem_Free(entry);
+}
+
+/* Python calls this before each change to a dict we watch */
+static int
+dict_changed(PyDict_WatchEvent event, PyObject *dict, PyObject *key,
+             PyObject *new_value)
+{
+    PyObject *raised, *id, *entries;
+    if (event != PyDict_EVENT_DEALLOCATED) {
+        return 0;
+    }
+    raised = PyErr_GetRaisedException();
+    id = PyLong_FromVoidPtr(dict);
+    entries =
+        id == NULL ? NULL : PyDict_GetItemWithError(entries_of_dicts, id);
+    if (entries != NULL) {
+        /* a list, as removing them changes the set */
+        PyObject *ids = PySequence_List(entries);
+        for (Py_ssize_t i = 0; ids != NULL && i < PyList_GET_SIZE(ids); i++) {
+            remove_entry(PyLong_AsVoidPtr(PyList_GET_ITEM(ids, i)));
+        }
+        Py_XDECREF(ids);
+        PyDict_DelItem(entries_of_dicts, id);
+    }
+    Py_XDECREF(id);
+    PyErr_Clear();
+    PyErr_SetRaisedException(raised);
+    return 0;
+}
+
+/* Python calls this when the code object is freed */
 static PyObject *
 code_freed(PyObject *self, PyObject *weakref)
 {
     EntryPoint *entry_point = (EntryPoint *)weakref;
-    Entry *entry = entry_point->entries;
-    while (entry != NULL) {
-        Entry *next = entry->next;
-        PyMem_Free(entry);
-        entry = next;
+    while (entry_point->entries != NULL) {
+        remove_entry(entry_point->entries);
     }
     Py_CLEAR(entry_point->merge_points);
     Py_DECREF(entry_point);
@@ -35,6 +135,13 @@ entrypoint_init(void)
 {
     PyType_Ready(&EntryPoint_Type);
     code_freed_callback = PyCFunction_New(&code_freed_method, NULL);
+    entries_of_dicts = PyDict_New();
+    if (entries_of_dicts != NULL) {
+        PyObject_GC_UnTrack(
+            entries_of_dicts); /* it holds only ints and sets of them */
+        watcher_id = PyDict_AddWatcher(dict_changed);
+    }
+    PyErr_Clear();
 }
 
 static EntryPoint *
@@ -95,10 +202,16 @@ get_entry(PyCodeObject *co, PyObject *globals, PyObject *builtins)
         if (entry == NULL) {
             OUT_OF_MEMORY();
         }
+        entry->entry_point = entry_point;
         entry->globals = globals;
         entry->builtins = builtins;
         entry->next = entry_point->entries;
         entry_point->entries = entry;
+        if (watch(globals, entry) < 0 || watch(builtins, entry) < 0) {
+            PyErr_Clear();
+            remove_entry(entry);
+            return NULL;
+        }
     }
     return entry;
 }
