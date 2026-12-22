@@ -8,6 +8,7 @@
 #include "../Python/pycheader.h"
 #include "../psyco.h"
 #include "iwalk.h"
+#include <string.h>
 #define MACHINE_CODE_FORMAT "86x64"
 /* XXX hack remove float support - add back by fixing
    c/Object/pfloatobject.* */
@@ -271,7 +272,7 @@ typedef enum {
                     __FILE__, __LINE__);                                      \
         }                                                                     \
         if (!ONLY_UPDATING) {                                                 \
-            *(int16_t *)code = (int16_t)immed;                                \
+            memcpy(code, &(int16_t){(int16_t)(immed)}, sizeof(int16_t));      \
         }                                                                     \
         code += sizeof(int16_t);                                              \
     } while (0)
@@ -282,14 +283,14 @@ typedef enum {
                     __FILE__, __LINE__);                                      \
         }                                                                     \
         if (!ONLY_UPDATING) {                                                 \
-            *(int32_t *)code = (int32_t)immed;                                \
+            memcpy(code, &(int32_t){(int32_t)(immed)}, sizeof(int32_t));      \
         }                                                                     \
         code += sizeof(int32_t);                                              \
     } while (0)
 #define WRITE_64BIT(immed)                                                    \
     do {                                                                      \
         if (!ONLY_UPDATING) {                                                 \
-            *(int64_t *)code = (int64_t)(immed);                              \
+            memcpy(code, &(int64_t){(int64_t)(immed)}, sizeof(int64_t));      \
         }                                                                     \
         code += sizeof(int64_t);                                              \
     } while (0)
@@ -300,17 +301,17 @@ typedef enum {
     } while (0)
 #define UPDATABLE_WRITE_16BIT(immed)                                          \
     do {                                                                      \
-        *(int16_t *)code = (int16_t)immed;                                    \
+        memcpy(code, &(int16_t){(int16_t)(immed)}, sizeof(int16_t));          \
         code += sizeof(int16_t);                                              \
     } while (0)
 #define UPDATABLE_WRITE_32BIT(immed)                                          \
     do {                                                                      \
-        *(int32_t *)code = (int32_t)immed;                                    \
+        memcpy(code, &(int32_t){(int32_t)(immed)}, sizeof(int32_t));          \
         code += sizeof(int32_t);                                              \
     } while (0)
 #define UPDATABLE_WRITE_64BIT(immed)                                          \
     do {                                                                      \
-        *(int64_t *)code = (int64_t)immed;                                    \
+        memcpy(code, &(int64_t){(int64_t)(immed)}, sizeof(int64_t));          \
         code += sizeof(int64_t);                                              \
     } while (0)
 #define WRITE_1(b1)                                                           \
@@ -1485,13 +1486,23 @@ MachineCode *psyco_compute_cc(CompilerState *state, MachineCode *code,
     do {                                                                      \
         le_trace_jump((MachineCode *)(code), (MachineCode *)(addr));          \
         *code++ = 0xE9; /* JMP rel32 */                                       \
-        *(int32_t *)(code) = (addr) - (code + 4);                             \
+        memcpy(code, &(int32_t){(int32_t)((addr) - (code + 4))},              \
+               sizeof(int32_t));                                              \
         code += 4;                                                            \
     } while (0)
 
+/* the int32 at 'at', which needn't be aligned */
+static inline int32_t
+read_int32(const MachineCode *at)
+{
+    int32_t value;
+    memcpy(&value, at, sizeof(value));
+    return value;
+}
+
 #define IS_A_JUMP(code, targetaddr)                                           \
     (code[0] == (MachineCode)0xE9 &&                                          \
-     (targetaddr = code + 5 + *(int32_t *)(code + 1), 1))
+     (targetaddr = code + 5 + read_int32(code + 1), 1))
 
 #define IS_A_SINGLE_JUMP(code, codeend, targetaddr)                           \
     ((codeend) - (code) == SIZE_OF_FAR_JUMP && IS_A_JUMP(code, targetaddr))
@@ -1501,7 +1512,8 @@ MachineCode *psyco_compute_cc(CompilerState *state, MachineCode *code,
         CAPTURE_CODE_LOCATION                                                 \
         *code++ = 0x0F;                                                       \
         *code++ = 0x80 | (MachineCode)(condition);                            \
-        *(int32_t *)(code) = (addr) - (code + 4);                             \
+        memcpy(code, &(int32_t){(int32_t)((addr) - (code + 4))},              \
+               sizeof(int32_t));                                              \
         code += 4;                                                            \
         le_trace_jump_cond((MachineCode *)(location), (MachineCode *)(code),  \
                            (MachineCode *)(addr));                            \
@@ -1512,7 +1524,8 @@ MachineCode *psyco_compute_cc(CompilerState *state, MachineCode *code,
         le_trace_jump_cond_update((MachineCode *)(code - 6),                  \
                                   (MachineCode *)(code),                      \
                                   (MachineCode *)(addr));                     \
-        *(int32_t *)(code - 4) = (addr) - code;                               \
+        memcpy(code - 4, &(int32_t){(int32_t)((addr) - code)},                \
+               sizeof(int32_t));                                              \
     } while (0)
 
 #define SIZE_OF_FAR_JUMP 5
