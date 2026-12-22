@@ -1061,33 +1061,48 @@ typedef struct {
     int position;            /* of the CALL, in the bytecode */
 } DirectCallSite;
 
+/* The call of cimpl_call_compiled when the compiled code of 'site' isn't
+   there to call: the first call, which compiles it, or the callee can't run
+   compiled code now. Kept out of the hot path. */
+static Py_NO_INLINE PyObject *
+call_compiled_slowly(PyThreadState *tstate, DirectCallSite *site,
+                     PyObject **stack, int count)
+{
+    if (site->function->func_code == (PyObject *)site->code &&
+        can_run_compiled(tstate, site->code)) {
+        CodeBufferObject *codebuf =
+            compile_entry_point(site->code, site->entry_point);
+        if (codebuf != NULL) {
+            return LeFunction_Run(tstate, site->function, codebuf, stack + 2,
+                                  count);
+        }
+    }
+    return vectorcall(stack, count, NULL);
+}
+
 /* CALL of the function of 'site' with its 'count' positional parameters,
    where 'stack' holds it, NULL and the arguments. While its code is the
    same, its compiled code is called directly in a frame of its own, without
-   vectorcall and the eval hook; the first call compiles it. Otherwise the
-   call is made as any other. The frame is at the call with its locals, as
-   in cimpl_call. */
+   vectorcall and the eval hook. No compiled code to call sends the call to
+   call_compiled_slowly. The frame is at the call with its locals, as in
+   cimpl_call. */
 static PyObject *
 cimpl_call_compiled(PyThreadState *tstate, DirectCallSite *site,
                     PyObject **stack, int count, PyObject **locals,
                     int local_count)
 {
     _PyInterpreterFrame *frame = tstate->current_frame;
-    PyFunctionObject *function = site->function;
+    CodeBufferObject *codebuf = site->entry_point->codebuf;
     store_locals(frame, locals, local_count);
     frame->instr_ptr =
         _PyFrame_GetBytecode(frame) + site->position / CODE_UNIT;
-    if (function->func_code == (PyObject *)site->code &&
+    if (codebuf != NULL &&
+        site->function->func_code == (PyObject *)site->code &&
         can_run_compiled(tstate, site->code)) {
-        CodeBufferObject *codebuf = site->entry_point->codebuf;
-        if (codebuf == NULL) {
-            codebuf = compile_entry_point(site->code, site->entry_point);
-        }
-        if (codebuf != NULL) {
-            return LeFunction_Run(tstate, function, codebuf, stack + 2, count);
-        }
+        return LeFunction_Run(tstate, site->function, codebuf, stack + 2,
+                              count);
     }
-    return vectorcall(stack, count, NULL);
+    return call_compiled_slowly(tstate, site, stack, count);
 }
 
 /* A call with no keywords and no self of a Python function known while
