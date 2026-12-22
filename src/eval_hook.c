@@ -56,37 +56,74 @@ has_tools(uint8_t *tools)
     return false;
 }
 
-/* The monitoring version at which no tool was on for all code. CPython
-   changes the version whenever such a tool is turned on or off, and keeps
-   it in each thread's eval_breaker. It starts as no version: versions have
-   the event bits clear. */
-static uintptr_t version_with_no_tools = _PY_EVAL_EVENTS_MASK;
+/* A value eval_breaker never has. While quiet_eval_breaker is this, every
+   call takes the slow check: at the start, and once Python shuts down. */
+#define NO_QUIET_EVAL_BREAKER UINTPTR_MAX
+
+/* What a thread's eval_breaker holds when compiled code can run: nothing
+   waiting, and no tool on for all code.
+
+   eval_breaker holds two things. Its low bits are events waiting, such as
+   a signal. The rest is the monitoring version, which CPython changes when
+   a tool for all code is turned on or off. So if eval_breaker equals this,
+   nothing is waiting, and no tool has been turned on since we last looked. */
+static uintptr_t quiet_eval_breaker = NO_QUIET_EVAL_BREAKER;
+
+/* Set when Python starts to shut down, earlier than Py_IsFinalizing() */
+static bool shutting_down;
+
+/* Python calls this when it starts to shut down */
+static void
+python_shuts_down(void *unused)
+{
+    shutting_down = true;
+    quiet_eval_breaker = NO_QUIET_EVAL_BREAKER;
+}
 
 /* Is a debugger, profiler or coverage tool watching this code? Compiled code
    doesn't tell them anything, so Python has to run it */
 static bool
 is_monitored(PyThreadState *tstate, PyCodeObject *co)
 {
-    uintptr_t version = tstate->eval_breaker & ~_PY_EVAL_EVENTS_MASK;
-    if (version != version_with_no_tools) {
+    uintptr_t version =
+        _Py_atomic_load_uintptr_relaxed(&tstate->eval_breaker) &
+        ~_PY_EVAL_EVENTS_MASK;
+    if (version != quiet_eval_breaker) {
         if (has_tools(tstate->interp->monitors.tools)) {
             return true;
         }
-        version_with_no_tools = version;
+        quiet_eval_breaker = version;
     }
     /* tools for one code object don't change the version */
     return co->_co_monitoring != NULL &&
            has_tools(co->_co_monitoring->local_monitors.tools);
 }
 
+/* The full check, for when the quick one in can_run_compiled fails */
+static Py_NO_INLINE bool
+can_run_compiled_slowly(PyThreadState *tstate, PyCodeObject *co)
+{
+    /* Python can still call functions while it shuts down */
+    if (shutting_down || Py_IsFinalizing()) {
+        return false;
+    }
+    /* Python runs a waiting signal handler inside the frame */
+    return !(_Py_atomic_load_uintptr_relaxed(&tstate->eval_breaker) &
+             _PY_EVAL_EVENTS_MASK) &&
+           !is_monitored(tstate, co);
+}
+
+/* The quick check: nothing has changed since all was last clear, and this
+   code has never had a tool of its own */
 bool
 can_run_compiled(PyThreadState *tstate, PyCodeObject *co)
 {
-    /* If a signal handler is waiting to run, Python runs it inside the
-       frame. Python can still call functions while it shuts down, after it
-       has freed our module. */
-    return !(tstate->eval_breaker & _PY_EVAL_EVENTS_MASK) &&
-           !is_monitored(tstate, co) && !Py_IsFinalizing();
+    uintptr_t eval_breaker =
+        _Py_atomic_load_uintptr_relaxed(&tstate->eval_breaker);
+    if (eval_breaker == quiet_eval_breaker && co->_co_monitoring == NULL) {
+        return true;
+    }
+    return can_run_compiled_slowly(tstate, co);
 }
 
 PyObject *
@@ -136,6 +173,9 @@ le_eval_hook_init(void)
 {
     PyInterpreterState *interp = PyInterpreterState_Get();
     if (original_eval_frame == NULL) {
+        if (PyUnstable_AtExit(interp, python_shuts_down, NULL) < 0) {
+            return -1;
+        }
         original_eval_frame = _PyInterpreterState_GetEvalFrameFunc(interp);
         _PyInterpreterState_SetEvalFrameFunc(interp, LeEval_EvalFrame);
     }
