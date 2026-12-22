@@ -78,7 +78,7 @@ walk_init(void)
 static PyCodeObject *
 running_code(CompilerState *state)
 {
-    if (state->frame.is_inlining && INLINE_STATE() != NULL) {
+    if (is_inlining(state) && INLINE_STATE() != NULL) {
         Value *code = INLINE_STATE()->array->items[INLINE_CODE_INDEX];
         return (PyCodeObject *)CompileTime_Get(code->source)->value;
     }
@@ -143,7 +143,7 @@ local_place(CompilerState *state, Value *local, const RegisterCopies *copies)
 static int
 position(CompilerState *state)
 {
-    if (state->frame.co == NULL || state->frame.is_inlining) {
+    if (state->frame.co == NULL || is_inlining(state)) {
         return -1;
     }
     return state->frame.next_instr & ~NEXT_INSTR_POP;
@@ -155,7 +155,7 @@ static LocalPlace *
 local_places(CompilerState *state, const RegisterCopies *copies)
 {
     int count = local_count(state);
-    if (count == 0 || state->frame.is_inlining) {
+    if (count == 0 || is_inlining(state)) {
         return NULL;
     }
     LocalPlace *places = PyMem_Malloc(count * sizeof(LocalPlace));

@@ -472,7 +472,7 @@ PsycoTraceBack_Here(CompilerState *state, int lasti)
     if (!raise_virtual_exception(state)) {
         return;
     }
-    if (state->frame.is_inlining) {
+    if (is_inlining(state)) {
         /* inlined code has no frame of its own */
         psyco_generic_call(state, cimpl_add_traceback, CfNoReturnValue, "lvl",
                            (long)state->frame.co, GLOBALS(), (long)lasti);
@@ -637,7 +637,7 @@ catches_virtual_exception(CompilerState *state)
 {
     ExceptionHandler handler;
     PyObject *type;
-    if (state->frame.is_inlining || !is_virtual_exception(state->frame.val)) {
+    if (is_inlining(state) || !is_virtual_exception(state->frame.val)) {
         return false;
     }
     type = (PyObject *)CompileTime_Get(state->frame.exc->source)->value;
@@ -1038,7 +1038,7 @@ call_at_run_time(CompilerState *state, ValueArray *stack, int count,
     ValueArray *locals;
     Value *tstate;
     Value *result;
-    if (state->frame.is_inlining) {
+    if (is_inlining(state)) {
         return psyco_generic_call(state, cimpl_call_inlined,
                                   CfCommonNewRefPyObject, "ilv", stack,
                                   (long)count, kwnames);
@@ -1123,7 +1123,7 @@ call_compiled(CompilerState *state, ValueArray *stack, int count)
     ValueArray *locals;
     Value *tstate;
     Value *result;
-    if (state->frame.is_inlining || !is_compiletime(callable->source)) {
+    if (is_inlining(state) || !is_compiletime(callable->source)) {
         return NULL;
     }
     function = (PyFunctionObject *)CompileTime_Get(callable->source)->value;
@@ -1539,7 +1539,7 @@ exit_function(CompilerState *state)
     Value **locals_plus;
     Value **pp;
     Source retsource;
-    extra_assert(!state->frame.is_inlining);
+    extra_assert(!is_inlining(state));
 
     /* clear the stack and the locals */
     locals_plus = LOCALS_ARRAY;
@@ -1856,7 +1856,7 @@ psyco_pycompiler_mainloop(CompilerState *state)
 
             case RETURN_VALUE: {
                 Value *value;
-                if (!state->frame.is_inlining &&
+                if (!is_inlining(state) &&
                     runtime_condition_f(state, frame_object_exists(state))) {
                     ValueArray *locals = frame_locals(state);
                     bool stored =
@@ -2789,7 +2789,7 @@ psyco_pycompiler_mainloop(CompilerState *state)
                    frame is this code's */
                 ValueArray *locals =
                     locals_for_exception(state, state->frame.next_instr);
-                psyco_assert(!state->frame.is_inlining);
+                psyco_assert(!is_inlining(state));
                 if (instr.oparg) {
                     reraised_lasti_at = STACK_LEVEL() - instr.oparg - 1;
                     psyco_generic_call(state, cimpl_reraise_exception,
@@ -2824,7 +2824,7 @@ psyco_pycompiler_mainloop(CompilerState *state)
                 ValueArray *cells = ValueArray_New(instr.oparg);
                 /* inlined code has no frame of its own, and functions with
                    free variables aren't inlined */
-                psyco_assert(!state->frame.is_inlining);
+                psyco_assert(!is_inlining(state));
                 if (!psyco_generic_call(state, cimpl_copy_free_vars,
                                         CfCommonIntZeroOk, "lO",
                                         (long)instr.oparg, cells)) {
@@ -3022,7 +3022,7 @@ psyco_pycompiler_mainloop(CompilerState *state)
 
             /* state->frame.val->array contains the new sub-frame that we
                should now start to compile, inlined into the parent frame */
-            extra_assert(!state->frame.is_inlining);
+            extra_assert(!is_inlining(state));
             /* store state->values away */
             v = psyco_save_inline_state(state);
             /* copy state->frame.val->array to state->values */
@@ -3055,7 +3055,7 @@ psyco_pycompiler_mainloop(CompilerState *state)
         /* All exceptions raised inside an inlined frame are passed to the
            parent (neither exception handlers nor loops are allowed in
            inlinable code objects). */
-        if (state->frame.is_inlining) {
+        if (is_inlining(state)) {
             /* unwind the inlined frame by restoring the parent one */
             Value *v = INLINE_STATE();
             INLINE_STATE() = NULL;

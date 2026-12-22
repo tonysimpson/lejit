@@ -393,7 +393,7 @@ psyco_call_pyfunc(CompilerState *state, PyCodeObject *co, Value *vglobals,
     }
 
     /* try to inline the call */
-    if (!state->frame.is_inlining &&
+    if (!is_inlining(state) &&
         (psyco_mp_flags(fncall.merge_points) & MP_FLAGS_INLINABLE)) {
         /* inlining call */
         result = call_with_inline_frame(state, &fncall, recursion);

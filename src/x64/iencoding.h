@@ -1171,7 +1171,7 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
  * place
  */
 #define STACK_DEPTH_SINCE_CALL()                                              \
-    (state->frame.is_inlining                                                 \
+    (is_inlining(state)                                                       \
          ? (INLINE_STATE() == NULL                                            \
                 ? (RETURN_ADDRESS() == NULL                                   \
                        ? -1                                                   \

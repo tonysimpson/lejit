@@ -814,6 +814,13 @@ struct CompilerState_s {
                        /* variable-sized array! */
 };
 
+/* whether 'state' is compiling a call inlined in its caller */
+static inline bool
+is_inlining(CompilerState *state)
+{
+    return state->frame.is_inlining;
+}
+
 #define COMPILER_STATE_SIZE(arraycnt)                                         \
     offsetof(CompilerState, values) + offsetof(ValueArray, items) +           \
         (arraycnt) * sizeof(Value *)
