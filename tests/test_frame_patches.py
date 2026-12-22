@@ -5,6 +5,8 @@ import ctypes
 import inspect
 import subprocess
 import sys
+import threading
+import traceback
 import warnings
 
 import pytest
@@ -26,6 +28,10 @@ PATCHED = [
     "PyFrame_GetLocals",
     "PyFrame_GetVar",
     "PyFrame_GetVarString",
+    "PyEval_MergeCompilerFlags",
+    "_PyThread_CurrentFrames",
+    "_PyCoro_ComputeOrigin",
+    "PyTraceBack_Here",
 ]
 
 
@@ -128,3 +134,49 @@ def test_sys_getframe_gives_cpythons_answers():
         sys._getframe(10_000)
     with pytest.raises(TypeError):
         sys._getframe("one")
+
+
+def test_compile_takes_the_callers_future_flags():
+    script = (
+        "from __future__ import annotations\n"
+        "import lejit\n"
+        "exec(compile('def f(x: undefined): pass', 'here', 'exec'))\n"
+        "print(f.__annotations__)\n"
+    )
+    process = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=30
+    )
+    assert process.stdout == "{'x': 'undefined'}\n", process.stderr
+
+
+def test_current_frames_has_this_threads_frame():
+    assert sys._current_frames()[threading.get_ident()] is sys._getframe()
+
+
+def test_coroutine_origin():
+    async def coroutine():
+        pass
+
+    depth = sys.get_coroutine_origin_tracking_depth()
+    sys.set_coroutine_origin_tracking_depth(1)
+    try:
+        line = sys._getframe().f_lineno + 1
+        made = coroutine()
+    finally:
+        sys.set_coroutine_origin_tracking_depth(depth)
+    made.close()
+    assert made.cr_origin == ((__file__, line, "test_coroutine_origin"),)
+
+
+def test_traceback_has_a_line_for_each_frame():
+    def outer():
+        inner()
+
+    def inner():
+        raise ValueError
+
+    try:
+        outer()
+    except ValueError as error:
+        names = [entry.name for entry in traceback.extract_tb(error.__traceback__)]
+    assert names == ["test_traceback_has_a_line_for_each_frame", "outer", "inner"]

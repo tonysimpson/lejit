@@ -12,6 +12,9 @@
 #include <ipatch.h>
 #include <Python.h>
 #include <stdbool.h>
+#define Py_BUILD_CORE
+#include <internal/pycore_genobject.h> /* _PyCoro_ComputeOrigin */
+#undef Py_BUILD_CORE
 
 static PyFrameObject *(*cpython_eval_get_frame)(void);
 static PyFrameObject *(*cpython_thread_state_get_frame)(PyThreadState *);
@@ -26,6 +29,10 @@ static PyObject *(*cpython_frame_get_locals)(PyFrameObject *);
 static PyObject *(*cpython_frame_get_var)(PyFrameObject *, PyObject *);
 static PyObject *(*cpython_frame_get_var_string)(PyFrameObject *,
                                                  const char *);
+static int (*cpython_eval_merge_compiler_flags)(PyCompilerFlags *);
+static PyObject *(*cpython_thread_current_frames)(void);
+static PyObject *(*cpython_coro_compute_origin)(int, _PyInterpreterFrame *);
+static int (*cpython_traceback_here)(PyFrameObject *);
 
 static PyFrameObject *
 LeEval_GetFrame(void)
@@ -99,6 +106,30 @@ LeFrame_GetVarString(PyFrameObject *frame, const char *name)
     return cpython_frame_get_var_string(frame, name);
 }
 
+static int
+LeEval_MergeCompilerFlags(PyCompilerFlags *flags)
+{
+    return cpython_eval_merge_compiler_flags(flags);
+}
+
+static PyObject *
+LeThread_CurrentFrames(void)
+{
+    return cpython_thread_current_frames();
+}
+
+static PyObject *
+LeCoro_ComputeOrigin(int origin_depth, _PyInterpreterFrame *current_frame)
+{
+    return cpython_coro_compute_origin(origin_depth, current_frame);
+}
+
+static int
+LeTraceBack_Here(PyFrameObject *frame)
+{
+    return cpython_traceback_here(frame);
+}
+
 typedef struct {
     void *cpython;
     void *ours;
@@ -131,6 +162,17 @@ static const FramePatch frame_patches[] = {
     {PyFrame_GetVar, LeFrame_GetVar, (void **)&cpython_frame_get_var},
     {PyFrame_GetVarString, LeFrame_GetVarString,
      (void **)&cpython_frame_get_var_string},
+    /* compile(), exec() and eval() take the caller's __future__ flags */
+    {PyEval_MergeCompilerFlags, LeEval_MergeCompilerFlags,
+     (void **)&cpython_eval_merge_compiler_flags},
+    /* sys._current_frames */
+    {_PyThread_CurrentFrames, LeThread_CurrentFrames,
+     (void **)&cpython_thread_current_frames},
+    /* cr_origin, when sys.set_coroutine_origin_tracking_depth is on */
+    {_PyCoro_ComputeOrigin, LeCoro_ComputeOrigin,
+     (void **)&cpython_coro_compute_origin},
+    /* An exception's traceback gets a line for each frame it leaves */
+    {PyTraceBack_Here, LeTraceBack_Here, (void **)&cpython_traceback_here},
     /* Not patched: PyFrame_FastToLocals, PyFrame_FastToLocalsWithError and
        PyFrame_LocalsToFast do nothing since 3.13, as f_locals is a proxy */
 };
