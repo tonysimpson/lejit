@@ -24,13 +24,18 @@
 /* Set to 0 to limit registers to RAX>RDI */
 
 #define REG_TOTAL 16
+/* Compiled code never changes rbp. The entry glue sets it once per run.
+   Three things rely on that:
+   - compiled code reads tstate through it (TSTATE_OFFSET);
+   - the glue resets rsp from it after the call;
+   - the walk finds each run's saved slots from it (iwalk.h). */
 typedef enum {
     REG_X64_RAX = 0,  /* reserved for return values */
     REG_X64_RCX = 1,  /* 4th ARG */
     REG_X64_RDX = 2,  /* 3rd ARG */
     REG_X64_RBX = 3,  /* CALLEE Saved */
     REG_X64_RSP = 4,  /* stack pointer */
-    REG_X64_RBP = 5,  /* frame pointer, compiled code never uses it */
+    REG_X64_RBP = 5,  /* the entry glue's frame base, never changed */
     REG_X64_RSI = 6,  /* 2nd ARG */
     REG_X64_RDI = 7,  /* 1st ARG */
     REG_X64_R8 = 8,   /* 5th ARG */
