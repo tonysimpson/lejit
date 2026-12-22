@@ -401,15 +401,18 @@ store_locals(_PyInterpreterFrame *frame, PyObject **locals, int count)
         return;
     }
     _PyStackRef old[count];
+    int changed = 0;
     /* all the new values are taken before the old ones are released, which
-       can run any code */
+       can run any code. A slot that holds its value already is left. */
     for (int i = 0; i < count; i++) {
-        old[i] = frame->localsplus[i];
-        frame->localsplus[i] = locals[i] == NULL
-                                   ? PyStackRef_NULL
-                                   : PyStackRef_FromPyObjectNew(locals[i]);
+        if (PyStackRef_AsPyObjectBorrow(frame->localsplus[i]) != locals[i]) {
+            old[changed++] = frame->localsplus[i];
+            frame->localsplus[i] = locals[i] == NULL
+                                       ? PyStackRef_NULL
+                                       : PyStackRef_FromPyObjectNew(locals[i]);
+        }
     }
-    for (int i = 0; i < count; i++) {
+    for (int i = 0; i < changed; i++) {
         PyStackRef_XCLOSE(old[i]);
     }
 }
