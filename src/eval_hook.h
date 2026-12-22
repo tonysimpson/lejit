@@ -5,7 +5,7 @@
 #ifndef _EVAL_HOOK_H
 #define _EVAL_HOOK_H
 
-#include "entrypoints.h"
+#include "entrypoint.h"
 #include "Python/pyframe.h"
 
 /* Whether compiled code of 'co' can run now, rather than ceval: no tool is

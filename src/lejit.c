@@ -1,7 +1,7 @@
 #include "Python/pycompiler.h"
 #include "codemanager.h"
 #include "dispatcher.h"
-#include "entrypoints.h"
+#include "entrypoint.h"
 #include "mergepoints.h"
 #include "psyco.h"
 #include "psyfunc.h"
@@ -150,16 +150,15 @@ const static char MODULE_NAME[] = "lejit";
 static PyObject *
 is_compiled(PyObject *self, PyObject *function)
 {
-    EntryPoints *entry_points;
+    EntryPoint *entry_point;
     if (!PyFunction_Check(function)) {
         PyErr_SetString(PyExc_TypeError,
                         "is_compiled() needs a Python function");
         return NULL;
     }
-    entry_points =
-        find_entry_points((PyCodeObject *)PyFunction_GET_CODE(function));
-    return PyBool_FromLong(entry_points != NULL &&
-                           entry_points->entry != NULL);
+    entry_point =
+        find_entry_point((PyCodeObject *)PyFunction_GET_CODE(function));
+    return PyBool_FromLong(entry_point != NULL && entry_point->entry != NULL);
 }
 
 static PyMethodDef module_methods[] = {

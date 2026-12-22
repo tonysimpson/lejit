@@ -1050,11 +1050,11 @@ call_at_run_time(CompilerState *state, ValueArray *stack, int count,
 
 /* A call site of a Python function known while compiling. The function is
    held by the code that loaded it, and the code object here by the site, so
-   that its entry points stay while the site does. */
+   that its entry point stays while the site does. */
 typedef struct {
     PyFunctionObject *function;
     PyCodeObject *code; /* the function's code when the site was compiled */
-    EntryPoints *entry_points;
+    EntryPoint *cached_entry_point;
     int position; /* of the CALL, in the bytecode */
 } DirectCallSite;
 
@@ -1071,16 +1071,16 @@ cimpl_call_compiled(PyThreadState *tstate, DirectCallSite *site,
 {
     _PyInterpreterFrame *frame = tstate->current_frame;
     PyFunctionObject *function = site->function;
-    EntryPoints *entry_points = site->entry_points;
+    EntryPoint *entry_point = site->cached_entry_point;
     store_locals(frame, locals, local_count);
     frame->instr_ptr =
         _PyFrame_GetBytecode(frame) + site->position / CODE_UNIT;
     if (function->func_code == (PyObject *)site->code &&
-        entry_points->entry != NULL &&
-        entry_points->globals == function->func_globals &&
-        entry_points->builtins == function->func_builtins &&
+        entry_point->entry != NULL &&
+        entry_point->globals == function->func_globals &&
+        entry_point->builtins == function->func_builtins &&
         LeCode_CanRun(tstate, site->code)) {
-        return LeFunction_Run(tstate, function, entry_points->entry, stack + 2,
+        return LeFunction_Run(tstate, function, entry_point->entry, stack + 2,
                               count);
     }
     return vectorcall(stack, count, NULL);
@@ -1118,7 +1118,7 @@ call_compiled(CompilerState *state, ValueArray *stack, int count)
     }
     site->function = function;
     site->code = (PyCodeObject *)Py_NewRef(co);
-    site->entry_points = get_entry_points(co);
+    site->cached_entry_point = get_entry_point(co);
     site->position = state->frame.next_instr;
     locals = frame_locals(state);
     tstate = thread_state(state);

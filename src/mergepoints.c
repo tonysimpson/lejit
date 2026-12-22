@@ -1,6 +1,6 @@
 #include "mergepoints.h"
 #include "bytecode.h"
-#include "entrypoints.h"
+#include "entrypoint.h"
 #include <Python.h>
 #include "vcompiler.h"
 
@@ -225,11 +225,11 @@ not_ok:
 PyObject *
 psyco_get_merge_points(PyCodeObject *co, int module)
 {
-    EntryPoints *entry_points = get_entry_points(co);
-    if (entry_points->merge_points == NULL) {
-        entry_points->merge_points = _build_merge_points(co, module);
+    EntryPoint *entry_point = get_entry_point(co);
+    if (entry_point->merge_points == NULL) {
+        entry_point->merge_points = _build_merge_points(co, module);
     }
-    return entry_points->merge_points;
+    return entry_point->merge_points;
 }
 
 MergePoint *

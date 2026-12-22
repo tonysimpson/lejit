@@ -2,8 +2,8 @@
 /***               Where to enter compiled code              ***/
 /***************************************************************/
 
-#ifndef _ENTRYPOINTS_H
-#define _ENTRYPOINTS_H
+#ifndef _ENTRYPOINT_H
+#define _ENTRYPOINT_H
 
 #include "psyco.h"
 
@@ -18,12 +18,12 @@ typedef struct {
     CodeBufferObject *entry; /* the compiled code, NULL if not compiled yet */
     PyObject *globals;       /* the globals it was compiled for, borrowed */
     PyObject *builtins;      /* and the builtins, borrowed */
-} EntryPoints;
+} EntryPoint;
 
-/* Returns NULL if there aren't any */
-EntryPoints *find_entry_points(PyCodeObject *co);
+/* Returns NULL if there isn't one */
+EntryPoint *find_entry_point(PyCodeObject *co);
 
-/* Makes them if there aren't any */
-EntryPoints *get_entry_points(PyCodeObject *co);
+/* Makes one if there isn't one */
+EntryPoint *get_entry_point(PyCodeObject *co);
 
-#endif /* _ENTRYPOINTS_H */
+#endif /* _ENTRYPOINT_H */
