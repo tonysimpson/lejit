@@ -20,7 +20,7 @@ RUN_TESTS = $(PY) -m pytest -q -rx tests
 .venv/.done: Makefile
 	echo "Creating .venv"
 	$(PYTHON) -m venv --clear .venv
-	$(PY) -m pip install -q --disable-pip-version-check setuptools pytest black clang-format==19.1.7
+	$(PY) -m pip install -q --disable-pip-version-check setuptools==84.2.1 pytest==9.2.0 black==26.12.0 clang-format==19.1.7
 	touch $@
 
 .PHONY: test
