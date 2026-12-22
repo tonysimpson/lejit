@@ -172,6 +172,9 @@ MachineCode *
 write_call_record(CompilerState *state, MachineCode *code,
                   int return_address_at, const RegisterCopies *copies)
 {
+    /* nothing is inlined yet (mergepoints.c): an inlined call's record
+       would need its caller's level too */
+    extra_assert(!is_inlining(state) || INLINE_STATE() == NULL);
     if (call_record_count == call_record_room) {
         int room = call_record_room ? 2 * call_record_room : 1024;
         CallRecord *grown =
