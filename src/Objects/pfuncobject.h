@@ -33,8 +33,7 @@
 
 Value *pfunction_call(CompilerState *state, Value *func, Value *arg,
                       Value *kw);
-Value *pfunction_simple_call(CompilerState *state, PyObject *f, Value *arg,
-                             bool allow_inline);
+Value *pfunction_simple_call(CompilerState *state, PyObject *f, Value *arg);
 
 /* A virtual function, made real when it is first used. Its attributes, set
    by SET_FUNCTION_ATTRIBUTE, start as NULL. */

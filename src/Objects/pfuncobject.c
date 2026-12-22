@@ -94,8 +94,7 @@ PsycoFunction_New(Value *code, Value *globals)
 /*** function objects meta-implementation                    ***/
 
 Value *
-pfunction_simple_call(CompilerState *state, PyObject *f, Value *arg,
-                      bool allow_inline)
+pfunction_simple_call(CompilerState *state, PyObject *f, Value *arg)
 {
     PyObject *glob;
     PyObject *defl;
@@ -103,7 +102,6 @@ pfunction_simple_call(CompilerState *state, PyObject *f, Value *arg,
     Value *fglobals;
     Value *fdefaults;
     Value *result;
-    int saved_inlining;
 
     /* XXX we capture the code object, so this breaks if someone
        changes the .func_code attribute of the function later */
@@ -125,13 +123,8 @@ pfunction_simple_call(CompilerState *state, PyObject *f, Value *arg,
             Value_New(CompileTime_NewSk(sk_new((long)defl, SkFlagPyObj)));
     }
 
-    saved_inlining = state->frame.is_inlining;
-    if (!allow_inline) {
-        state->frame.is_inlining = true;
-    }
     result = psyco_call_pyfunc(state, co, fglobals, fdefaults, arg,
                                state->frame.auto_recursion);
-    state->frame.is_inlining = saved_inlining;
     Value_Decref(fdefaults, state);
     Value_Decref(fglobals, state);
     return result;
@@ -154,7 +147,7 @@ pfunction_call(CompilerState *state, Value *func, Value *arg, Value *kw)
         PyObject *f;
         switch (psyco_pyobj_atcompiletime_mega(state, func, &f)) {
         case 1: /* promotion ok */
-            return pfunction_simple_call(state, f, arg, true);
+            return pfunction_simple_call(state, f, arg);
 
         case 0:            /* megamorphic site */
             goto fallback; /* XXX could do better */
