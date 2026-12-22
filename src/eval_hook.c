@@ -1,6 +1,5 @@
 #include "eval_hook.h"
 #include "codemanager.h"
-#include "mergepoints.h"
 
 static _PyFrameEvalFunction original_eval_frame = NULL;
 
@@ -111,8 +110,6 @@ LeFunction_Run(PyThreadState *tstate, PyFunctionObject *func,
     return LeCode_Run(tstate, entry, frame);
 }
 
-#define DEFAULT_RECURSION 10
-
 static PyObject *
 LeEval_EvalFrame(PyThreadState *tstate, _PyInterpreterFrame *frame,
                  int throwflag)
@@ -124,25 +121,9 @@ LeEval_EvalFrame(PyThreadState *tstate, _PyInterpreterFrame *frame,
     if ((co->co_flags & CO_OPTIMIZED) && !throwflag &&
         PyDict_CheckExact(frame->f_globals) &&
         PyDict_CheckExact(frame->f_builtins) && LeCode_CanRun(tstate, co)) {
-        EntryPoint *entry_point = get_entry_point(co);
-        PyObject *merge_points = entry_point->merge_points;
-        if (merge_points == NULL) {
-            merge_points = psyco_get_merge_points(co, 0);
-        }
-        if (merge_points != Py_None) {
-            if (entry_point->entry == NULL) {
-                CompilerState *state = CompilerState_FromCode(
-                    co, frame->f_globals, frame->f_builtins, merge_points,
-                    DEFAULT_RECURSION);
-                entry_point->globals = frame->f_globals;
-                entry_point->builtins = frame->f_builtins;
-                entry_point->entry =
-                    psyco_compile_code(state, CompilerState_Ready(state));
-            }
-            if (entry_point->globals == frame->f_globals &&
-                entry_point->builtins == frame->f_builtins) {
-                return LeCode_Run(tstate, entry_point->entry, frame);
-            }
+        Entry *entry = get_entry(co, frame->f_globals, frame->f_builtins);
+        if (entry != NULL && compile_entry(co, entry) != NULL) {
+            return LeCode_Run(tstate, entry->codebuf, frame);
         }
     }
     return original_eval_frame(tstate, frame, throwflag);

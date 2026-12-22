@@ -485,3 +485,58 @@ except ZeroDivisionError as error:
     assert run_script(script) == (
         "('outer', 'return inner(a) + 1') ('inner', 'return 1 // a')\n"
     )
+
+
+def test_function_called_while_it_is_compiled():
+    # Compiling can run Python code, here a key's __eq__ when the compiler
+    # looks a global up. That code calls the function being compiled, so
+    # it must not be compiled a second time inside the first.
+    script = """
+import lejit
+
+inner_calls = []
+armed = False
+
+class SameHashAsG:
+    def __hash__(self):
+        return hash("g")
+
+    def __eq__(self, other):
+        global armed
+        if armed:
+            armed = False
+            inner_calls.append(f(1))
+        return False
+
+globals()[SameHashAsG()] = None
+
+def g(a):
+    return a + 1
+
+def f(a):
+    return g(a)
+
+armed = True
+print(f(10), inner_calls, lejit.is_compiled(f))
+"""
+    assert run_script(script) == "11 [2] True\n"
+
+
+def test_direct_call_of_a_generator_function():
+    # calling it makes a generator, and runs none of its code yet
+    script = """
+import lejit
+
+def numbers(a):
+    yield a
+    yield a + 1
+
+def call(a):
+    return numbers(a)
+
+for _ in range(3):
+    made = call(1)
+assert lejit.is_compiled(call)
+print(type(made).__name__, list(made))
+"""
+    assert run_script(script) == "generator [1, 2]\n"

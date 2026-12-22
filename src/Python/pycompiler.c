@@ -1050,20 +1050,20 @@ call_at_run_time(CompilerState *state, ValueArray *stack, int count,
 
 /* A call site of a Python function known while compiling. The function is
    held by the code that loaded it, and the code object here by the site, so
-   that its entry point stays while the site does. */
+   that its entry stays while the site does. */
 typedef struct {
     PyFunctionObject *function;
     PyCodeObject *code; /* the function's code when the site was compiled */
-    EntryPoint *cached_entry_point;
-    int position; /* of the CALL, in the bytecode */
+    Entry *entry;       /* for the function's globals and builtins */
+    int position;       /* of the CALL, in the bytecode */
 } DirectCallSite;
 
 /* CALL of the function of 'site' with its 'count' positional parameters,
    where 'stack' holds it, NULL and the arguments. While its code is the
-   same, and compiled for its globals, the compiled code is called directly
-   in a frame of its own, without vectorcall and the eval hook. Otherwise the
-   call is made as any other, and the eval hook compiles the code if it can.
-   The frame is at the call with its locals, as in cimpl_call. */
+   same, its compiled code is called directly in a frame of its own, without
+   vectorcall and the eval hook; the first call compiles it. Otherwise the
+   call is made as any other. The frame is at the call with its locals, as
+   in cimpl_call. */
 static PyObject *
 cimpl_call_compiled(PyThreadState *tstate, DirectCallSite *site,
                     PyObject **stack, int count, PyObject **locals,
@@ -1071,31 +1071,33 @@ cimpl_call_compiled(PyThreadState *tstate, DirectCallSite *site,
 {
     _PyInterpreterFrame *frame = tstate->current_frame;
     PyFunctionObject *function = site->function;
-    EntryPoint *entry_point = site->cached_entry_point;
     store_locals(frame, locals, local_count);
     frame->instr_ptr =
         _PyFrame_GetBytecode(frame) + site->position / CODE_UNIT;
     if (function->func_code == (PyObject *)site->code &&
-        entry_point->entry != NULL &&
-        entry_point->globals == function->func_globals &&
-        entry_point->builtins == function->func_builtins &&
         LeCode_CanRun(tstate, site->code)) {
-        return LeFunction_Run(tstate, function, entry_point->entry, stack + 2,
-                              count);
+        CodeBufferObject *codebuf = site->entry->codebuf;
+        if (codebuf == NULL) {
+            codebuf = compile_entry(site->code, site->entry);
+        }
+        if (codebuf != NULL) {
+            return LeFunction_Run(tstate, function, codebuf, stack + 2, count);
+        }
     }
     return vectorcall(stack, count, NULL);
 }
 
 /* A call with no keywords and no self of a Python function known while
-   compiling, which takes exactly 'count' positional arguments: a direct
-   call (cimpl_call_compiled). Gives NULL with no exception set for any
-   other call. */
+   compiling, which takes exactly 'count' positional arguments, and whose
+   code LeJIT can compile: a direct call (cimpl_call_compiled). Gives NULL
+   with no exception set for any other call. */
 static Value *
 call_compiled(CompilerState *state, ValueArray *stack, int count)
 {
     Value *callable = stack->items[0];
     PyFunctionObject *function;
     PyCodeObject *co;
+    Entry *entry;
     DirectCallSite *site;
     ValueArray *locals;
     Value *tstate;
@@ -1108,8 +1110,18 @@ call_compiled(CompilerState *state, ValueArray *stack, int count)
         return NULL;
     }
     co = (PyCodeObject *)function->func_code;
+    /* a generator function or coroutine function makes an object when
+       called, rather than running its code */
     if (co->co_argcount != count || co->co_kwonlyargcount != 0 ||
-        (co->co_flags & (CO_VARARGS | CO_VARKEYWORDS))) {
+        (co->co_flags & (CO_VARARGS | CO_VARKEYWORDS | CO_GENERATOR |
+                         CO_COROUTINE | CO_ASYNC_GENERATOR)) ||
+        !(co->co_flags & CO_OPTIMIZED) ||
+        !PyDict_CheckExact(function->func_globals) ||
+        !PyDict_CheckExact(function->func_builtins)) {
+        return NULL;
+    }
+    entry = get_entry(co, function->func_globals, function->func_builtins);
+    if (entry == NULL) {
         return NULL;
     }
     site = PyMem_Calloc(1, sizeof(DirectCallSite));
@@ -1118,7 +1130,7 @@ call_compiled(CompilerState *state, ValueArray *stack, int count)
     }
     site->function = function;
     site->code = (PyCodeObject *)Py_NewRef(co);
-    site->cached_entry_point = get_entry_point(co);
+    site->entry = entry;
     site->position = state->frame.next_instr;
     locals = frame_locals(state);
     tstate = thread_state(state);
