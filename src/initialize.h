@@ -46,6 +46,7 @@ void psy_tupleobject_init(void);   /* Objects/ptupleobject.c */
 int le_eval_hook_init(void);       /* eval_hook.c */
 void codemanager_init();           /* codemanager.c */
 void entrypoint_init(void);        /* entrypoint.c */
+void framepatch_init(void);        /* framepatch.c */
 
 static inline void
 initialize_all_files(void)
@@ -69,6 +70,7 @@ initialize_all_files(void)
     codemanager_init();       /* codemanager.c */
     entrypoint_init();        /* entrypoint.c */
     le_eval_hook_init();      /* eval_hook.c */
+    framepatch_init();        /* framepatch.c */
 }
 
 #endif /* PSYCO_INITIALIZATION */
