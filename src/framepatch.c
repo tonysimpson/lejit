@@ -11,6 +11,7 @@
    CPython's function. */
 #include <ipatch.h>
 #include <Python.h>
+#include <stdbool.h>
 
 static PyFrameObject *(*cpython_eval_get_frame)(void);
 static PyFrameObject *(*cpython_thread_state_get_frame)(PyThreadState *);
@@ -134,6 +135,66 @@ static const FramePatch frame_patches[] = {
        PyFrame_LocalsToFast do nothing since 3.13, as f_locals is a proxy */
 };
 
+/* Functions CPython doesn't export are replaced one level up: in their
+   module, by a function of ours with the same name. */
+
+static PyObject *cpython_sys_getframe;
+
+static PyObject *
+LeSys_GetFrame(PyObject *module, PyObject *const *args, Py_ssize_t count)
+{
+    return PyObject_Vectorcall(cpython_sys_getframe, args, count, NULL);
+}
+
+static PyMethodDef sys_getframe = {
+    "_getframe", (PyCFunction)(void (*)(void))LeSys_GetFrame, METH_FASTCALL};
+
+typedef struct {
+    const char *module;
+    PyMethodDef *ours;
+    /* where to keep CPython's own function */
+    PyObject **original;
+} ModulePatch;
+
+static const ModulePatch module_patches[] = {
+    /* sys._getframe, which inspect.currentframe, logging, warnings and
+       traceback use */
+    {"sys", &sys_getframe, &cpython_sys_getframe},
+};
+
+/* Ours is bound as CPython's is, and takes its docstring, and with it the
+   signature that inspect reads. */
+static bool
+replace_in_module(const ModulePatch *patch)
+{
+    PyObject *module = PyImport_ImportModule(patch->module);
+    if (module == NULL) {
+        return false;
+    }
+    PyObject *original = PyObject_GetAttrString(module, patch->ours->ml_name);
+    if (original == NULL || !PyCFunction_Check(original)) {
+        Py_XDECREF(original);
+        Py_DECREF(module);
+        return false;
+    }
+    PyCFunctionObject *cpython = (PyCFunctionObject *)original;
+    patch->ours->ml_doc = cpython->m_ml->ml_doc;
+    PyObject *ours =
+        PyCFunction_NewEx(patch->ours, cpython->m_self, cpython->m_module);
+    bool replaced =
+        ours != NULL &&
+        PyObject_SetAttrString(module, patch->ours->ml_name, ours) == 0;
+    Py_XDECREF(ours);
+    Py_DECREF(module);
+    if (replaced) {
+        *patch->original = original; /* kept for good */
+    }
+    else {
+        Py_DECREF(original);
+    }
+    return replaced;
+}
+
 /* A patch that can't be made leaves CPython's function as it is. */
 void
 framepatch_init(void)
@@ -141,5 +202,10 @@ framepatch_init(void)
     for (size_t i = 0; i < Py_ARRAY_LENGTH(frame_patches); i++) {
         const FramePatch *patch = &frame_patches[i];
         *patch->original = patch_entry(patch->cpython, patch->ours);
+    }
+    for (size_t i = 0; i < Py_ARRAY_LENGTH(module_patches); i++) {
+        if (!replace_in_module(&module_patches[i])) {
+            PyErr_Clear();
+        }
     }
 }

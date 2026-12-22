@@ -2,6 +2,8 @@
 function still has to give CPython's own answer."""
 
 import ctypes
+import inspect
+import subprocess
 import sys
 import warnings
 
@@ -99,3 +101,30 @@ def test_warning_from_c_gets_the_line_it_was_raised_on():
         line = sys._getframe().f_lineno + 1
         warn(UserWarning, b"from C", 1)
     assert [(w.filename, w.lineno) for w in caught] == [(__file__, line)]
+
+
+def test_sys_getframe_is_replaced_when_lejit_is_imported():
+    script = (
+        "import sys; cpython = sys._getframe; import lejit; "
+        "print(sys._getframe is not cpython, sys._getframe.__self__ is sys)"
+    )
+    process = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=30
+    )
+    assert process.stdout == "True True\n", process.stderr
+
+
+def test_sys_getframe_gives_cpythons_answers():
+    def outer():
+        return inner()
+
+    def inner():
+        return [sys._getframe(depth).f_code.co_name for depth in range(3)]
+
+    assert sys._getframe().f_code.co_name == "test_sys_getframe_gives_cpythons_answers"
+    assert outer() == ["inner", "outer", "test_sys_getframe_gives_cpythons_answers"]
+    assert str(inspect.signature(sys._getframe)) == "(depth=0, /)"
+    with pytest.raises(ValueError, match="call stack is not deep enough"):
+        sys._getframe(10_000)
+    with pytest.raises(TypeError):
+        sys._getframe("one")
