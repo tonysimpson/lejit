@@ -58,61 +58,69 @@
 /* Calls the replacement whose address the stub pushed, keeping every
    register but rax.
 
-   Why keep them: callers in the same library may know which scratch
-   registers the original leaves alone, and keep values in them across the
-   call. The replacement is an ordinary C function and would change them.
+   Why keep them: a caller that calls the original directly may know
+   which scratch registers it leaves alone, and keep values in them across
+   the call. The replacement is an ordinary C function and would change
+   them.
+
+   When it matters: calls are direct in a libpython built with LTO or
+   -fno-semantic-interposition (python.org's optimised builds, Fedora's),
+   and in a Python built without --enable-shared. In a plain shared
+   libpython, like pyenv's default, every call goes through the PLT, so
+   no caller can count on any register and this protects nothing.
 
    This is here rather than in the stub so that unwinding finds it in a
    loaded object, with its frame described. The replacement's address is
    moved below the caller's saved rbp, so the frame-pointer chain goes from
    here straight to the caller. */
 extern const char patch_call[] __attribute__((visibility("hidden")));
-__asm__(".text\n"
-        ".p2align 4\n"
-        ".globl patch_call\n"
-        ".hidden patch_call\n"
-        ".type patch_call, @function\n"
-        "patch_call:\n"
-        ".cfi_startproc\n"
-        ".cfi_def_cfa %rsp, 16\n" /* the replacement's address on top */
-        "endbr64\n"
-        "push (%rsp)\n"
-        ".cfi_def_cfa_offset 24\n"
-        "mov %rbp, 8(%rsp)\n"
-        ".cfi_offset %rbp, -16\n"
-        "lea 8(%rsp), %rbp\n"
-        ".cfi_def_cfa %rbp, 16\n"
-        "push %rdi\n push %rsi\n push %rdx\n push %rcx\n"
-        "push %r8\n push %r9\n push %r10\n push %r11\n"
-        "and $-16, %rsp\n"
-        "sub $256, %rsp\n"
-        "movdqu %xmm0, 0(%rsp)\n movdqu %xmm1, 16(%rsp)\n"
-        "movdqu %xmm2, 32(%rsp)\n movdqu %xmm3, 48(%rsp)\n"
-        "movdqu %xmm4, 64(%rsp)\n movdqu %xmm5, 80(%rsp)\n"
-        "movdqu %xmm6, 96(%rsp)\n movdqu %xmm7, 112(%rsp)\n"
-        "movdqu %xmm8, 128(%rsp)\n movdqu %xmm9, 144(%rsp)\n"
-        "movdqu %xmm10, 160(%rsp)\n movdqu %xmm11, 176(%rsp)\n"
-        "movdqu %xmm12, 192(%rsp)\n movdqu %xmm13, 208(%rsp)\n"
-        "movdqu %xmm14, 224(%rsp)\n movdqu %xmm15, 240(%rsp)\n"
-        "call *-8(%rbp)\n"
-        "movdqu 0(%rsp), %xmm0\n movdqu 16(%rsp), %xmm1\n"
-        "movdqu 32(%rsp), %xmm2\n movdqu 48(%rsp), %xmm3\n"
-        "movdqu 64(%rsp), %xmm4\n movdqu 80(%rsp), %xmm5\n"
-        "movdqu 96(%rsp), %xmm6\n movdqu 112(%rsp), %xmm7\n"
-        "movdqu 128(%rsp), %xmm8\n movdqu 144(%rsp), %xmm9\n"
-        "movdqu 160(%rsp), %xmm10\n movdqu 176(%rsp), %xmm11\n"
-        "movdqu 192(%rsp), %xmm12\n movdqu 208(%rsp), %xmm13\n"
-        "movdqu 224(%rsp), %xmm14\n movdqu 240(%rsp), %xmm15\n"
-        "lea -72(%rbp), %rsp\n"
-        "pop %r11\n pop %r10\n pop %r9\n pop %r8\n"
-        "pop %rcx\n pop %rdx\n pop %rsi\n pop %rdi\n"
-        "lea 8(%rsp), %rsp\n"
-        "pop %rbp\n"
-        ".cfi_def_cfa %rsp, 8\n"
-        ".cfi_restore %rbp\n"
-        "ret\n"
-        ".cfi_endproc\n"
-        ".size patch_call, .-patch_call\n");
+__asm__(
+    ".text\n"
+    ".p2align 4\n"
+    ".globl patch_call\n"
+    ".hidden patch_call\n"
+    ".type patch_call, @function\n"
+    "patch_call:\n"
+    ".cfi_startproc\n"
+    ".cfi_def_cfa %rsp, 16\n" /* the replacement's address on top */
+    "endbr64\n"
+    "push (%rsp)\n"
+    ".cfi_def_cfa_offset 24\n"
+    "mov %rbp, 8(%rsp)\n"
+    ".cfi_offset %rbp, -16\n"
+    "lea 8(%rsp), %rbp\n"
+    ".cfi_def_cfa %rbp, 16\n"
+    "push %rdi\n push %rsi\n push %rdx\n push %rcx\n"
+    "push %r8\n push %r9\n push %r10\n push %r11\n"
+    "and $-16, %rsp\n"
+    "sub $256, %rsp\n"
+    "movdqu %xmm0, 0(%rsp)\n movdqu %xmm1, 16(%rsp)\n"
+    "movdqu %xmm2, 32(%rsp)\n movdqu %xmm3, 48(%rsp)\n"
+    "movdqu %xmm4, 64(%rsp)\n movdqu %xmm5, 80(%rsp)\n"
+    "movdqu %xmm6, 96(%rsp)\n movdqu %xmm7, 112(%rsp)\n"
+    "movdqu %xmm8, 128(%rsp)\n movdqu %xmm9, 144(%rsp)\n"
+    "movdqu %xmm10, 160(%rsp)\n movdqu %xmm11, 176(%rsp)\n"
+    "movdqu %xmm12, 192(%rsp)\n movdqu %xmm13, 208(%rsp)\n"
+    "movdqu %xmm14, 224(%rsp)\n movdqu %xmm15, 240(%rsp)\n"
+    "call *-8(%rbp)\n"
+    "movdqu 0(%rsp), %xmm0\n movdqu 16(%rsp), %xmm1\n"
+    "movdqu 32(%rsp), %xmm2\n movdqu 48(%rsp), %xmm3\n"
+    "movdqu 64(%rsp), %xmm4\n movdqu 80(%rsp), %xmm5\n"
+    "movdqu 96(%rsp), %xmm6\n movdqu 112(%rsp), %xmm7\n"
+    "movdqu 128(%rsp), %xmm8\n movdqu 144(%rsp), %xmm9\n"
+    "movdqu 160(%rsp), %xmm10\n movdqu 176(%rsp), %xmm11\n"
+    "movdqu 192(%rsp), %xmm12\n movdqu 208(%rsp), %xmm13\n"
+    "movdqu 224(%rsp), %xmm14\n movdqu 240(%rsp), %xmm15\n"
+    "lea -72(%rbp), %rsp\n"
+    "pop %r11\n pop %r10\n pop %r9\n pop %r8\n"
+    "pop %rcx\n pop %rdx\n pop %rsi\n pop %rdi\n"
+    "lea 8(%rsp), %rsp\n"
+    "pop %rbp\n"
+    ".cfi_def_cfa %rsp, 8\n"
+    ".cfi_restore %rbp\n"
+    "ret\n"
+    ".cfi_endproc\n"
+    ".size patch_call, .-patch_call\n");
 
 /* One decoded instruction */
 typedef struct {
@@ -328,9 +336,9 @@ move_entry(const unsigned char *fn, unsigned char *out)
             memcpy(out + written, &high, 4);
             written += 4;
             out[written++] = 0xe9;
-            if (!put_rel32(out + written, out + written + 4,
-                           (intptr_t)(p + in.length) +
-                               read32(p + in.rel32_at))) {
+            if (!put_rel32(
+                    out + written, out + written + 4,
+                    (intptr_t)(p + in.length) + read32(p + in.rel32_at))) {
                 return 0;
             }
             written += 4;

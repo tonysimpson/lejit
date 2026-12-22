@@ -5,33 +5,95 @@ import ctypes
 import sys
 import warnings
 
+import pytest
+
 import lejit
 
 JMP_REL32 = 0xE9
 
+PATCHED = [
+    "PyEval_GetFrame",
+    "PyThreadState_GetFrame",
+    "PyEval_GetGlobals",
+    "PyEval_GetBuiltins",
+    "PyEval_GetLocals",
+    "PyEval_GetFrameGlobals",
+    "PyEval_GetFrameBuiltins",
+    "PyEval_GetFrameLocals",
+    "PyFrame_GetBack",
+    "PyFrame_GetLocals",
+    "PyFrame_GetVar",
+    "PyFrame_GetVarString",
+]
 
-def first_byte(function):
-    address = ctypes.cast(function, ctypes.c_void_p).value
-    return ctypes.string_at(address, 1)[0]
+
+def c_function(name, restype, *argtypes):
+    function = getattr(ctypes.pythonapi, name)
+    function.restype = restype
+    function.argtypes = argtypes
+    return function
 
 
-def test_patched_functions_start_with_a_jump():
-    assert first_byte(ctypes.pythonapi.PyEval_GetFrame) == JMP_REL32
-    assert first_byte(ctypes.pythonapi.PyThreadState_GetFrame) == JMP_REL32
+def borrowed(name):
+    """A function that returns a borrowed reference. ctypes would take a
+    py_object result as a new reference, so it returns an address, which
+    object_at reads."""
+    return c_function(name, ctypes.c_void_p)
 
 
-def test_current_frame_from_c():
-    # a borrowed reference, so compared by address: ctypes would take it
-    # as a new one
-    get_frame = ctypes.pythonapi.PyEval_GetFrame
-    get_frame.restype = ctypes.c_void_p
-    assert get_frame() == id(sys._getframe())
+def object_at(address):
+    return ctypes.cast(address, ctypes.py_object).value
+
+
+@pytest.mark.parametrize("name", PATCHED)
+def test_patched_function_starts_with_a_jump(name):
+    address = ctypes.cast(getattr(ctypes.pythonapi, name), ctypes.c_void_p)
+    assert ctypes.string_at(address.value, 1)[0] == JMP_REL32
+
+
+def test_current_frame_and_its_dicts():
+    frame = sys._getframe()
+    assert object_at(borrowed("PyEval_GetFrame")()) is frame
+    assert object_at(borrowed("PyEval_GetGlobals")()) is frame.f_globals
+    assert object_at(borrowed("PyEval_GetBuiltins")()) is frame.f_builtins
+    assert c_function("PyEval_GetFrameGlobals", ctypes.py_object)() is (frame.f_globals)
+    assert c_function("PyEval_GetFrameBuiltins", ctypes.py_object)() is (
+        frame.f_builtins
+    )
+
+
+def test_current_frame_locals():
+    here = "a local"
+    assert object_at(borrowed("PyEval_GetLocals")())["here"] == here
+    assert c_function("PyEval_GetFrameLocals", ctypes.py_object)()["here"] == here
+
+
+def test_a_frame_read_from_c():
+    here = "a local"
+    frame = sys._getframe()
+    get_back = c_function("PyFrame_GetBack", ctypes.py_object, ctypes.py_object)
+    get_locals = c_function("PyFrame_GetLocals", ctypes.py_object, ctypes.py_object)
+    get_var = c_function(
+        "PyFrame_GetVar", ctypes.py_object, ctypes.py_object, ctypes.py_object
+    )
+    get_var_string = c_function(
+        "PyFrame_GetVarString", ctypes.py_object, ctypes.py_object, ctypes.c_char_p
+    )
+    assert get_back(frame) is frame.f_back
+    assert get_locals(frame)["here"] == here
+    assert get_var(frame, "here") == here
+    assert get_var_string(frame, b"here") == here
 
 
 def test_warning_from_c_gets_the_line_it_was_raised_on():
     # PyErr_WarnEx finds the line through PyThreadState_GetFrame
-    warn = ctypes.pythonapi.PyErr_WarnEx
-    warn.argtypes = [ctypes.py_object, ctypes.c_char_p, ctypes.c_ssize_t]
+    warn = c_function(
+        "PyErr_WarnEx",
+        ctypes.c_int,
+        ctypes.py_object,
+        ctypes.c_char_p,
+        ctypes.c_ssize_t,
+    )
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         line = sys._getframe().f_lineno + 1

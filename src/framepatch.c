@@ -14,6 +14,17 @@
 
 static PyFrameObject *(*cpython_eval_get_frame)(void);
 static PyFrameObject *(*cpython_thread_state_get_frame)(PyThreadState *);
+static PyObject *(*cpython_eval_get_globals)(void);
+static PyObject *(*cpython_eval_get_builtins)(void);
+static PyObject *(*cpython_eval_get_locals)(void);
+static PyObject *(*cpython_eval_get_frame_globals)(void);
+static PyObject *(*cpython_eval_get_frame_builtins)(void);
+static PyObject *(*cpython_eval_get_frame_locals)(void);
+static PyFrameObject *(*cpython_frame_get_back)(PyFrameObject *);
+static PyObject *(*cpython_frame_get_locals)(PyFrameObject *);
+static PyObject *(*cpython_frame_get_var)(PyFrameObject *, PyObject *);
+static PyObject *(*cpython_frame_get_var_string)(PyFrameObject *,
+                                                 const char *);
 
 static PyFrameObject *
 LeEval_GetFrame(void)
@@ -25,6 +36,66 @@ static PyFrameObject *
 LeThreadState_GetFrame(PyThreadState *tstate)
 {
     return cpython_thread_state_get_frame(tstate);
+}
+
+static PyObject *
+LeEval_GetGlobals(void)
+{
+    return cpython_eval_get_globals();
+}
+
+static PyObject *
+LeEval_GetBuiltins(void)
+{
+    return cpython_eval_get_builtins();
+}
+
+static PyObject *
+LeEval_GetLocals(void)
+{
+    return cpython_eval_get_locals();
+}
+
+static PyObject *
+LeEval_GetFrameGlobals(void)
+{
+    return cpython_eval_get_frame_globals();
+}
+
+static PyObject *
+LeEval_GetFrameBuiltins(void)
+{
+    return cpython_eval_get_frame_builtins();
+}
+
+static PyObject *
+LeEval_GetFrameLocals(void)
+{
+    return cpython_eval_get_frame_locals();
+}
+
+static PyFrameObject *
+LeFrame_GetBack(PyFrameObject *frame)
+{
+    return cpython_frame_get_back(frame);
+}
+
+static PyObject *
+LeFrame_GetLocals(PyFrameObject *frame)
+{
+    return cpython_frame_get_locals(frame);
+}
+
+static PyObject *
+LeFrame_GetVar(PyFrameObject *frame, PyObject *name)
+{
+    return cpython_frame_get_var(frame, name);
+}
+
+static PyObject *
+LeFrame_GetVarString(PyFrameObject *frame, const char *name)
+{
+    return cpython_frame_get_var_string(frame, name);
 }
 
 typedef struct {
@@ -41,6 +112,26 @@ static const FramePatch frame_patches[] = {
        module and line */
     {PyThreadState_GetFrame, LeThreadState_GetFrame,
      (void **)&cpython_thread_state_get_frame},
+    /* The current frame's globals, builtins and locals, for C code */
+    {PyEval_GetGlobals, LeEval_GetGlobals, (void **)&cpython_eval_get_globals},
+    {PyEval_GetBuiltins, LeEval_GetBuiltins,
+     (void **)&cpython_eval_get_builtins},
+    {PyEval_GetLocals, LeEval_GetLocals, (void **)&cpython_eval_get_locals},
+    /* The same, as new references (3.13's versions) */
+    {PyEval_GetFrameGlobals, LeEval_GetFrameGlobals,
+     (void **)&cpython_eval_get_frame_globals},
+    {PyEval_GetFrameBuiltins, LeEval_GetFrameBuiltins,
+     (void **)&cpython_eval_get_frame_builtins},
+    {PyEval_GetFrameLocals, LeEval_GetFrameLocals,
+     (void **)&cpython_eval_get_frame_locals},
+    /* A frame's caller and locals, for C code holding a frame object */
+    {PyFrame_GetBack, LeFrame_GetBack, (void **)&cpython_frame_get_back},
+    {PyFrame_GetLocals, LeFrame_GetLocals, (void **)&cpython_frame_get_locals},
+    {PyFrame_GetVar, LeFrame_GetVar, (void **)&cpython_frame_get_var},
+    {PyFrame_GetVarString, LeFrame_GetVarString,
+     (void **)&cpython_frame_get_var_string},
+    /* Not patched: PyFrame_FastToLocals, PyFrame_FastToLocalsWithError and
+       PyFrame_LocalsToFast do nothing since 3.13, as f_locals is a proxy */
 };
 
 /* A patch that can't be made leaves CPython's function as it is. */
