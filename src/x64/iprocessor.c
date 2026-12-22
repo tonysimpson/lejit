@@ -39,6 +39,12 @@ write_glue_run_code_fn(CompilerState *state, bool aligned)
     CMP_R_R(REG_X64_RDX, REG_X64_RSI);
     END_REVERSE_SHORT_COND_JUMP(1, CC_NE);
     CALL_R(REG_X64_RDI);
+    if (aligned) {
+        aligned_entry_return = code;
+    }
+    else {
+        unaligned_entry_return = code;
+    }
     if (!aligned) {
         ADD_R_I8(REG_X64_RSP, 8);
     }

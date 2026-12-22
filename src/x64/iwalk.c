@@ -12,8 +12,8 @@
    call, and where that frame's own return address is.
 
    A frame's own return address leads either to its caller's call, which
-   has a record too, or to the entry glue, where C entered compiled code.
-   The glue saved the slots of the run before it, so the walk goes on
+   has a record too, or to one of the entry glues, where C entered compiled
+   code. The glue saved the slots of the run before it, so the walk goes on
    there. */
 #include "iwalk.h"
 #include "../vcompiler.h"
@@ -42,21 +42,15 @@ static CallRecord *call_records;
 static int call_record_count;
 static int call_record_room;
 
-#define NOP_RIP_SIZE 7
-
-static char *
-thread_pointer(void)
-{
-    char *pointer;
-    __asm__("mov %%fs:0, %0" : "=r"(pointer));
-    return pointer;
-}
+MachineCode *aligned_entry_return;
+MachineCode *unaligned_entry_return;
 
 void
 walk_init(void)
 {
-    innermost_call_at = (char *)&innermost.call - thread_pointer();
-    innermost_entry_at = (char *)&innermost.entry - thread_pointer();
+    char *thread_pointer = __builtin_thread_pointer();
+    innermost_call_at = (char *)&innermost.call - thread_pointer;
+    innermost_entry_at = (char *)&innermost.entry - thread_pointer;
 }
 
 /* The code running at this point: an inlined call's caller, which has the
@@ -92,52 +86,49 @@ write_call_record(CompilerState *state, MachineCode *code,
     return code;
 }
 
-/* The record of the call that returns to 'return_address', or NULL */
+/* The record of the call that returns to 'return_address' */
 static CallRecord *
-call_record_at(const unsigned char *return_address)
+call_record_at(const MachineCode *return_address)
 {
     int32_t index;
-    if (return_address[0] != 0x0F || return_address[1] != 0x1F ||
-        return_address[2] != 0x05) {
-        return NULL;
-    }
+    extra_assert(return_address[0] == 0x0F && return_address[1] == 0x1F &&
+                 return_address[2] == 0x05);
     memcpy(&index, return_address + 3, sizeof(index));
-    if (index < 0 || index >= call_record_count) {
-        return NULL;
-    }
+    extra_assert(index >= 0 && index < call_record_count);
     return &call_records[index];
 }
 
-PyObject *
-walk_compiled_codes(void)
+static bool
+is_entry_glue_return(const MachineCode *return_address)
 {
-    PyObject *codes = PyList_New(0);
-    if (codes == NULL) {
-        return NULL;
-    }
+    return return_address == aligned_entry_return ||
+           return_address == unaligned_entry_return;
+}
+
+bool
+walk_compiled_calls(CallVisitor visit, void *data)
+{
     char *call = innermost.call;
     char *entry = innermost.entry;
     while (entry != NULL && call != NULL) {
         /* the frames of one run, out to its entry */
         char *rsp = call;
         for (;;) {
-            unsigned char *return_address = ((unsigned char **)rsp)[-1];
-            CallRecord *record = call_record_at(return_address);
-            if (record == NULL) {
-                break; /* the entry glue */
+            MachineCode *return_address = ((MachineCode **)rsp)[-1];
+            if (is_entry_glue_return(return_address)) {
+                break;
             }
-            PyObject *code = record->code ? (PyObject *)record->code : Py_None;
-            if (PyList_Append(codes, code) < 0) {
-                Py_DECREF(codes);
-                return NULL;
+            CallRecord *record = call_record_at(return_address);
+            if (!visit(record->code, data)) {
+                return false;
             }
             if (record->return_address_at < 0) {
-                break;
+                break; /* where the frame's return address is isn't known */
             }
             rsp += record->return_address_at + sizeof(long);
         }
         call = *(char **)(entry + ENTRY_SAVED_CALL);
         entry = *(char **)(entry + ENTRY_SAVED_ENTRY);
     }
-    return codes;
+    return true;
 }

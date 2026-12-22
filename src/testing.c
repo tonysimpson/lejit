@@ -121,9 +121,19 @@ test_make_code_conditional(long value, int distance)
     return run_code(test, Value_New(CompileTime_New(false)));
 }
 
+static bool
+append_code(PyCodeObject *code, void *codes)
+{
+    return PyList_Append(codes, code ? (PyObject *)code : Py_None) == 0;
+}
+
 /* The code of each compiled call running on this thread, innermost first */
 Py_EXPORTED_SYMBOL PyObject *
 test_compiled_codes(void)
 {
-    return walk_compiled_codes();
+    PyObject *codes = PyList_New(0);
+    if (codes != NULL && !walk_compiled_calls(append_code, codes)) {
+        Py_CLEAR(codes);
+    }
+    return codes;
 }
