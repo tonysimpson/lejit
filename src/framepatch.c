@@ -337,6 +337,45 @@ replace_new(const TypePatch *patch)
     return replaced;
 }
 
+/* super() with no arguments reads the frame for __class__ and self
+   (super_init_impl in typeobject.c). It's reached three ways:
+   - calling super goes through its tp_vectorcall;
+   - type.__call__ and subclasses of super go through its tp_init;
+   - super.__init__ is a slot wrapper in super's dict, holding its own
+     copy of CPython's tp_init in d_wrapped. */
+
+static vectorcallfunc cpython_super_vectorcall;
+static initproc cpython_super_init;
+
+static PyObject *
+LeSuper_Vectorcall(PyObject *type, PyObject *const *args, size_t count,
+                   PyObject *keywords)
+{
+    return cpython_super_vectorcall(type, args, count, keywords);
+}
+
+static int
+LeSuper_Init(PyObject *self, PyObject *args, PyObject *keywords)
+{
+    return cpython_super_init(self, args, keywords);
+}
+
+static void
+replace_super(void)
+{
+    cpython_super_vectorcall = PySuper_Type.tp_vectorcall;
+    PySuper_Type.tp_vectorcall = LeSuper_Vectorcall;
+    cpython_super_init = PySuper_Type.tp_init;
+    PySuper_Type.tp_init = LeSuper_Init;
+    /* tp_dict is NULL in static types; PyType_GetDict gives the dict */
+    PyObject *dict = PyType_GetDict(&PySuper_Type);
+    PyObject *init = PyDict_GetItemString(dict, "__init__");
+    if (init != NULL && Py_IS_TYPE(init, &PyWrapperDescr_Type)) {
+        ((PyWrapperDescrObject *)init)->d_wrapped = LeSuper_Init;
+    }
+    Py_DECREF(dict);
+}
+
 /* A patch that can't be made leaves CPython's function as it is. */
 void
 framepatch_init(void)
@@ -355,4 +394,5 @@ framepatch_init(void)
             PyErr_Clear();
         }
     }
+    replace_super();
 }

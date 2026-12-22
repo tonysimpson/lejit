@@ -220,3 +220,40 @@ def test_types_take_the_module_of_the_function_making_them(kind):
     maker = types.ModuleType("maker")
     exec(MAKER, maker.__dict__)
     assert maker.make(kind).__module__ == "maker"
+
+
+class SuperOfOurOwn(super):
+    pass
+
+
+class Base:
+    def name(self):
+        return "base"
+
+
+class Child(Base):
+    def through_a_call(self):
+        call = super  # a plain call, not LOAD_SUPER_ATTR
+        return call().name()
+
+    def through_init(self):
+        made = super.__new__(super)
+        made.__init__()
+        return made.name()
+
+    def through_a_subclass(self):
+        __class__  # gives this method the cell super() needs
+        return SuperOfOurOwn().name()
+
+    def with_arguments(self):
+        return super(Child, self).name()
+
+
+def test_super_finds_its_class_and_self_from_the_frame():
+    child = Child()
+    assert child.through_a_call() == "base"
+    assert child.through_init() == "base"
+    assert child.through_a_subclass() == "base"
+    assert child.with_arguments() == "base"
+    with pytest.raises(RuntimeError, match="no arguments"):
+        super()
