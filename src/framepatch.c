@@ -181,15 +181,33 @@ static const FramePatch frame_patches[] = {
    module, by a function of ours with the same name. */
 
 static PyObject *cpython_sys_getframe;
+static PyObject *cpython_sys_getframemodulename;
+
+/* Ours take keywords even where CPython's don't, so CPython's give the
+   error. */
 
 static PyObject *
-LeSys_GetFrame(PyObject *module, PyObject *const *args, Py_ssize_t count)
+LeSys_GetFrame(PyObject *module, PyObject *const *args, Py_ssize_t count,
+               PyObject *keywords)
 {
-    return PyObject_Vectorcall(cpython_sys_getframe, args, count, NULL);
+    return PyObject_Vectorcall(cpython_sys_getframe, args, count, keywords);
 }
 
-static PyMethodDef sys_getframe = {
-    "_getframe", (PyCFunction)(void (*)(void))LeSys_GetFrame, METH_FASTCALL};
+static PyObject *
+LeSys_GetFrameModuleName(PyObject *module, PyObject *const *args,
+                         Py_ssize_t count, PyObject *keywords)
+{
+    return PyObject_Vectorcall(cpython_sys_getframemodulename, args, count,
+                               keywords);
+}
+
+static PyMethodDef sys_getframe = {"_getframe",
+                                   (PyCFunction)(void (*)(void))LeSys_GetFrame,
+                                   METH_FASTCALL | METH_KEYWORDS};
+static PyMethodDef sys_getframemodulename = {
+    "_getframemodulename",
+    (PyCFunction)(void (*)(void))LeSys_GetFrameModuleName,
+    METH_FASTCALL | METH_KEYWORDS};
 
 typedef struct {
     const char *module;
@@ -202,6 +220,9 @@ static const ModulePatch module_patches[] = {
     /* sys._getframe, which inspect.currentframe, logging, warnings and
        traceback use */
     {"sys", &sys_getframe, &cpython_sys_getframe},
+    /* The module of a frame's function, which enum, typing and
+       namedtuple use to set __module__ */
+    {"sys", &sys_getframemodulename, &cpython_sys_getframemodulename},
 };
 
 /* Ours is bound as CPython's is, and takes its docstring, and with it the
@@ -237,6 +258,85 @@ replace_in_module(const ModulePatch *patch)
     return replaced;
 }
 
+/* Types whose tp_new reads the frame for the module of the function making
+   the object (caller() in typevarobject.c and sentinelobject.c). Ours
+   replaces the type's tp_new pointer, which type calls and __new__ both
+   read. */
+
+static newfunc cpython_typevar_new;
+static newfunc cpython_paramspec_new;
+static newfunc cpython_typevartuple_new;
+static newfunc cpython_typealiastype_new;
+static newfunc cpython_sentinel_new;
+
+static PyObject *
+LeTypeVar_New(PyTypeObject *type, PyObject *args, PyObject *keywords)
+{
+    return cpython_typevar_new(type, args, keywords);
+}
+
+static PyObject *
+LeParamSpec_New(PyTypeObject *type, PyObject *args, PyObject *keywords)
+{
+    return cpython_paramspec_new(type, args, keywords);
+}
+
+static PyObject *
+LeTypeVarTuple_New(PyTypeObject *type, PyObject *args, PyObject *keywords)
+{
+    return cpython_typevartuple_new(type, args, keywords);
+}
+
+static PyObject *
+LeTypeAliasType_New(PyTypeObject *type, PyObject *args, PyObject *keywords)
+{
+    return cpython_typealiastype_new(type, args, keywords);
+}
+
+static PyObject *
+LeSentinel_New(PyTypeObject *type, PyObject *args, PyObject *keywords)
+{
+    return cpython_sentinel_new(type, args, keywords);
+}
+
+typedef struct {
+    const char *module;
+    const char *name;
+    newfunc ours;
+    /* where to keep CPython's own tp_new */
+    newfunc *original;
+} TypePatch;
+
+static const TypePatch type_patches[] = {
+    {"_typing", "TypeVar", LeTypeVar_New, &cpython_typevar_new},
+    {"_typing", "ParamSpec", LeParamSpec_New, &cpython_paramspec_new},
+    {"_typing", "TypeVarTuple", LeTypeVarTuple_New, &cpython_typevartuple_new},
+    {"_typing", "TypeAliasType", LeTypeAliasType_New,
+     &cpython_typealiastype_new},
+    {"builtins", "sentinel", LeSentinel_New, &cpython_sentinel_new},
+};
+
+static bool
+replace_new(const TypePatch *patch)
+{
+    PyObject *module = PyImport_ImportModule(patch->module);
+    if (module == NULL) {
+        return false;
+    }
+    PyObject *type = PyObject_GetAttrString(module, patch->name);
+    Py_DECREF(module);
+    if (type == NULL) {
+        return false;
+    }
+    bool replaced = PyType_Check(type);
+    if (replaced) {
+        *patch->original = ((PyTypeObject *)type)->tp_new;
+        ((PyTypeObject *)type)->tp_new = patch->ours;
+    }
+    Py_DECREF(type); /* the module keeps it */
+    return replaced;
+}
+
 /* A patch that can't be made leaves CPython's function as it is. */
 void
 framepatch_init(void)
@@ -247,6 +347,11 @@ framepatch_init(void)
     }
     for (size_t i = 0; i < Py_ARRAY_LENGTH(module_patches); i++) {
         if (!replace_in_module(&module_patches[i])) {
+            PyErr_Clear();
+        }
+    }
+    for (size_t i = 0; i < Py_ARRAY_LENGTH(type_patches); i++) {
+        if (!replace_new(&type_patches[i])) {
             PyErr_Clear();
         }
     }

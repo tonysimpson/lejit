@@ -7,6 +7,9 @@ import subprocess
 import sys
 import threading
 import traceback
+import types
+import typing
+from builtins import sentinel
 import warnings
 
 import pytest
@@ -109,15 +112,17 @@ def test_warning_from_c_gets_the_line_it_was_raised_on():
     assert [(w.filename, w.lineno) for w in caught] == [(__file__, line)]
 
 
-def test_sys_getframe_is_replaced_when_lejit_is_imported():
+def test_sys_functions_are_replaced_when_lejit_is_imported():
     script = (
-        "import sys; cpython = sys._getframe; import lejit; "
-        "print(sys._getframe is not cpython, sys._getframe.__self__ is sys)"
+        "import sys; cpython = sys._getframe, sys._getframemodulename; "
+        "import lejit; "
+        "print(sys._getframe is not cpython[0], sys._getframe.__self__ is sys, "
+        "sys._getframemodulename is not cpython[1])"
     )
     process = subprocess.run(
         [sys.executable, "-c", script], capture_output=True, text=True, timeout=30
     )
-    assert process.stdout == "True True\n", process.stderr
+    assert process.stdout == "True True True\n", process.stderr
 
 
 def test_sys_getframe_gives_cpythons_answers():
@@ -134,6 +139,8 @@ def test_sys_getframe_gives_cpythons_answers():
         sys._getframe(10_000)
     with pytest.raises(TypeError):
         sys._getframe("one")
+    with pytest.raises(TypeError):
+        sys._getframe(depth=0)  # CPython's takes no keywords
 
 
 def test_compile_takes_the_callers_future_flags():
@@ -180,3 +187,36 @@ def test_traceback_has_a_line_for_each_frame():
     except ValueError as error:
         names = [entry.name for entry in traceback.extract_tb(error.__traceback__)]
     assert names == ["test_traceback_has_a_line_for_each_frame", "outer", "inner"]
+
+
+MAKER = """
+import sys, typing
+def module_name(depth=0):
+    return sys._getframemodulename(depth=depth)
+def make(kind):
+    return kind("T") if kind is not typing.TypeAliasType else kind("T", int)
+"""
+
+
+def test_getframemodulename():
+    maker = types.ModuleType("maker")
+    exec(MAKER, maker.__dict__)
+    assert sys._getframemodulename() == __name__
+    assert maker.module_name() == "maker"
+    assert maker.module_name(depth=1) == __name__
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        typing.TypeVar,
+        typing.ParamSpec,
+        typing.TypeVarTuple,
+        typing.TypeAliasType,
+        sentinel,
+    ],
+)
+def test_types_take_the_module_of_the_function_making_them(kind):
+    maker = types.ModuleType("maker")
+    exec(MAKER, maker.__dict__)
+    assert maker.make(kind).__module__ == "maker"
