@@ -127,6 +127,8 @@ COMPILED = [
     "fails",
     "middle_fails",
     "middle_method",
+    "Base.size",
+    # Child.size isn't compiled yet, so super() is read in a ceval frame
 ]
 
 
