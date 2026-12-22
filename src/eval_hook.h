@@ -11,7 +11,7 @@
 /* Whether compiled code of 'co' can run now, rather than ceval: no tool is
    watching it, nothing is waiting for the eval breaker, and Python isn't
    shutting down */
-bool LeCode_CanRun(PyThreadState *tstate, PyCodeObject *co);
+bool can_run_compiled(PyThreadState *tstate, PyCodeObject *co);
 
 /* Calls 'func' with its 'count' positional arguments by its compiled code
    'codebuf', in a frame of its own, as ceval would call it. The caller has

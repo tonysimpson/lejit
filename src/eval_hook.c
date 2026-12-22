@@ -80,7 +80,7 @@ is_monitored(PyThreadState *tstate, PyCodeObject *co)
 }
 
 bool
-LeCode_CanRun(PyThreadState *tstate, PyCodeObject *co)
+can_run_compiled(PyThreadState *tstate, PyCodeObject *co)
 {
     /* If a signal handler is waiting to run, Python runs it inside the
        frame. Python can still call functions while it shuts down, after it
@@ -120,7 +120,7 @@ LeEval_EvalFrame(PyThreadState *tstate, _PyInterpreterFrame *frame,
        globals and builtins as dicts. */
     if ((co->co_flags & CO_OPTIMIZED) && !throwflag &&
         PyDict_CheckExact(frame->f_globals) &&
-        PyDict_CheckExact(frame->f_builtins) && LeCode_CanRun(tstate, co)) {
+        PyDict_CheckExact(frame->f_builtins) && can_run_compiled(tstate, co)) {
         EntryPoint *entry_point =
             get_entry_point(co, frame->f_globals, frame->f_builtins);
         if (entry_point != NULL &&

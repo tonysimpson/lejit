@@ -1075,7 +1075,7 @@ cimpl_call_compiled(PyThreadState *tstate, DirectCallSite *site,
     frame->instr_ptr =
         _PyFrame_GetBytecode(frame) + site->position / CODE_UNIT;
     if (function->func_code == (PyObject *)site->code &&
-        LeCode_CanRun(tstate, site->code)) {
+        can_run_compiled(tstate, site->code)) {
         CodeBufferObject *codebuf = site->entry_point->codebuf;
         if (codebuf == NULL) {
             codebuf = compile_entry_point(site->code, site->entry_point);
