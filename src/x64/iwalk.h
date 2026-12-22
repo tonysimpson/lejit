@@ -20,10 +20,9 @@ extern long innermost_entry_at; /* rbp of the innermost entry from C */
 MachineCode *write_call_record(CompilerState *state, MachineCode *code,
                                int return_address_at);
 
-/* Where each entry glue's call returns to
+/* Where the entry glue's call returns to
    (iprocessor.c:write_glue_run_code_fn): a run ends there */
-extern MachineCode *aligned_entry_return;
-extern MachineCode *unaligned_entry_return;
+extern MachineCode *entry_return;
 
 /* Calls 'visit' for each compiled call running on this thread, innermost
    first, with its code (NULL for code that isn't Python's). Stops at the

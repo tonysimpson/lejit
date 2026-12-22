@@ -700,6 +700,8 @@ typedef enum {
     WRITE_8BIT(i)
 /* @asm: add {r}, {rm} */
 #define ADD_R_R(r, rm) DIRECT_ENCODING(true, 1, 0x03, 0, 0, 0, r, rm);
+/* @asm: sub {r}, {rm} */
+#define SUB_R_R(r, rm) DIRECT_ENCODING(true, 1, 0x2B, 0, 0, 0, r, rm);
 /* @asm: xor {r}, {rm} */
 #define XOR_R_R(r, rm) DIRECT_ENCODING(true, 1, 0x33, 0, 0, 0, r, rm);
 

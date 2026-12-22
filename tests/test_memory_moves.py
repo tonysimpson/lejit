@@ -7,8 +7,9 @@ from ctypes import c_bool, c_int, c_long
 
 import pytest
 
-# not RSP, or R10 and R11 which LeJIT keeps for itself
-REGISTERS = [0, 1, 2, 3, 5, 6, 7, 8, 9, 12, 13, 14, 15]
+# not RSP, RBP, the frame base compiled code never changes, or R10 and R11
+# which LeJIT keeps for itself
+REGISTERS = [0, 1, 2, 3, 6, 7, 8, 9, 12, 13, 14, 15]
 NO_INDEX = "no index"
 KNOWN = "known when compiling"
 

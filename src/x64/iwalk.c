@@ -12,7 +12,7 @@
    call, and where that frame's own return address is.
 
    A frame's own return address leads either to its caller's call, which
-   has a record too, or to one of the entry glues, where C entered compiled
+   has a record too, or to the entry glue, where C entered compiled
    code. The glue saved the slots of the run before it, so the walk goes on
    there. */
 #include "iwalk.h"
@@ -42,8 +42,7 @@ static CallRecord *call_records;
 static int call_record_count;
 static int call_record_room;
 
-MachineCode *aligned_entry_return;
-MachineCode *unaligned_entry_return;
+MachineCode *entry_return;
 
 void
 walk_init(void)
@@ -98,13 +97,6 @@ call_record_at(const MachineCode *return_address)
     return &call_records[index];
 }
 
-static bool
-is_entry_glue_return(const MachineCode *return_address)
-{
-    return return_address == aligned_entry_return ||
-           return_address == unaligned_entry_return;
-}
-
 bool
 walk_compiled_calls(CallVisitor visit, void *data)
 {
@@ -115,7 +107,7 @@ walk_compiled_calls(CallVisitor visit, void *data)
         char *rsp = call;
         for (;;) {
             MachineCode *return_address = ((MachineCode **)rsp)[-1];
-            if (is_entry_glue_return(return_address)) {
+            if (return_address == entry_return) {
                 break;
             }
             CallRecord *record = call_record_at(return_address);

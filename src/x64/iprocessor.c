@@ -8,12 +8,12 @@ typedef PyObject *(*glue_run_code_func)(MachineCode *code_target,
                                         long *stack_end, long *initial_stack,
                                         PyThreadState *tstate);
 
-static glue_run_code_func glue_run_code_aligned;
+static glue_run_code_func glue_run_code;
 
-static glue_run_code_func glue_run_code_unaligned;
-
+/* The entry from C into compiled code. It pushes the arguments from
+   'initial_stack' up to 'stack_end', and calls 'code_target'. */
 static void
-write_glue_run_code_fn(CompilerState *state, bool aligned)
+write_glue_run_code_fn(CompilerState *state)
 {
     BEGIN_CODE
     PUSH_R(REG_X64_RBP);
@@ -28,9 +28,15 @@ write_glue_run_code_fn(CompilerState *state, bool aligned)
     PUSH_FS(innermost_call_at);
     PUSH_FS(innermost_entry_at);
     MOV_FS_R(innermost_entry_at, REG_X64_RBP);
-    if (!aligned) {
-        SUB_R_I8(REG_X64_RSP, 8);
-    }
+    /* Start the arguments where they end 16-byte aligned, as the call
+       needs: rsp = ((rsp - argument bytes) & -16) + argument bytes */
+    MOV_R_R(REG_X64_RAX, REG_X64_RSI);
+    SUB_R_R(REG_X64_RAX, REG_X64_RDX);
+    MOV_R_R(REG_TRANSIENT_1, REG_X64_RSP);
+    SUB_R_R(REG_TRANSIENT_1, REG_X64_RAX);
+    COMMON_INSTR_IMMED(AND, REG_TRANSIENT_1, -16);
+    ADD_R_R(REG_TRANSIENT_1, REG_X64_RAX);
+    MOV_R_R(REG_X64_RSP, REG_TRANSIENT_1);
     BEGIN_SHORT_JUMP(0);
     BEGIN_REVERSE_SHORT_JUMP(1);
     SUB_R_I8(REG_X64_RSI, 8);
@@ -39,15 +45,9 @@ write_glue_run_code_fn(CompilerState *state, bool aligned)
     CMP_R_R(REG_X64_RDX, REG_X64_RSI);
     END_REVERSE_SHORT_COND_JUMP(1, CC_NE);
     CALL_R(REG_X64_RDI);
-    if (aligned) {
-        aligned_entry_return = code;
-    }
-    else {
-        unaligned_entry_return = code;
-    }
-    if (!aligned) {
-        ADD_R_I8(REG_X64_RSP, 8);
-    }
+    entry_return = code;
+    /* back to the last slot pushed, whatever the alignment took */
+    LEA_R_O(REG_X64_RSP, REG_X64_RBP, ENTRY_SAVED_ENTRY);
     POP_FS(innermost_entry_at);
     POP_FS(innermost_call_at);
     POP_R(REG_X64_R15);
@@ -66,23 +66,8 @@ psyco_processor_run(PyThreadState *tstate, CodeBufferObject *codebuf,
                     long initial_stack[])
 {
     int argc = RUN_ARGC(codebuf);
-    int regs_saved = 9;
-    int return_address = 1;
-    /* we need to work out if the call to psyco code would be made with the
-     * stack 16 bytes aligned and adjust accordingly - we assume everything
-     * pushed to the stack is 8 bytes wide and the call from C will be aligned
-     * before the call (in the call it is off by 8 due to return address), so
-     * we only need to know if an odd number of this is pushed to the stack
-     * before the call.
-     */
-    if ((argc + regs_saved + return_address) & 1) {
-        return glue_run_code_unaligned(
-            codebuf->codestart, initial_stack + argc, initial_stack, tstate);
-    }
-    else {
-        return glue_run_code_aligned(codebuf->codestart, initial_stack + argc,
-                                     initial_stack, tstate);
-    }
+    return glue_run_code(codebuf->codestart, initial_stack + argc,
+                         initial_stack, tstate);
 }
 
 typedef char (*psyco_int_mul_ovf_fn)(long a, long b);
@@ -109,10 +94,8 @@ psyco_processor_init(void)
     walk_init();
     state->code = codebuf->codestart;
     state->codelimit = limit;
-    glue_run_code_aligned = (glue_run_code_func)state->code;
-    write_glue_run_code_fn(state, true);
-    glue_run_code_unaligned = (glue_run_code_func)state->code;
-    write_glue_run_code_fn(state, false);
+    glue_run_code = (glue_run_code_func)state->code;
+    write_glue_run_code_fn(state);
     psyco_int_mul_ovf = (psyco_int_mul_ovf_fn)state->code;
     write_psyco_int_mul_ovf(state);
     SHRINK_CODE_BUFFER(codebuf, state->code, "glue");
