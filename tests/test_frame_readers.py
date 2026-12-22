@@ -3,8 +3,11 @@ reader of frames, run on frames of compiled code called from ceval, called
 directly from compiled code, and waiting for a call. The script runs with
 and without LeJIT, and must print the same."""
 
+import difflib
 import subprocess
 import sys
+
+import pytest
 
 SCRIPT = """
 import inspect
@@ -32,23 +35,25 @@ def shown(mapping):
 def look(depth):
     frame = sys._getframe(depth + 1)
     stack = inspect.stack()[depth + 1 :]
-    return [
-        chain(frame),
-        frame.f_lineno,
-        frame.f_lasti,
-        shown(frame.f_locals),
-        [(info.function, info.lineno) for info in stack[:-1]],
-    ]
+    return {
+        "f_back chain": chain(frame),
+        "f_lineno": frame.f_lineno,
+        "f_lasti": frame.f_lasti,
+        "f_locals": shown(frame.f_locals),
+        "inspect.stack": [(info.function, info.lineno) for info in stack[:-1]],
+    }
 
 def callee(a, b):
     total = a + b
-    return [
-        look(0),
-        look(1),
-        shown(locals()),
-        eval("a + total"),
-        chain(sys._current_frames()[threading.get_ident()]),
-    ]
+    return {
+        "callee's frame": look(0),
+        "middle's frame, waiting for callee": look(1),
+        "locals()": shown(locals()),
+        "eval()": eval("a + total"),
+        "sys._current_frames() chain": chain(
+            sys._current_frames()[threading.get_ident()]
+        ),
+    }
 
 def middle(x):
     y = x * 2
@@ -73,7 +78,7 @@ def middle_fails(x):
 
 class Base:
     def size(self):
-        return look(1)
+        return {"Child.size's frame, after super()": look(1)}
 
 class Child(Base):
     def size(self):
@@ -86,24 +91,31 @@ def middle_method(x):
 
 # not compiled, for its with: so ceval calls the compiled functions
 def run():
-    seen = [middle(5), middle_method(1)]
+    seen = {"middle(5)": middle(5), "middle_method(1)": middle_method(1)}
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         middle_warns(2)
-    seen.append([(warning.filename, warning.lineno) for warning in caught])
+    seen["warning's place"] = [(warning.filename, warning.lineno) for warning in caught]
     try:
         middle_fails(4)
     except ZeroDivisionError as error:
-        entries = traceback.walk_tb(error.__traceback__)
-        seen.append(
-            [(frame.f_code.co_name, line, shown(frame.f_locals)) for frame, line in entries]
-        )
+        # without run's own frame, whose locals hold all of the above
+        entries = list(traceback.walk_tb(error.__traceback__))[1:]
+        for frame, line in entries:
+            seen[f"traceback {frame.f_code.co_name}"] = [line, shown(frame.f_locals)]
     return seen
+
+# one line for each reading, named by what was read
+def printed(readings, path=""):
+    for name, value in readings.items():
+        if isinstance(value, dict):
+            printed(value, path + name + " / ")
+        else:
+            print(f"{path}{name}: {value}")
 
 for _ in range(3):
     seen = run()
-for item in seen:
-    print(item)
+printed(seen)
 {end}
 """
 
@@ -121,7 +133,9 @@ COMPILED = [
 def run(with_lejit):
     start = "import lejit" if with_lejit else ""
     end = f"assert all(lejit.is_compiled(f) for f in [{', '.join(COMPILED)}])"
-    script = SCRIPT.format(start=start, end=end if with_lejit else "")
+    script = SCRIPT.replace("{start}", start).replace(
+        "{end}", end if with_lejit else ""
+    )
     process = subprocess.run(
         [sys.executable, "-c", script], capture_output=True, text=True, timeout=30
     )
@@ -130,4 +144,8 @@ def run(with_lejit):
 
 
 def test_frames_read_as_in_ceval():
-    assert run(with_lejit=True) == run(with_lejit=False)
+    ceval = run(with_lejit=False).splitlines()
+    lejit = run(with_lejit=True).splitlines()
+    if lejit != ceval:
+        differences = difflib.unified_diff(ceval, lejit, "ceval", "lejit", lineterm="")
+        pytest.fail("\n".join(differences), pytrace=False)
