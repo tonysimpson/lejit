@@ -7,6 +7,7 @@
 
 #include "../Python/pycheader.h"
 #include "../psyco.h"
+#include "iwalk.h"
 #define MACHINE_CODE_FORMAT "86x64"
 /* XXX hack remove float support - add back by fixing
    c/Object/pfloatobject.* */
@@ -723,6 +724,42 @@ typedef enum {
 /* @asm: set{condition:condition} {r:r8} */
 #define SET_R_CC(r, condition)                                                \
     DIRECT_ENCODING2((r > 3), false, 2, 0x0F, 0x90 | condition, 0, 0, 0, r)
+/* @asm: mov qword ptr fs:{o:i32}, {r} */
+#define MOV_FS_R(o, r)                                                        \
+    do {                                                                      \
+        WRITE_1(0x64);                                                        \
+        WRITE_1((r) >= 8 ? 0x4C : 0x48);                                      \
+        WRITE_1(0x89);                                                        \
+        WRITE_1(0x04 | (((r) & 7) << 3));                                     \
+        WRITE_1(0x25);                                                        \
+        WRITE_32BIT(o);                                                       \
+    } while (0)
+/* @asm: push qword ptr fs:{o:i32} */
+#define PUSH_FS(o)                                                            \
+    do {                                                                      \
+        WRITE_1(0x64);                                                        \
+        WRITE_1(0xFF);                                                        \
+        WRITE_1(0x34);                                                        \
+        WRITE_1(0x25);                                                        \
+        WRITE_32BIT(o);                                                       \
+    } while (0)
+/* @asm: pop qword ptr fs:{o:i32} */
+#define POP_FS(o)                                                             \
+    do {                                                                      \
+        WRITE_1(0x64);                                                        \
+        WRITE_1(0x8F);                                                        \
+        WRITE_1(0x04);                                                        \
+        WRITE_1(0x25);                                                        \
+        WRITE_32BIT(o);                                                       \
+    } while (0)
+/* @asm: nop dword ptr [rip{d:offset32}] */
+#define NOP_RIP(d)                                                            \
+    do {                                                                      \
+        WRITE_1(0x0F);                                                        \
+        WRITE_1(0x1F);                                                        \
+        WRITE_1(0x05);                                                        \
+        WRITE_32BIT(d);                                                       \
+    } while (0)
 /* @asm: push qword ptr [{rm}] */
 #define PUSH_A(rm) INDIRECT_ENCODING(false, 1, 0xFF, 0, 0, 0x30, 0, rm)
 /* @asm: push {r} */
@@ -1169,7 +1206,10 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
 #define END_CALL_R(r)                                                         \
     do {                                                                      \
         extra_assert(_args_left == 0);                                        \
+        MOV_FS_R(innermost_call_at, REG_X64_RSP);                             \
         CALL_R(r);                                                            \
+        code = write_call_record(                                             \
+            state, code, STACK_DEPTH_SINCE_CALL() - (int)sizeof(long));       \
         STACK_CORRECTION(_initial_stack_depth - state->stack_depth);          \
         state->stack_depth = _initial_stack_depth;                            \
     } while (0);                                                              \
@@ -1178,7 +1218,10 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
 #define END_CALL_I(immed)                                                     \
     do {                                                                      \
         extra_assert(_args_left == 0);                                        \
+        MOV_FS_R(innermost_call_at, REG_X64_RSP);                             \
         CALL_I(immed);                                                        \
+        code = write_call_record(                                             \
+            state, code, STACK_DEPTH_SINCE_CALL() - (int)sizeof(long));       \
         STACK_CORRECTION(_initial_stack_depth - state->stack_depth);          \
         state->stack_depth = _initial_stack_depth;                            \
     } while (0);                                                              \

@@ -2,6 +2,7 @@
 #include "../dispatcher.h"
 #include "../processor.h"
 #include "iencoding.h"
+#include "iwalk.h"
 
 typedef PyObject *(*glue_run_code_func)(MachineCode *code_target,
                                         long *stack_end, long *initial_stack,
@@ -23,6 +24,10 @@ write_glue_run_code_fn(CompilerState *state, bool aligned)
     PUSH_R(REG_X64_R13);
     PUSH_R(REG_X64_R14);
     PUSH_R(REG_X64_R15);
+    /* the run before this one, at ENTRY_SAVED_CALL and ENTRY_SAVED_ENTRY */
+    PUSH_FS(innermost_call_at);
+    PUSH_FS(innermost_entry_at);
+    MOV_FS_R(innermost_entry_at, REG_X64_RBP);
     if (!aligned) {
         SUB_R_I8(REG_X64_RSP, 8);
     }
@@ -37,6 +42,8 @@ write_glue_run_code_fn(CompilerState *state, bool aligned)
     if (!aligned) {
         ADD_R_I8(REG_X64_RSP, 8);
     }
+    POP_FS(innermost_entry_at);
+    POP_FS(innermost_call_at);
     POP_R(REG_X64_R15);
     POP_R(REG_X64_R14);
     POP_R(REG_X64_R13);
@@ -53,7 +60,7 @@ psyco_processor_run(PyThreadState *tstate, CodeBufferObject *codebuf,
                     long initial_stack[])
 {
     int argc = RUN_ARGC(codebuf);
-    int regs_saved = 7;
+    int regs_saved = 9;
     int return_address = 1;
     /* we need to work out if the call to psyco code would be made with the
      * stack 16 bytes aligned and adjust accordingly - we assume everything
@@ -93,6 +100,7 @@ psyco_processor_init(void)
     MachineCode *limit;
     CodeBufferObject *codebuf = psyco_new_code_buffer(NULL, NULL, &limit);
     CompilerState *state = CompilerState_New(0);
+    walk_init();
     state->code = codebuf->codestart;
     state->codelimit = limit;
     glue_run_code_aligned = (glue_run_code_func)state->code;

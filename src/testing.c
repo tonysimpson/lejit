@@ -8,6 +8,7 @@
 #include <idispatcher.h>
 #include <iinitialize.h>
 #include <ipyencoding.h>
+#include <iwalk.h>
 
 /* A value, and where the generated code finds it */
 typedef struct {
@@ -118,4 +119,11 @@ test_make_code_conditional(long value, int distance)
     conditional_jump_to(&jump, is_zero, CC_ALWAYS_TRUE);
     make_code_conditional(state, jump.code, condition, NULL);
     return run_code(test, Value_New(CompileTime_New(false)));
+}
+
+/* The code of each compiled call running on this thread, innermost first */
+Py_EXPORTED_SYMBOL PyObject *
+test_compiled_codes(void)
+{
+    return walk_compiled_codes();
 }

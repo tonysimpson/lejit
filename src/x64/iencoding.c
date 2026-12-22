@@ -388,13 +388,14 @@ write_to_stack(CompilerState *state, MachineCode *code, Source source,
     return code;
 }
 
-/* makes room in the code buffer partway through an instruction's code, as
-   END_CODE does at its end, for code that can be long: a long input array
-   writes a word for each item */
+/* makes room in the code buffer partway through an instruction's code, for
+   code that can be long: a long input array writes a word for each item.
+   What's left of the instruction gets BUFFER_MARGIN, as each instruction
+   does at its start (pycompiler.c). */
 static MachineCode *
 code_room(CompilerState *state, MachineCode *code)
 {
-    if (code >= state->codelimit) {
+    if (state->codelimit - code < BUFFER_MARGIN) {
         state->code = code;
         le_trace_end_code(state);
         CompilerState_EmergencyCodeRoom(state);
@@ -580,6 +581,8 @@ psyco_call_psyco(CompilerState *state, CodeBufferObject *codebuf,
     state->stack_depth += stack_correction;
 
     CALL_I(codebuf->codestart);
+    code = write_call_record(state, code,
+                             STACK_DEPTH_SINCE_CALL() - (int)sizeof(long));
     /* psyco callees remove args :| */
     state->stack_depth = initial_stack_depth;
     /* remove stack correction */
