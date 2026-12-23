@@ -78,6 +78,13 @@ _find_merge_points(PyCodeObject *co)
             add_entry(entry_count, jump_target(instr) + CODE_UNIT);
             add_entry(entry_count, instr.next);
             break;
+        case CALL:
+            /* a direct call has two ways out, into its callee's compiled
+               code or the slow call (pycompiler.c:direct_call): they join
+               here */
+            add_entry(entry_count, instr.next);
+            add_entry(entry_count, instr.next);
+            break;
         default:
             add_entry(entry_count, instr.next);
         }

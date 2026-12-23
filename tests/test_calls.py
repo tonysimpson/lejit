@@ -407,6 +407,40 @@ print(site_count() - before)
     assert run_script(script) == "1\n"
 
 
+def test_the_ways_out_of_a_direct_call_join():
+    # The first call takes the slow way, which compiles add_one, and later
+    # calls go into its compiled code. What follows the call is compiled
+    # once, for both.
+    script = """
+import ctypes
+import dis
+import lejit
+
+versions = ctypes.PyDLL(lejit.__file__).test_merge_point_versions
+versions.argtypes = [ctypes.py_object, ctypes.c_int]
+versions.restype = ctypes.c_ssize_t
+
+def add_one(a):
+    return a + 1
+
+def call(a):
+    b = add_one(a)
+    return b * 2
+
+for _ in range(5):
+    call(1)
+assert lejit.is_compiled(call)
+instructions = list(dis.get_instructions(call))
+after_call = next(
+    following.offset
+    for instruction, following in zip(instructions, instructions[1:])
+    if instruction.opname == "CALL"
+)
+print(versions(call.__code__, after_call))
+"""
+    assert run_script(script) == "1\n"
+
+
 def test_direct_call_after_the_code_changes():
     # a compiled call of a function goes on calling its new code
     script = """

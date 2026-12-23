@@ -2,6 +2,7 @@
    small piece of code, runs it and returns the result. */
 #include "codegen.h"
 #include "codemanager.h"
+#include "mergepoints.h"
 #include "Python/pyframe.h"
 #include "processor.h"
 #include "v_mem_mov.h"
@@ -73,6 +74,26 @@ Py_EXPORTED_SYMBOL Py_ssize_t
 test_direct_call_site_count(void)
 {
     return direct_call_site_count();
+}
+
+/* How many versions of compiled code 'co' has from 'position', or -1 if
+   that isn't a merge point. Paths that join there share one version. */
+Py_EXPORTED_SYMBOL Py_ssize_t
+test_merge_point_versions(PyCodeObject *co, int position)
+{
+    MergePoint *mp =
+        psyco_exact_merge_point(psyco_get_merge_points(co, 0), position);
+    if (mp == NULL) {
+        return -1;
+    }
+    Py_ssize_t versions = 0;
+    PyObject *fatlist = mp->versions.fatlist;
+    for (Py_ssize_t i = 0; i < PyList_GET_SIZE(fatlist); i++) {
+        if (Py_IS_TYPE(PyList_GET_ITEM(fatlist, i), &CodeBuffer_Type)) {
+            versions++;
+        }
+    }
+    return versions;
 }
 
 Py_EXPORTED_SYMBOL void
