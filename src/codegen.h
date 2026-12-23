@@ -103,20 +103,6 @@ Value *psyco_generic_call(CompilerState *state, void *c_function, int flags,
 Value *machine_call_compiled(CompilerState *state, Value *target, Value **args,
                              int count, Value *callee_frame);
 
-/* To emit the call to other code blocks emitted by Psyco. 'argsources' gives
-   the run-time sources for the arguments, as specified by
-   psyco_build_frame(). */
-Value *psyco_call_psyco(CompilerState *state, CodeBufferObject *codebuf,
-                        Source argsources[], int argcount);
-
-static inline int
-get_arguments_count(ValueArray *values)
-{
-    int retpos = getstack(values->items[RETURN_ADDRESS_INDEX]->source);
-    extra_assert(retpos != RunTime_StackNone);
-    return (retpos - sizeof(long)) / sizeof(long);
-}
-
 /*****************************************************************/
 /***   Emit common instructions                                ***/
 

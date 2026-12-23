@@ -9,37 +9,6 @@
 /***   Frame and arguments building                            ***/
 /***************************************************************/
 
-static void
-fix_run_time_args(CompilerState *state, ValueArray *target, ValueArray *source,
-                  RunTimeSource *sources)
-{
-    int i = target->count;
-    extra_assert(target->count <= source->count);
-    while (i--) {
-        Value *a = source->items[i];
-        if (a != NULL && a->tmp != NULL) {
-            Value *b = a->tmp;
-            if (is_runtime(a->source)) {
-                if (target->items[i] == NULL) {
-                    continue; /* item was removed by psyco_simplify_array() */
-                }
-                if (sources != NULL) {
-                    int argc = state->stack_depth / sizeof(long);
-                    sources[argc] = a->source;
-                }
-                state->stack_depth += sizeof(long);
-                /* arguments get borrowed references */
-                b->source = RunTime_NewStack(state->stack_depth, false, false);
-            }
-            extra_assert(b == target->items[i]);
-            a->tmp = NULL;
-            if (a->array != NullArray) {
-                fix_run_time_args(state, b->array, a->array, sources);
-            }
-        }
-    }
-}
-
 struct fncall_arg_s {
     PyCodeObject *co;
     PyObject *merge_points;
@@ -115,17 +84,6 @@ fncall_collect_arguments(struct fncall_arg_s *fncall, Value *vglobals,
     return true;
 }
 
-static inline void
-fncall_finish_store(struct fncall_arg_s *fncall, CompilerState *state)
-{
-    ValueArray_Release(fncall->input_values);
-
-    /* store the code object */
-    state->frame.co = fncall->co;
-    Py_INCREF(fncall->co); /* XXX never freed */
-    CompilerFrame_Build(state, fncall->merge_points);
-}
-
 static void
 fncall_store_arguments(struct fncall_arg_s *fncall, Value **values)
 {
@@ -162,63 +120,6 @@ fncall_store_arguments(struct fncall_arg_s *fncall, Value **values)
     }
     /* the rest of the array is the currently empty stack,
        set to NULL by ValueArray_New(). */
-}
-
-/* Build a CompilerState "frame" corresponding to the call of a Python
-   function.  If 'sources!=NULL', it is set to an array of the sources of
-   the values that must be pushed to make the call. */
-static CompilerState *
-psyco_build_frame(struct fncall_arg_s *fncall, int recursion,
-                  RunTimeSource **sources)
-{
-    /* build a "frame" in a CompilerState according to the given code
-       object. */
-    ValueArray *arraycopy;
-    CompilerState *state;
-    int rtcount;
-    RunTimeSource *source1;
-
-    state = CompilerState_New(fncall->state_size);
-    state->values.count = fncall->state_size;
-    INIT_PROCESSOR_STATE(state);
-    state->frame.auto_recursion = AUTO_RECURSION(recursion);
-
-    /* duplicate the input_values. If two arguments share some common part,
-       they will also share it in the copy. */
-    clear_tmp_marks(fncall->input_values);
-    arraycopy = ValueArray_New(fncall->input_values->count);
-    ValueArray_Duplicate(arraycopy, fncall->input_values);
-
-    /* simplify arraycopy in the sense of psyco_simplify_array() */
-    rtcount = psyco_simplify_array(arraycopy, NULL);
-
-    /* all run-time arguments or argument parts must be corrected: in the
-       input Value's they have arbitrary sources, but in the new frame's
-       sources they will have to be fetched from the machine stack, where
-       the caller will have pushed them. */
-    if (sources != NULL) {
-        source1 = PyMem_NEW(RunTimeSource, rtcount);
-        if (source1 == NULL && rtcount > 0) {
-            OUT_OF_MEMORY();
-        }
-        *sources = source1;
-    }
-    else {
-        source1 = NULL;
-    }
-    fix_run_time_args(state, arraycopy, fncall->input_values, source1);
-    ValueArray_Release(fncall->input_values);
-    fncall->input_values = arraycopy;
-
-    /* initialize state->values */
-    fncall_store_arguments(fncall, state->values.items);
-    fncall_finish_store(fncall, state);
-
-    /* set up the CALL return address */
-    state->stack_depth += sizeof(long);
-    RETURN_ADDRESS() =
-        Value_New(RunTime_NewStack(state->stack_depth, false, false));
-    return state;
 }
 
 static Value *
@@ -337,11 +238,7 @@ Value *
 psyco_call_pyfunc(CompilerState *state, PyCodeObject *co, Value *vglobals,
                   Value *vdefaults, Value *arg_tuple, int recursion)
 {
-    CodeBufferObject *codebuf;
-    CompilerState *callee_state;
-    Source *sources;
-    Value *result;
-    int tuple_size, argcount, defcount = -2;
+    int tuple_size, defcount = -2;
     struct fncall_arg_s fncall;
 
     if (--recursion < 0) {
@@ -386,36 +283,19 @@ psyco_call_pyfunc(CompilerState *state, PyCodeObject *co, Value *vglobals,
     if (!fncall_init(&fncall, co)) {
         goto fail_to_default; /* unsupported bytecode features */
     }
+    /* Only an inlined call is compiled here. Psyco compiled a frameless
+       copy of the function for each other call site, but compiled code
+       needs its frame now: a direct call is pycompiler.c:try_direct_call. */
+    if (is_inlining(state) ||
+        !(psyco_mp_flags(fncall.merge_points) & MP_FLAGS_INLINABLE)) {
+        goto fail_to_default;
+    }
     if (!fncall_collect_arguments(
             &fncall, vglobals, &PsycoTuple_GET_ITEM(arg_tuple, 0), tuple_size,
             &PsycoTuple_GET_ITEM(vdefaults, 0), defcount)) {
         goto pyerr; /* Python exception (wrong # of arguments) */
     }
-
-    /* try to inline the call */
-    if (!is_inlining(state) &&
-        (psyco_mp_flags(fncall.merge_points) & MP_FLAGS_INLINABLE)) {
-        /* inlining call */
-        result = call_with_inline_frame(state, &fncall, recursion);
-    }
-    else {
-        /* non-inlining call */
-        callee_state = psyco_build_frame(&fncall, recursion, &sources);
-        if (callee_state == NULL) {
-            goto pyerr;
-        }
-        argcount = get_arguments_count(&callee_state->values);
-
-        /* compile the function (this frees callee_state) */
-        codebuf = psyco_compile_code(callee_state,
-                                     CompilerState_Ready(callee_state));
-
-        /* get the run-time argument sources and push them on the stack
-           and write the actual CALL */
-        result = psyco_call_psyco(state, codebuf, sources, argcount);
-        PyMem_FREE(sources);
-    }
-    return result;
+    return call_with_inline_frame(state, &fncall, recursion);
 
 fail_to_default:
     return psyco_generic_call(state, cimpl_call_pyfunc, CfCommonNewRefPyObject,
