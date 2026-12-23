@@ -565,6 +565,7 @@ machine_call_compiled(CompilerState *state, Value *target, Value **args,
     }
     MOV_R_O(REG_TRANSIENT_1, REG_X64_RSP,
             STACK_POS_OFFSET(getstack(target->source)));
+    CHECK_CALL_ALIGNMENT();
     CALL_R(REG_TRANSIENT_1);
     code = write_call_record(state, code,
                              STACK_DEPTH_SINCE_CALL() - (int)sizeof(long),

@@ -1196,6 +1196,19 @@ alignment_padding(int depth)
     return (16 - depth % 16) % 16;
 }
 
+/* In the trace build, stops the program at a call whose stack isn't
+   16-byte aligned. The compiler keeps it aligned by counting the stack it
+   uses: this checks that count against the real stack. */
+#define CHECK_CALL_ALIGNMENT()                                                \
+    do {                                                                      \
+        if (ALL_CHECKS) {                                                     \
+            TEST_R_I(REG_X64_RSP, 15);                                        \
+            BEGIN_SHORT_COND_JUMP(aligned, CC_E);                             \
+            BRKP();                                                           \
+            END_SHORT_JUMP(aligned);                                          \
+        }                                                                     \
+    } while (0)
+
 #define BEGIN_CALL(_num_args)                                                 \
     do {                                                                      \
         int _args_left = (_num_args);                                         \
@@ -1224,6 +1237,7 @@ alignment_padding(int depth)
     do {                                                                      \
         extra_assert(_args_left == 0);                                        \
         MOV_FS_R(innermost_call_at, REG_X64_RSP);                             \
+        CHECK_CALL_ALIGNMENT();                                               \
         CALL_R(r);                                                            \
         code = write_call_record(                                             \
             state, code, STACK_DEPTH_SINCE_CALL() - (int)sizeof(long), NULL,  \
@@ -1239,6 +1253,7 @@ alignment_padding(int depth)
     do {                                                                      \
         extra_assert(_args_left == 0);                                        \
         MOV_FS_R(innermost_call_at, REG_X64_RSP);                             \
+        CHECK_CALL_ALIGNMENT();                                               \
         CALL_I(immed);                                                        \
         code = write_call_record(                                             \
             state, code, STACK_DEPTH_SINCE_CALL() - (int)sizeof(long),        \
