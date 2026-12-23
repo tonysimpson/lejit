@@ -161,6 +161,9 @@ Value *thread_exc_info(CompilerState *state);
    otherwise find through thread-local storage */
 Value *thread_state(CompilerState *state);
 
+/* The thread's current frame, at run time */
+Value *current_frame(CompilerState *state);
+
 /* Psyco meta-equivalent of PyErr_Occurred(). Not to be confused with
    Exception_Occurred(), which tells whether a Psyco-level exception
    is currently set. */

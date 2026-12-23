@@ -1218,7 +1218,8 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
         MOV_FS_R(innermost_call_at, REG_X64_RSP);                             \
         CALL_R(r);                                                            \
         code = write_call_record(                                             \
-            state, code, STACK_DEPTH_SINCE_CALL() - (int)sizeof(long), NULL); \
+            state, code, STACK_DEPTH_SINCE_CALL() - (int)sizeof(long), NULL,  \
+            NULL);                                                            \
         STACK_CORRECTION(_initial_stack_depth - state->stack_depth);          \
         state->stack_depth = _initial_stack_depth;                            \
     } while (0);                                                              \
@@ -1233,7 +1234,7 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
         CALL_I(immed);                                                        \
         code = write_call_record(                                             \
             state, code, STACK_DEPTH_SINCE_CALL() - (int)sizeof(long),        \
-            (copies));                                                        \
+            (copies), NULL);                                                  \
         STACK_CORRECTION(_initial_stack_depth - state->stack_depth);          \
         state->stack_depth = _initial_stack_depth;                            \
     } while (0);                                                              \

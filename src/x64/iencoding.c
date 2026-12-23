@@ -585,8 +585,9 @@ psyco_call_psyco(CompilerState *state, CodeBufferObject *codebuf,
     state->stack_depth += stack_correction;
 
     CALL_I(codebuf->codestart);
-    code = write_call_record(
-        state, code, STACK_DEPTH_SINCE_CALL() - (int)sizeof(long), &copies);
+    code = write_call_record(state, code,
+                             STACK_DEPTH_SINCE_CALL() - (int)sizeof(long),
+                             &copies, NULL);
     /* psyco callees remove args :| */
     state->stack_depth = initial_stack_depth;
     /* remove stack correction */
@@ -611,6 +612,47 @@ psyco_call_psyco(CompilerState *state, CodeBufferObject *codebuf,
         return vresult;
     }
     return run_time_result(state, CfCommonNewRefPyObject);
+}
+
+Value *
+call_compiled_code(CompilerState *state, Value *target, Value **args,
+                   int count, Value *callee_frame)
+{
+    BEGIN_CODE
+    NEED_CC();
+    for (Register reg = 0; reg < REG_TOTAL; reg++) {
+        NEED_REGISTER(reg);
+    }
+    /* the arguments end 16-byte aligned, as the entry glue leaves them */
+    int alignment =
+        (16 - ((count * (int)sizeof(long) + STACK_DEPTH_SINCE_CALL()) % 16)) %
+        16;
+    STACK_CORRECTION(alignment);
+    state->stack_depth += alignment;
+    int depth_before_arguments = state->stack_depth;
+    for (int i = count; i--;) {
+        Source source = args[i]->source;
+        if (is_compiletime(source)) {
+            MOV_R_I(REG_TRANSIENT_1, CompileTime_Get(source)->value);
+            PUSH_R(REG_TRANSIENT_1);
+        }
+        else {
+            extra_assert(is_runtime(source));
+            PUSH_O(REG_X64_RSP, STACK_POS_OFFSET(getstack(source)));
+        }
+        psyco_inc_stackdepth(state);
+    }
+    MOV_R_O(REG_TRANSIENT_1, REG_X64_RSP,
+            STACK_POS_OFFSET(getstack(target->source)));
+    CALL_R(REG_TRANSIENT_1);
+    code = write_call_record(state, code,
+                             STACK_DEPTH_SINCE_CALL() - (int)sizeof(long),
+                             NULL, callee_frame);
+    state->stack_depth = depth_before_arguments;
+    STACK_CORRECTION(-alignment);
+    state->stack_depth -= alignment;
+    END_CODE
+    return run_time_result(state, CfReturnTypePtr);
 }
 
 /* internal, see NEED_CC() */

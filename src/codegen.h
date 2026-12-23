@@ -93,6 +93,16 @@ Value *psyco_generic_call(CompilerState *state, void *c_function, int flags,
 
 #include "cf_flags.h"
 
+/* A direct call of compiled code, at run-time address 'target', with its
+   'count' arguments: pushed last first, as the entry glue does, and popped
+   by the code when it returns. The code may change any register, so the
+   value of each is kept in the stack first. The code runs in
+   'callee_frame', which the walk finds from the call's record. Gives the
+   code's result as it is: a new reference, or NULL for an error, not
+   checked. */
+Value *call_compiled_code(CompilerState *state, Value *target, Value **args,
+                          int count, Value *callee_frame);
+
 /* To emit the call to other code blocks emitted by Psyco. 'argsources' gives
    the run-time sources for the arguments, as specified by
    psyco_build_frame(). */

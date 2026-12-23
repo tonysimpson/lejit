@@ -35,10 +35,13 @@ bool make_unbuildable_locals_real(CompilerState *state);
 /* Writes, right after a call, the no-op that finds the call's record. The
    frame's own return address is 'return_address_at' bytes above rsp at the
    call, or that is negative where it isn't known. 'copies' is where the call
-   pushed its registers, or NULL. */
+   pushed its registers, or NULL. For a call of compiled code,
+   'callee_frame' is the frame that code runs in, in a stack slot; else
+   NULL. */
 MachineCode *write_call_record(CompilerState *state, MachineCode *code,
                                int return_address_at,
-                               const RegisterCopies *copies);
+                               const RegisterCopies *copies,
+                               Value *callee_frame);
 
 /* Where the entry glue's call returns to
    (iprocessor.c:write_glue_run_code_fn): a run ends there */

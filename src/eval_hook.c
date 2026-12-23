@@ -3,47 +3,43 @@
 
 static _PyFrameEvalFunction original_eval_frame = NULL;
 
-static PyObject *
-LeCode_Run(PyThreadState *tstate, CodeBufferObject *codebuf,
-           _PyInterpreterFrame *frame)
+bool
+enter_compiled_frame(PyThreadState *tstate, _PyInterpreterFrame *frame)
 {
-    int argc = RUN_ARGC(codebuf);
-    PyObject *args[argc];
-    PyObject *result;
-    /* the compiled code borrows its arguments from the frame. They stay
-       alive when it stores other values in the frame's slots: the caller
-       has its own references, as ceval doesn't hand them to the frame while
-       an eval hook is set */
-    for (int i = 0; i < argc; i++) {
-        args[i] = PyStackRef_AsPyObjectBorrow(frame->localsplus[i]);
-    }
     /* As ceval does on entry, check that there is C stack left, then count
        the frame towards the limit that sys.setrecursionlimit sets */
     if (_Py_EnterRecursiveCallTstate(tstate, "")) {
         _PyEval_FrameClearAndPop(tstate, frame);
-        return NULL;
+        return false;
     }
     if (tstate->py_recursion_remaining-- <= 0 &&
         _Py_CheckRecursiveCallPy(tstate)) {
-        result = NULL;
+        tstate->py_recursion_remaining++;
+        _PyEval_FrameClearAndPop(tstate, frame);
+        _Py_LeaveRecursiveCallTstate(tstate);
+        return false;
     }
-    else {
-        /* the frame is the current one while it runs, as in ceval, for
-           tracebacks and for the functions it calls */
-        frame->previous = tstate->current_frame;
-        /* and it is begun: past the instructions that make cells and copy
-           free variables, as ceval's is when it runs anything. CPython
-           skips a frame that isn't (_PyFrame_IsIncomplete). Its position
-           after that is only in the calls' records, until something reads
-           it (framepatch.c:update_frames). */
-        if (_PyFrame_IsIncomplete(frame)) {
-            frame->instr_ptr = _PyFrame_GetBytecode(frame) +
-                               _PyFrame_GetCode(frame)->_co_firsttraceable;
-        }
-        tstate->current_frame = frame;
-        result = psyco_processor_run(tstate, codebuf, (long *)args);
-        tstate->current_frame = frame->previous;
+    /* the frame is the current one while it runs, as in ceval, for
+       tracebacks and for the functions it calls */
+    frame->previous = tstate->current_frame;
+    /* and it is begun: past the instructions that make cells and copy
+       free variables, as ceval's is when it runs anything. CPython skips a
+       frame that isn't (_PyFrame_IsIncomplete). Its position after that is
+       only in the calls' records, until something reads it
+       (framepatch.c:update_frames). */
+    if (_PyFrame_IsIncomplete(frame)) {
+        frame->instr_ptr = _PyFrame_GetBytecode(frame) +
+                           _PyFrame_GetCode(frame)->_co_firsttraceable;
     }
+    tstate->current_frame = frame;
+    return true;
+}
+
+PyObject *
+leave_compiled_frame(PyThreadState *tstate, _PyInterpreterFrame *frame,
+                     PyObject *result)
+{
+    tstate->current_frame = frame->previous;
     tstate->py_recursion_remaining++;
     psyco_trash_object(NULL); /* free any trashed object now */
     /* Python expects us to clean up the frame, as its own eval function
@@ -51,6 +47,26 @@ LeCode_Run(PyThreadState *tstate, CodeBufferObject *codebuf,
     _PyEval_FrameClearAndPop(tstate, frame);
     _Py_LeaveRecursiveCallTstate(tstate);
     return result;
+}
+
+static PyObject *
+LeCode_Run(PyThreadState *tstate, CodeBufferObject *codebuf,
+           _PyInterpreterFrame *frame)
+{
+    int argc = RUN_ARGC(codebuf);
+    PyObject *args[argc];
+    /* the compiled code borrows its arguments from the frame. They stay
+       alive when it stores other values in the frame's slots: the caller
+       has its own references, as ceval doesn't hand them to the frame while
+       an eval hook is set */
+    for (int i = 0; i < argc; i++) {
+        args[i] = PyStackRef_AsPyObjectBorrow(frame->localsplus[i]);
+    }
+    if (!enter_compiled_frame(tstate, frame)) {
+        return NULL;
+    }
+    PyObject *result = psyco_processor_run(tstate, codebuf, (long *)args);
+    return leave_compiled_frame(tstate, frame, result);
 }
 
 /* Whether any tool is on for any event */
@@ -135,15 +151,16 @@ can_run_compiled(PyThreadState *tstate, PyCodeObject *co)
     return can_run_compiled_slowly(tstate, co);
 }
 
-PyObject *
-LeFunction_Run(PyThreadState *tstate, PyFunctionObject *func,
-               CodeBufferObject *codebuf, PyObject *const *args, int count)
+_PyInterpreterFrame *
+push_function_frame(PyThreadState *tstate, PyFunctionObject *func,
+                    PyObject *const *args, int count)
 {
     PyCodeObject *co = (PyCodeObject *)func->func_code;
     _PyInterpreterFrame *frame =
         _PyThreadState_PushFrame(tstate, co->co_framesize);
     if (frame == NULL) {
-        return PyErr_NoMemory();
+        PyErr_NoMemory();
+        return NULL;
     }
     /* as _PyEvalFramePushAndInit makes it, with new references to the
        function and the arguments */
@@ -152,6 +169,18 @@ LeFunction_Run(PyThreadState *tstate, PyFunctionObject *func,
                         count, tstate->current_frame);
     for (int i = 0; i < count; i++) {
         frame->localsplus[i] = PyStackRef_FromPyObjectNew(args[i]);
+    }
+    return frame;
+}
+
+PyObject *
+LeFunction_Run(PyThreadState *tstate, PyFunctionObject *func,
+               CodeBufferObject *codebuf, PyObject *const *args, int count)
+{
+    _PyInterpreterFrame *frame =
+        push_function_frame(tstate, func, args, count);
+    if (frame == NULL) {
+        return NULL;
     }
     return LeCode_Run(tstate, codebuf, frame);
 }

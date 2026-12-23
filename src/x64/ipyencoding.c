@@ -57,6 +57,21 @@ thread_state(CompilerState *state)
     return tstate;
 }
 
+Value *
+current_frame(CompilerState *state)
+{
+    Register reg;
+    Value *frame;
+    BEGIN_CODE
+    NEED_FREE_REG(reg);
+    MOV_R_O(reg, REG_X64_RBP, TSTATE_OFFSET);
+    MOV_R_O(reg, reg, offsetof(PyThreadState, current_frame));
+    END_CODE
+    frame = Value_New(RunTime_New(reg, false, false));
+    REG_NUMBER(state, reg) = frame;
+    return frame;
+}
+
 Condition
 PsycoErr_Occurred(CompilerState *state)
 {

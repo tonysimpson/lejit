@@ -1050,13 +1050,54 @@ typedef struct {
     EntryPoint *entry_point; /* for the function's globals and builtins */
 } DirectCallSite;
 
-/* The call of cimpl_call_compiled when the compiled code of 'site' isn't
-   there to call: the first call, which compiles it, or the callee can't run
-   compiled code now. Kept out of the hot path. */
-static Py_NO_INLINE PyObject *
-call_compiled_slowly(PyThreadState *tstate, DirectCallSite *site,
-                     PyObject **stack, int count)
+/* The first half of a direct call of the function of 'site' with its
+   'count' positional arguments, where 'stack' holds it, NULL and the
+   arguments: pushes its frame and makes it the running one. Gives the
+   compiled code to call with the arguments. Gives NULL where the call is
+   made slowly instead (cimpl_call_slowly): the compiled code isn't there
+   yet, or can't run now. Gives NULL with an exception where the frame
+   couldn't be made. The caller's frame is brought up to date first, as in
+   cimpl_call. */
+static MachineCode *
+cimpl_enter_direct(PyThreadState *tstate, DirectCallSite *site,
+                   PyObject **stack, int count)
 {
+    if (tstate->current_frame->frame_obj != NULL) {
+        update_current_frame();
+    }
+    CodeBufferObject *codebuf = site->entry_point->codebuf;
+    if (codebuf == NULL ||
+        site->function->func_code != (PyObject *)site->code ||
+        !can_run_compiled(tstate, site->code)) {
+        return NULL;
+    }
+    _PyInterpreterFrame *frame =
+        push_function_frame(tstate, site->function, stack + 2, count);
+    if (frame == NULL || !enter_compiled_frame(tstate, frame)) {
+        return NULL;
+    }
+    return codebuf->codestart;
+}
+
+/* The second half: after the compiled code has returned 'result', pops
+   its frame and gives 'result' */
+static PyObject *
+cimpl_leave_direct(PyThreadState *tstate, _PyInterpreterFrame *frame,
+                   PyObject *result)
+{
+    return leave_compiled_frame(tstate, frame, result);
+}
+
+/* The call of 'site' when cimpl_enter_direct didn't enter it: the first
+   call, which compiles the code, or the callee can't run compiled code
+   now. Nothing to do if entering failed. */
+static PyObject *
+cimpl_call_slowly(PyThreadState *tstate, DirectCallSite *site,
+                  PyObject **stack, int count)
+{
+    if (_PyErr_Occurred(tstate)) {
+        return NULL;
+    }
     if (site->function->func_code == (PyObject *)site->code &&
         can_run_compiled(tstate, site->code)) {
         CodeBufferObject *codebuf =
@@ -1071,30 +1112,51 @@ call_compiled_slowly(PyThreadState *tstate, DirectCallSite *site,
 
 /* CALL of the function of 'site' with its 'count' positional parameters,
    where 'stack' holds it, NULL and the arguments. While its code is the
-   same, its compiled code is called directly in a frame of its own, without
-   vectorcall and the eval hook. No compiled code to call sends the call to
-   call_compiled_slowly. The frame is brought up to date as in
-   cimpl_call. */
-static PyObject *
-cimpl_call_compiled(PyThreadState *tstate, DirectCallSite *site,
-                    PyObject **stack, int count)
+   same, its compiled code is called directly, in a frame of its own,
+   without vectorcall, the eval hook or the entry glue: cimpl_enter_direct,
+   the call, cimpl_leave_direct. Else the call is cimpl_call_slowly. */
+static Value *
+direct_call(CompilerState *state, DirectCallSite *site, ValueArray *stack,
+            int count)
 {
-    CodeBufferObject *codebuf = site->entry_point->codebuf;
-    if (tstate->current_frame->frame_obj != NULL) {
-        update_current_frame();
+    Value *tstate = thread_state(state);
+    Value *result = NULL;
+    Value *target =
+        psyco_generic_call(state, cimpl_enter_direct, CfReturnTypePtr, "vlil",
+                           tstate, (long)site, stack, (long)count);
+    if (target == NULL) {
+        goto done;
     }
-    if (codebuf != NULL &&
-        site->function->func_code == (PyObject *)site->code &&
-        can_run_compiled(tstate, site->code)) {
-        return LeFunction_Run(tstate, site->function, codebuf, stack + 2,
-                              count);
+    Condition entered = integer_non_null(state, target);
+    if (entered == CC_ERROR) {
+        goto done;
     }
-    return call_compiled_slowly(tstate, site, stack, count);
+    if (runtime_condition_t(state, entered)) {
+        Value *frame = current_frame(state);
+        Value *returned =
+            call_compiled_code(state, target, stack->items + 2, count, frame);
+        if (returned != NULL) {
+            result = psyco_generic_call(state, cimpl_leave_direct,
+                                        CfCommonNewRefPyObject, "vvv", tstate,
+                                        frame, returned);
+            Value_Decref(returned, state);
+        }
+        Value_Decref(frame, state);
+    }
+    else {
+        result = psyco_generic_call(state, cimpl_call_slowly,
+                                    CfCommonNewRefPyObject, "vlil", tstate,
+                                    (long)site, stack, (long)count);
+    }
+done:
+    Value_XDecref(target, state);
+    Value_Decref(tstate, state);
+    return result;
 }
 
 /* A call with no keywords and no self of a Python function known while
    compiling, which takes exactly 'count' positional arguments, and whose
-   code LeJIT can compile: a direct call (cimpl_call_compiled). Gives NULL
+   code LeJIT can compile: a direct call (direct_call). Gives NULL
    with no exception set for any other call. */
 static Value *
 call_compiled(CompilerState *state, ValueArray *stack, int count)
@@ -1104,8 +1166,6 @@ call_compiled(CompilerState *state, ValueArray *stack, int count)
     PyCodeObject *co;
     EntryPoint *entry_point;
     DirectCallSite *site;
-    Value *tstate;
-    Value *result;
     if (is_inlining(state) || !is_compiletime(callable->source)) {
         return NULL;
     }
@@ -1136,12 +1196,7 @@ call_compiled(CompilerState *state, ValueArray *stack, int count)
     site->function = function;
     site->code = (PyCodeObject *)Py_NewRef(co);
     site->entry_point = entry_point;
-    tstate = thread_state(state);
-    result =
-        psyco_generic_call(state, cimpl_call_compiled, CfCommonNewRefPyObject,
-                           "vlil", tstate, (long)site, stack, (long)count);
-    Value_Decref(tstate, state);
-    return result;
+    return direct_call(state, site, stack, count);
 }
 
 typedef Value *(*MetaO)(CompilerState *state, Value *self, Value *argument);
