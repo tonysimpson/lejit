@@ -48,11 +48,11 @@ typedef struct {
 /* Whether the call's record knows its locals */
 bool compiled_call_knows_locals(const CompiledCall *call);
 
-/* Whether the record knows local 'index' of the call, from
-   co_localsplusnames; if so, '*value' is it (borrowed), or NULL if it is
-   unbound. A virtual value isn't known yet. */
-bool compiled_call_local(const CompiledCall *call, int index,
-                         PyObject **value);
+/* Local 'index' of the call, from co_localsplusnames. Gives 1 with
+   '*value' a new reference to it, or NULL if it is unbound; 0 if the
+   record doesn't know it; -1 with an exception set if making a virtual
+   value failed. */
+int compiled_call_local(const CompiledCall *call, int index, PyObject **value);
 
 /* Calls 'visit' for each compiled call running on this thread, innermost
    first. Stops at the first that returns false, and returns false then. */

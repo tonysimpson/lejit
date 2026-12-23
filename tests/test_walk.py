@@ -158,3 +158,42 @@ def run(a=1):
 
 seen = []
 """).splitlines()[1] == "run False {'a': 1} []"
+
+
+def test_virtual_locals_are_made_from_their_parts():
+    # read from inside a + call, which doesn't make the locals real first
+    assert (
+        walked_locals("""
+class Adds:
+    def __add__(self, other):
+        seen.append(compiled_locals())
+        return 0
+
+    def method(self):
+        return "method"
+
+def virtuals(adds, a, f):
+    pair = (a.upper(), a)
+    nested = (pair, (a,))
+    float = f * 2.0
+    method = adds.method
+    builtin = a.upper
+    items = [a]
+    adds + 1
+    locals = seen[-1][1][2]
+    locals["method"] = locals["method"]()
+    locals["builtin"] = locals["builtin"]()
+    del locals["adds"]
+    return seen[-1][1][:2] + (locals, seen[-1][1][3])
+
+def run():
+    return [virtuals(Adds(), "a", 1.5)]
+
+seen = []
+""")
+        == (
+            "virtuals False {'a': 'a', 'f': 1.5, 'pair': ('A', 'a'),"
+            " 'nested': (('A', 'a'), ('a',)), 'float': 3.0, 'method': 'method',"
+            " 'builtin': 'A'} ['items']\n"
+        )
+    )

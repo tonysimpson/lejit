@@ -22,6 +22,7 @@
 typedef enum {
     LOCAL_IN_SLOT,
     LOCAL_CONSTANT,
+    LOCAL_VIRTUAL,
     LOCAL_NOT_KNOWN,
 } LocalKind;
 
@@ -32,6 +33,9 @@ typedef struct {
         /* CONSTANT: the object, a reference of the record's, or NULL if
            the local is unbound */
         PyObject *constant;
+        /* VIRTUAL: a copy of the value, its run-time parts at their slots
+           (frozen_copy), to make the object from */
+        Value *frozen;
     };
 } LocalPlace;
 
@@ -98,19 +102,100 @@ local_count(CompilerState *state)
     return co->co_nlocalsplus;
 }
 
+/* Stores 'value' in a slot if it is only in a register, or each of its
+   parts if it is virtual */
+static MachineCode *
+store_register_value(CompilerState *state, MachineCode *code, Value *value)
+{
+    if (value == NULL) {
+        return code;
+    }
+    if (is_runtime(value->source)) {
+        if (getstack(value->source) == RUNTIME_STACK_NONE &&
+            getreg(value->source) != REG_NONE) {
+            SAVE_REG_VALUE(value, getreg(value->source));
+        }
+    }
+    else if (is_virtualtime(value->source)) {
+        for (int i = 0; i < value->array->count; i++) {
+            code = store_register_value(state, code, value->array->items[i]);
+        }
+    }
+    return code;
+}
+
 MachineCode *
 store_register_locals(CompilerState *state, MachineCode *code)
 {
     int count = local_count(state);
     for (int i = 0; i < count; i++) {
-        Value *local = LOCALS_ARRAY[i];
-        if (local != NULL && is_runtime(local->source) &&
-            getstack(local->source) == RUNTIME_STACK_NONE &&
-            getreg(local->source) != REG_NONE) {
-            SAVE_REG_VALUE(local, getreg(local->source));
-        }
+        code = store_register_value(state, code, LOCALS_ARRAY[i]);
     }
     return code;
+}
+
+/* The slot of run-time 'value' at the call, as an offset from rsp, or -1
+   if it has none */
+static int
+slot_of(CompilerState *state, Value *value, const RegisterCopies *copies)
+{
+    int at = (int)getstack(value->source);
+    Register reg = getreg(value->source);
+    if (at == RUNTIME_STACK_NONE && reg != REG_NONE && copies != NULL) {
+        at = copies->at[reg];
+    }
+    return at == RUNTIME_STACK_NONE ? -1 : state->stack_depth - at;
+}
+
+/* A frozen copy's run-time parts are at their offset from rsp plus this,
+   as stack position 0 means none. Its maker reads a part at 'data' plus
+   its position (vcompiler.c:direct_read_value), so 'data' is rsp less
+   this. */
+#define FROZEN_SKEW ((int)sizeof(long))
+
+/* A copy of virtual 'value' a reader can make the object from at run
+   time: each run-time part at its slot, constants shared. NULL if a part
+   has no slot, or a virtual part has no maker. */
+static Value *
+frozen_copy(CompilerState *state, Value *value, const RegisterCopies *copies)
+{
+    if (value == NULL) {
+        return NULL;
+    }
+    switch (gettime(value->source)) {
+    case RunTime: {
+        int slot = slot_of(state, value, copies);
+        if (slot < 0) {
+            return NULL;
+        }
+        return Value_New(RunTime_NewStack(slot + FROZEN_SKEW, false, false));
+    }
+    case CompileTime:
+        sk_incref(CompileTime_Get(value->source));
+        return Value_New(value->source);
+    default: {
+        if (VirtualTime_Get(value->source)->direct_compute_fn == NULL) {
+            return NULL;
+        }
+        Value *copy = Value_New(value->source);
+        int count = value->array->count;
+        if (count > 0) {
+            copy->array = ValueArray_New(count);
+        }
+        for (int i = 0; i < count; i++) {
+            Value *part = value->array->items[i];
+            if (part == NULL) {
+                continue;
+            }
+            copy->array->items[i] = frozen_copy(state, part, copies);
+            if (copy->array->items[i] == NULL) {
+                Value_Decref(copy, NULL);
+                return NULL;
+            }
+        }
+        return copy;
+    }
+    }
 }
 
 static LocalPlace
@@ -125,15 +210,15 @@ local_place(CompilerState *state, Value *local, const RegisterCopies *copies)
         return (LocalPlace){LOCAL_CONSTANT, .constant = object};
     }
     if (is_runtime(local->source)) {
-        int at = (int)getstack(local->source);
-        Register reg = getreg(local->source);
-        if (at == RUNTIME_STACK_NONE && reg != REG_NONE && copies != NULL) {
-            at = copies->at[reg];
+        int slot = slot_of(state, local, copies);
+        if (slot >= 0) {
+            return (LocalPlace){LOCAL_IN_SLOT, .slot = slot};
         }
-        if (at != RUNTIME_STACK_NONE) {
-            return (LocalPlace){LOCAL_IN_SLOT,
-                                .slot = state->stack_depth - at};
-        }
+        return (LocalPlace){LOCAL_NOT_KNOWN};
+    }
+    Value *frozen = frozen_copy(state, local, copies);
+    if (frozen != NULL) {
+        return (LocalPlace){LOCAL_VIRTUAL, .frozen = frozen};
     }
     return (LocalPlace){LOCAL_NOT_KNOWN};
 }
@@ -211,21 +296,25 @@ compiled_call_knows_locals(const CompiledCall *call)
     return call->record->locals != NULL;
 }
 
-bool
+int
 compiled_call_local(const CompiledCall *call, int index, PyObject **value)
 {
     LocalPlace place = call->record->locals[index];
     switch (place.kind) {
     case LOCAL_IN_SLOT:
-        *value = *(PyObject **)(call->rsp + place.slot);
-        return true;
+        *value = Py_XNewRef(*(PyObject **)(call->rsp + place.slot));
+        return 1;
     case LOCAL_CONSTANT:
-        *value = place.constant;
-        return true;
+        *value = Py_XNewRef(place.constant);
+        return 1;
+    case LOCAL_VIRTUAL:
+        *value = direct_xobj_value(place.frozen, call->rsp - FROZEN_SKEW);
+        return *value != NULL ? 1 : -1;
     case LOCAL_NOT_KNOWN:
         break;
     }
-    return false;
+    *value = NULL;
+    return 0;
 }
 
 bool

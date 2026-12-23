@@ -159,11 +159,16 @@ append_locals(const CompiledCall *call, void *found)
     for (int i = 0; ok && i < call->code->co_nlocalsplus; i++) {
         PyObject *value;
         PyObject *name = PyTuple_GET_ITEM(call->code->co_localsplusnames, i);
-        if (!compiled_call_local(call, i, &value)) {
+        int known = compiled_call_local(call, i, &value);
+        if (known < 0) {
+            ok = false;
+        }
+        else if (known == 0) {
             ok = PyList_Append(not_known, name) == 0;
         }
         else if (value != NULL) {
             ok = PyDict_SetItem(locals, name, value) == 0;
+            Py_DECREF(value);
         }
     }
     PyObject *item =
