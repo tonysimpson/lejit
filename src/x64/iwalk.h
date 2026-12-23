@@ -60,8 +60,9 @@ bool compiled_call_knows_locals(const CompiledCall *call);
    value failed. */
 int compiled_call_local(const CompiledCall *call, int index, PyObject **value);
 
-/* Calls 'visit' for each compiled call running on this thread, innermost
-   first. Stops at the first that returns false, and returns false then. */
+/* Calls 'visit' for each compiled call running in this thread state,
+   innermost first. Stops at the first that returns false, and returns false
+   then. */
 typedef bool (*CallVisitor)(const CompiledCall *call, void *data);
 bool walk_compiled_calls(CallVisitor visit, void *data);
 

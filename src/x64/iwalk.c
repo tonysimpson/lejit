@@ -17,7 +17,8 @@
    there. */
 #include "../codegen.h"
 #include "../vcompiler.h"
-#include "iencoding.h" /* which includes iwalk.h */
+#include "iencoding.h"   /* which includes iwalk.h */
+#include "ipyencoding.h" /* TSTATE_OFFSET */
 
 /* Where a local is at a call */
 typedef enum {
@@ -322,36 +323,48 @@ compiled_call_local(const CompiledCall *call, int index, PyObject **value)
     return 0;
 }
 
+/* Visits the calls of one run, from its innermost 'call' out to its
+   'entry' */
+static bool
+walk_run(char *call, char *entry, CallVisitor visit, void *data)
+{
+    char *rsp = call;
+    struct _PyInterpreterFrame *frame =
+        *(struct _PyInterpreterFrame **)(entry + ENTRY_SAVED_FRAME);
+    for (;;) {
+        MachineCode *return_address = ((MachineCode **)rsp)[-1];
+        if (return_address == entry_return) {
+            return true;
+        }
+        CallRecord *record = call_record_at(return_address);
+        /* the run's outermost call returns to the entry glue */
+        bool outermost =
+            record->return_address_at >= 0 &&
+            *(MachineCode **)(rsp + record->return_address_at) == entry_return;
+        CompiledCall found = {record->code, record->position,
+                              outermost ? frame : NULL, record, rsp};
+        if (!visit(&found, data)) {
+            return false;
+        }
+        if (record->return_address_at < 0) {
+            return true; /* where the frame's return address is isn't known */
+        }
+        rsp += record->return_address_at + sizeof(long);
+    }
+}
+
 bool
 walk_compiled_calls(CallVisitor visit, void *data)
 {
+    PyThreadState *tstate = PyThreadState_GetUnchecked();
     char *call = innermost.call;
     char *entry = innermost.entry;
     while (entry != NULL && call != NULL) {
-        /* the frames of one run, out to its entry */
-        char *rsp = call;
-        struct _PyInterpreterFrame *frame =
-            *(struct _PyInterpreterFrame **)(entry + ENTRY_SAVED_FRAME);
-        for (;;) {
-            MachineCode *return_address = ((MachineCode **)rsp)[-1];
-            if (return_address == entry_return) {
-                break;
-            }
-            CallRecord *record = call_record_at(return_address);
-            /* the run's outermost call returns to the entry glue */
-            bool outermost =
-                record->return_address_at >= 0 &&
-                *(MachineCode **)(rsp + record->return_address_at) ==
-                    entry_return;
-            CompiledCall found = {record->code, record->position,
-                                  outermost ? frame : NULL, record, rsp};
-            if (!visit(&found, data)) {
-                return false;
-            }
-            if (record->return_address_at < 0) {
-                break; /* where the frame's return address is isn't known */
-            }
-            rsp += record->return_address_at + sizeof(long);
+        /* a run of another thread state on this thread, such as a
+           subinterpreter's, isn't this one's to read */
+        if (*(PyThreadState **)(entry + TSTATE_OFFSET) == tstate &&
+            !walk_run(call, entry, visit, data)) {
+            return false;
         }
         call = *(char **)(entry + ENTRY_SAVED_CALL);
         entry = *(char **)(entry + ENTRY_SAVED_ENTRY);

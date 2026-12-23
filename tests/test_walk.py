@@ -294,3 +294,23 @@ catches = make_catches("free")
 def run():
     return catches()
 """) == "('catches', 'free')\n"
+
+
+def test_a_subinterpreter_reads_only_its_own_runs():
+    # warnings.warn reads the frames in the subinterpreter, on the thread
+    # where a run of the main one waits below
+    assert run_compiled("""
+import atexit
+from concurrent import interpreters
+
+interpreter = interpreters.create()
+atexit.register(interpreter.close)
+
+def enters():
+    here = [1, 2]
+    interpreter.exec("import warnings; warnings.warn('w')")
+    return here
+
+def run():
+    return enters()
+""") == "[1, 2]\n"
