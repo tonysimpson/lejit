@@ -28,6 +28,8 @@ write_glue_run_code_fn(CompilerState *state)
     PUSH_FS(innermost_call_at);
     PUSH_FS(innermost_entry_at);
     MOV_FS_R(innermost_entry_at, REG_X64_RBP);
+    /* this run's frame, the thread's current one, at ENTRY_SAVED_FRAME */
+    PUSH_O(REG_X64_RCX, offsetof(PyThreadState, current_frame));
     /* Start the arguments where they end 16-byte aligned, as the call
        needs: rsp = ((rsp - argument bytes) & -16) + argument bytes */
     MOV_R_R(REG_X64_RAX, REG_X64_RSI);

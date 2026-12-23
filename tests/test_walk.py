@@ -197,3 +197,76 @@ seen = []
             " 'builtin': 'A'} ['items']\n"
         )
     )
+
+
+FRAMES_SCRIPT = """
+import ctypes
+import lejit
+
+frame_codes = ctypes.PyDLL(lejit.__file__).test_compiled_frame_codes
+frame_codes.restype = ctypes.py_object
+
+{test}
+
+for _ in range(3):  # later calls run compiled
+    found = run()
+print([code and code.co_name for code in found])
+"""
+
+
+def walked_frames(test):
+    command = [sys.executable, "-c", FRAMES_SCRIPT.format(test=test)]
+    process = subprocess.run(command, capture_output=True, text=True, timeout=30)
+    assert process.returncode == 0, process.stderr
+    return process.stdout
+
+
+def test_each_run_has_its_frame():
+    assert walked_frames("""
+def inner():
+    return frame_codes()
+
+def run():
+    return inner()
+""") == "['inner', 'run']\n"
+
+
+def test_a_closure_has_its_frame():
+    # nothing reaches psyco_call_psyco, so every compiled call has a frame
+    assert walked_frames("""
+def run():
+    def helper():
+        return frame_codes()
+    return helper()
+""") == "['helper', 'run']\n"
+
+
+def run_compiled(script):
+    """Runs 'script', in which run() returns what to print, three times so
+    that the last runs compiled."""
+    script = script + "\nfor _ in range(3):\n    found = run()\nprint(found)\n"
+    command = [sys.executable, "-c", "import lejit\n" + script]
+    process = subprocess.run(command, capture_output=True, text=True, timeout=30)
+    assert process.returncode == 0, process.stderr
+    return process.stdout
+
+
+def test_a_frame_read_is_brought_up_to_date():
+    # nothing stores the locals or the line at a +: the reader's update does
+    assert run_compiled("""
+import sys
+
+class Adds:
+    def __add__(self, other):
+        caller = sys._getframe(1)
+        locals = dict(caller.f_locals, adder=...)
+        return (locals, caller.f_lineno - caller.f_code.co_firstlineno)
+
+def adds(a, adder):
+    before = a.upper()  # the last call that stores the locals
+    line_2 = 2
+    return adder + 1
+
+def run():
+    return adds("a", Adds())
+""") == "({'a': 'a', 'adder': Ellipsis, 'before': 'A', 'line_2': 2}, 3)\n"

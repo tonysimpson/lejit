@@ -2,6 +2,7 @@
    small piece of code, runs it and returns the result. */
 #include "codegen.h"
 #include "codemanager.h"
+#include "Python/pyframe.h"
 #include "processor.h"
 #include "v_mem_mov.h"
 #include "vcompiler.h"
@@ -179,6 +180,27 @@ append_locals(const CompiledCall *call, void *found)
     Py_XDECREF(locals);
     Py_XDECREF(not_known);
     return appended;
+}
+
+static bool
+append_frame_code(const CompiledCall *call, void *codes)
+{
+    PyObject *code = call->frame != NULL
+                         ? (PyObject *)_PyFrame_GetCode(call->frame)
+                         : Py_None;
+    return PyList_Append(codes, code) == 0;
+}
+
+/* For each compiled call running on this thread, innermost first, the
+   code of the CPython frame it runs in, or None if it has none */
+Py_EXPORTED_SYMBOL PyObject *
+test_compiled_frame_codes(void)
+{
+    PyObject *codes = PyList_New(0);
+    if (codes != NULL && !walk_compiled_calls(append_frame_code, codes)) {
+        Py_CLEAR(codes);
+    }
+    return codes;
 }
 
 /* (code, position, locals, not known) of each compiled call running on

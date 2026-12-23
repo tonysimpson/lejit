@@ -13,6 +13,8 @@ extern long innermost_entry_at; /* rbp of the innermost entry from C */
    rbp (iprocessor.c:write_glue_run_code_fn) */
 #define ENTRY_SAVED_CALL (-7 * (int)sizeof(long))
 #define ENTRY_SAVED_ENTRY (-8 * (int)sizeof(long))
+/* and the CPython frame the run is in */
+#define ENTRY_SAVED_FRAME (-9 * (int)sizeof(long))
 
 /* Where a call pushed each register's value for its record, as a stack
    position, or RUNTIME_STACK_NONE. A call on a path taken only at run time
@@ -41,6 +43,10 @@ extern MachineCode *entry_return;
 typedef struct {
     PyCodeObject *code; /* NULL for code that isn't Python's */
     int position;       /* of the instruction, in bytes, or -1 */
+    /* the CPython frame the call runs in: its run's, for the run's
+       outermost call. NULL for the others, compiled-to-compiled calls,
+       which have none. */
+    struct _PyInterpreterFrame *frame;
     const struct CallRecord *record;
     char *rsp; /* at the call */
 } CompiledCall;

@@ -35,6 +35,8 @@ PATCHED = [
     "_PyThread_CurrentFrames",
     "_PyCoro_ComputeOrigin",
     "PyTraceBack_Here",
+    "PyFrame_GetLineNumber",
+    "PyFrame_GetLasti",
 ]
 
 

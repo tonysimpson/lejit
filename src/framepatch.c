@@ -7,14 +7,95 @@
    What we'd want from CPython instead is one hook, called before anything
    reads the frame chain. Then this file goes away.
 
-   Compiled calls still have frames for now, so each patch only runs
-   CPython's function. */
+   Compiled calls still have frames for now, but don't keep their locals
+   and position in them. A patch that reads them brings the frame up to
+   date first (update_frame), then runs CPython's function. */
+#include "Python/pyframe.h"
+#include "bytecode.h"
+#include <iencoding.h> /* and with it iwalk.h */
 #include <ipatch.h>
 #include <Python.h>
 #include <stdbool.h>
 #define Py_BUILD_CORE
 #include <internal/pycore_genobject.h> /* _PyCoro_ComputeOrigin */
 #undef Py_BUILD_CORE
+
+/* Puts the locals and position the call's record knows in the frame it
+   runs in. Locals the record doesn't know are left as they are. All the
+   new values are taken before the old ones are released, which can run
+   any code. */
+static void
+bring_up_to_date(const CompiledCall *call)
+{
+    _PyInterpreterFrame *frame = call->frame;
+    extra_assert(call->code == _PyFrame_GetCode(frame));
+    if (call->position >= 0) {
+        frame->instr_ptr =
+            _PyFrame_GetBytecode(frame) + call->position / CODE_UNIT;
+    }
+    int count = call->code->co_nlocalsplus;
+    if (count == 0 || !compiled_call_knows_locals(call)) {
+        return;
+    }
+    _PyStackRef old[count];
+    int changed = 0;
+    for (int i = 0; i < count; i++) {
+        PyObject *value;
+        int known = compiled_call_local(call, i, &value);
+        if (known < 0) {
+            PyErr_Clear(); /* the local is left as it was */
+        }
+        if (known <= 0) {
+            continue;
+        }
+        if (PyStackRef_AsPyObjectBorrow(frame->localsplus[i]) == value) {
+            Py_XDECREF(value);
+            continue;
+        }
+        old[changed++] = frame->localsplus[i];
+        frame->localsplus[i] = value == NULL
+                                   ? PyStackRef_NULL
+                                   : PyStackRef_FromPyObjectSteal(value);
+    }
+    for (int i = 0; i < changed; i++) {
+        PyStackRef_XCLOSE(old[i]);
+    }
+}
+
+static bool
+update_if_same_frame(const CompiledCall *call, void *frame)
+{
+    if (call->frame != frame || call->code == NULL) {
+        return true; /* code that isn't Python's has no locals */
+    }
+    bring_up_to_date(call);
+    return false; /* found */
+}
+
+/* Brings 'frame' up to date if compiled code runs in it. The exception
+   set, if any, is kept. */
+static void
+update_frame(_PyInterpreterFrame *frame)
+{
+    if (frame == NULL) {
+        return;
+    }
+    PyObject *raised = PyErr_GetRaisedException();
+    walk_compiled_calls(update_if_same_frame, frame);
+    PyErr_SetRaisedException(raised);
+}
+
+static void
+update_current_frame(void)
+{
+    update_frame(PyThreadState_Get()->current_frame);
+}
+
+static void
+update_frame_object(PyObject *frame)
+{
+    update_frame(((PyFrameObject *)frame)->f_frame);
+}
 
 static PyFrameObject *(*cpython_eval_get_frame)(void);
 static PyFrameObject *(*cpython_thread_state_get_frame)(PyThreadState *);
@@ -33,6 +114,8 @@ static int (*cpython_eval_merge_compiler_flags)(PyCompilerFlags *);
 static PyObject *(*cpython_thread_current_frames)(void);
 static PyObject *(*cpython_coro_compute_origin)(int, _PyInterpreterFrame *);
 static int (*cpython_traceback_here)(PyFrameObject *);
+static int (*cpython_frame_get_line_number)(PyFrameObject *);
+static int (*cpython_frame_get_lasti)(PyFrameObject *);
 
 static PyFrameObject *
 LeEval_GetFrame(void)
@@ -61,6 +144,7 @@ LeEval_GetBuiltins(void)
 static PyObject *
 LeEval_GetLocals(void)
 {
+    update_current_frame();
     return cpython_eval_get_locals();
 }
 
@@ -79,6 +163,7 @@ LeEval_GetFrameBuiltins(void)
 static PyObject *
 LeEval_GetFrameLocals(void)
 {
+    update_current_frame();
     return cpython_eval_get_frame_locals();
 }
 
@@ -91,18 +176,21 @@ LeFrame_GetBack(PyFrameObject *frame)
 static PyObject *
 LeFrame_GetLocals(PyFrameObject *frame)
 {
+    update_frame_object((PyObject *)frame);
     return cpython_frame_get_locals(frame);
 }
 
 static PyObject *
 LeFrame_GetVar(PyFrameObject *frame, PyObject *name)
 {
+    update_frame_object((PyObject *)frame);
     return cpython_frame_get_var(frame, name);
 }
 
 static PyObject *
 LeFrame_GetVarString(PyFrameObject *frame, const char *name)
 {
+    update_frame_object((PyObject *)frame);
     return cpython_frame_get_var_string(frame, name);
 }
 
@@ -128,6 +216,20 @@ static int
 LeTraceBack_Here(PyFrameObject *frame)
 {
     return cpython_traceback_here(frame);
+}
+
+static int
+LeFrame_GetLineNumber(PyFrameObject *frame)
+{
+    update_frame_object((PyObject *)frame);
+    return cpython_frame_get_line_number(frame);
+}
+
+static int
+LeFrame_GetLasti(PyFrameObject *frame)
+{
+    update_frame_object((PyObject *)frame);
+    return cpython_frame_get_lasti(frame);
 }
 
 typedef struct {
@@ -173,6 +275,10 @@ static const FramePatch frame_patches[] = {
      (void **)&cpython_coro_compute_origin},
     /* An exception's traceback gets a line for each frame it leaves */
     {PyTraceBack_Here, LeTraceBack_Here, (void **)&cpython_traceback_here},
+    /* A frame's line and instruction, for C code holding a frame object */
+    {PyFrame_GetLineNumber, LeFrame_GetLineNumber,
+     (void **)&cpython_frame_get_line_number},
+    {PyFrame_GetLasti, LeFrame_GetLasti, (void **)&cpython_frame_get_lasti},
     /* Not patched: PyFrame_FastToLocals, PyFrame_FastToLocalsWithError and
        PyFrame_LocalsToFast do nothing since 3.13, as f_locals is a proxy */
 };
@@ -211,6 +317,7 @@ static PyObject *
 LeBuiltin_Eval(PyObject *module, PyObject *const *args, Py_ssize_t count,
                PyObject *keywords)
 {
+    update_current_frame();
     return PyObject_Vectorcall(cpython_builtin_eval, args, count, keywords);
 }
 
@@ -218,6 +325,7 @@ static PyObject *
 LeBuiltin_Exec(PyObject *module, PyObject *const *args, Py_ssize_t count,
                PyObject *keywords)
 {
+    update_current_frame();
     return PyObject_Vectorcall(cpython_builtin_exec, args, count, keywords);
 }
 
@@ -232,6 +340,7 @@ static PyObject *
 LeBuiltin_Locals(PyObject *module, PyObject *const *args, Py_ssize_t count,
                  PyObject *keywords)
 {
+    update_current_frame();
     return PyObject_Vectorcall(cpython_builtin_locals, args, count, keywords);
 }
 
@@ -239,6 +348,7 @@ static PyObject *
 LeBuiltin_Vars(PyObject *module, PyObject *const *args, Py_ssize_t count,
                PyObject *keywords)
 {
+    update_current_frame();
     return PyObject_Vectorcall(cpython_builtin_vars, args, count, keywords);
 }
 
@@ -246,6 +356,7 @@ static PyObject *
 LeBuiltin_Dir(PyObject *module, PyObject *const *args, Py_ssize_t count,
               PyObject *keywords)
 {
+    update_current_frame();
     return PyObject_Vectorcall(cpython_builtin_dir, args, count, keywords);
 }
 
@@ -419,12 +530,14 @@ static PyObject *
 LeSuper_Vectorcall(PyObject *type, PyObject *const *args, size_t count,
                    PyObject *keywords)
 {
+    update_current_frame();
     return cpython_super_vectorcall(type, args, count, keywords);
 }
 
 static int
 LeSuper_Init(PyObject *self, PyObject *args, PyObject *keywords)
 {
+    update_current_frame();
     return cpython_super_init(self, args, keywords);
 }
 
@@ -463,18 +576,21 @@ LeFrame_GetBackAttribute(PyObject *frame, void *closure)
 static PyObject *
 LeFrame_GetLocalsAttribute(PyObject *frame, void *closure)
 {
+    update_frame_object(frame);
     return cpython_frame_locals(frame, closure);
 }
 
 static PyObject *
 LeFrame_GetLinenoAttribute(PyObject *frame, void *closure)
 {
+    update_frame_object(frame);
     return cpython_frame_lineno(frame, closure);
 }
 
 static PyObject *
 LeFrame_GetLastiAttribute(PyObject *frame, void *closure)
 {
+    update_frame_object(frame);
     return cpython_frame_lasti(frame, closure);
 }
 

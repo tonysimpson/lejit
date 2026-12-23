@@ -330,13 +330,21 @@ walk_compiled_calls(CallVisitor visit, void *data)
     while (entry != NULL && call != NULL) {
         /* the frames of one run, out to its entry */
         char *rsp = call;
+        struct _PyInterpreterFrame *frame =
+            *(struct _PyInterpreterFrame **)(entry + ENTRY_SAVED_FRAME);
         for (;;) {
             MachineCode *return_address = ((MachineCode **)rsp)[-1];
             if (return_address == entry_return) {
                 break;
             }
             CallRecord *record = call_record_at(return_address);
-            CompiledCall found = {record->code, record->position, record, rsp};
+            /* the run's outermost call returns to the entry glue */
+            bool outermost =
+                record->return_address_at >= 0 &&
+                *(MachineCode **)(rsp + record->return_address_at) ==
+                    entry_return;
+            CompiledCall found = {record->code, record->position,
+                                  outermost ? frame : NULL, record, rsp};
             if (!visit(&found, data)) {
                 return false;
             }
