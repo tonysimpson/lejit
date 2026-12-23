@@ -182,6 +182,12 @@ static const FramePatch frame_patches[] = {
 
 static PyObject *cpython_sys_getframe;
 static PyObject *cpython_sys_getframemodulename;
+static PyObject *cpython_builtin_eval;
+static PyObject *cpython_builtin_exec;
+static PyObject *cpython_builtin_globals;
+static PyObject *cpython_builtin_locals;
+static PyObject *cpython_builtin_vars;
+static PyObject *cpython_builtin_dir;
 
 /* Ours take keywords even where CPython's don't, so CPython's give the
    error. */
@@ -200,6 +206,60 @@ LeSys_GetFrameModuleName(PyObject *module, PyObject *const *args,
     return PyObject_Vectorcall(cpython_sys_getframemodulename, args, count,
                                keywords);
 }
+
+static PyObject *
+LeBuiltin_Eval(PyObject *module, PyObject *const *args, Py_ssize_t count,
+               PyObject *keywords)
+{
+    return PyObject_Vectorcall(cpython_builtin_eval, args, count, keywords);
+}
+
+static PyObject *
+LeBuiltin_Exec(PyObject *module, PyObject *const *args, Py_ssize_t count,
+               PyObject *keywords)
+{
+    return PyObject_Vectorcall(cpython_builtin_exec, args, count, keywords);
+}
+
+static PyObject *
+LeBuiltin_Globals(PyObject *module, PyObject *const *args, Py_ssize_t count,
+                  PyObject *keywords)
+{
+    return PyObject_Vectorcall(cpython_builtin_globals, args, count, keywords);
+}
+
+static PyObject *
+LeBuiltin_Locals(PyObject *module, PyObject *const *args, Py_ssize_t count,
+                 PyObject *keywords)
+{
+    return PyObject_Vectorcall(cpython_builtin_locals, args, count, keywords);
+}
+
+static PyObject *
+LeBuiltin_Vars(PyObject *module, PyObject *const *args, Py_ssize_t count,
+               PyObject *keywords)
+{
+    return PyObject_Vectorcall(cpython_builtin_vars, args, count, keywords);
+}
+
+static PyObject *
+LeBuiltin_Dir(PyObject *module, PyObject *const *args, Py_ssize_t count,
+              PyObject *keywords)
+{
+    return PyObject_Vectorcall(cpython_builtin_dir, args, count, keywords);
+}
+
+#define FASTCALL_PATCH(name, function)                                        \
+    {name, (PyCFunction)(void (*)(void))function,                             \
+     METH_FASTCALL | METH_KEYWORDS}
+
+static PyMethodDef builtin_eval = FASTCALL_PATCH("eval", LeBuiltin_Eval);
+static PyMethodDef builtin_exec = FASTCALL_PATCH("exec", LeBuiltin_Exec);
+static PyMethodDef builtin_globals =
+    FASTCALL_PATCH("globals", LeBuiltin_Globals);
+static PyMethodDef builtin_locals = FASTCALL_PATCH("locals", LeBuiltin_Locals);
+static PyMethodDef builtin_vars = FASTCALL_PATCH("vars", LeBuiltin_Vars);
+static PyMethodDef builtin_dir = FASTCALL_PATCH("dir", LeBuiltin_Dir);
 
 static PyMethodDef sys_getframe = {"_getframe",
                                    (PyCFunction)(void (*)(void))LeSys_GetFrame,
@@ -223,6 +283,14 @@ static const ModulePatch module_patches[] = {
     /* The module of a frame's function, which enum, typing and
        namedtuple use to set __module__ */
     {"sys", &sys_getframemodulename, &cpython_sys_getframemodulename},
+    /* They read the frame through _PyEval_GetFrame, which isn't exported
+       (bltinmodule.c; dir through object.c:_dir_locals) */
+    {"builtins", &builtin_eval, &cpython_builtin_eval},
+    {"builtins", &builtin_exec, &cpython_builtin_exec},
+    {"builtins", &builtin_globals, &cpython_builtin_globals},
+    {"builtins", &builtin_locals, &cpython_builtin_locals},
+    {"builtins", &builtin_vars, &cpython_builtin_vars},
+    {"builtins", &builtin_dir, &cpython_builtin_dir},
 };
 
 /* Ours is bound as CPython's is, and takes its docstring, and with it the
@@ -376,6 +444,78 @@ replace_super(void)
     Py_DECREF(dict);
 }
 
+/* The frame object's attributes that read the running frame
+   (frameobject.c:frame_getsetlist). Each is a getset descriptor in the
+   frame type's dict, holding a pointer to CPython's PyGetSetDef: ours
+   replaces that pointer, keeping CPython's setter and docstring. */
+
+static getter cpython_frame_back;
+static getter cpython_frame_locals;
+static getter cpython_frame_lineno;
+static getter cpython_frame_lasti;
+
+static PyObject *
+LeFrame_GetBackAttribute(PyObject *frame, void *closure)
+{
+    return cpython_frame_back(frame, closure);
+}
+
+static PyObject *
+LeFrame_GetLocalsAttribute(PyObject *frame, void *closure)
+{
+    return cpython_frame_locals(frame, closure);
+}
+
+static PyObject *
+LeFrame_GetLinenoAttribute(PyObject *frame, void *closure)
+{
+    return cpython_frame_lineno(frame, closure);
+}
+
+static PyObject *
+LeFrame_GetLastiAttribute(PyObject *frame, void *closure)
+{
+    return cpython_frame_lasti(frame, closure);
+}
+
+typedef struct {
+    const char *name;
+    getter ours;
+    /* where to keep CPython's own getter */
+    getter *original;
+} AttributePatch;
+
+static const AttributePatch frame_attribute_patches[] = {
+    {"f_back", LeFrame_GetBackAttribute, &cpython_frame_back},
+    {"f_locals", LeFrame_GetLocalsAttribute, &cpython_frame_locals},
+    {"f_lineno", LeFrame_GetLinenoAttribute, &cpython_frame_lineno},
+    {"f_lasti", LeFrame_GetLastiAttribute, &cpython_frame_lasti},
+};
+
+/* the PyGetSetDefs ours point to, kept for good */
+static PyGetSetDef
+    frame_attributes[sizeof(frame_attribute_patches) / sizeof(AttributePatch)];
+
+static void
+replace_frame_attributes(void)
+{
+    PyObject *dict = PyType_GetDict(&PyFrame_Type);
+    for (size_t i = 0; i < Py_ARRAY_LENGTH(frame_attribute_patches); i++) {
+        const AttributePatch *patch = &frame_attribute_patches[i];
+        PyObject *descriptor = PyDict_GetItemString(dict, patch->name);
+        if (descriptor == NULL ||
+            !Py_IS_TYPE(descriptor, &PyGetSetDescr_Type)) {
+            continue;
+        }
+        PyGetSetDescrObject *getset = (PyGetSetDescrObject *)descriptor;
+        frame_attributes[i] = *getset->d_getset;
+        frame_attributes[i].get = patch->ours;
+        *patch->original = getset->d_getset->get;
+        getset->d_getset = &frame_attributes[i];
+    }
+    Py_DECREF(dict);
+}
+
 /* A patch that can't be made leaves CPython's function as it is. */
 void
 framepatch_init(void)
@@ -395,4 +535,5 @@ framepatch_init(void)
         }
     }
     replace_super();
+    replace_frame_attributes();
 }

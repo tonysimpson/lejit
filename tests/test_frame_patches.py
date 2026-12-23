@@ -257,3 +257,52 @@ def test_super_finds_its_class_and_self_from_the_frame():
     assert child.with_arguments() == "base"
     with pytest.raises(RuntimeError, match="no arguments"):
         super()
+
+
+BUILTINS = ["eval", "exec", "globals", "locals", "vars", "dir"]
+
+
+def test_builtins_are_replaced_when_lejit_is_imported():
+    script = (
+        "import builtins; "
+        f"cpython = [getattr(builtins, name) for name in {BUILTINS}]; "
+        "import lejit; "
+        f"print([getattr(builtins, name) is not cpython[i] "
+        f"for i, name in enumerate({BUILTINS})], "
+        "builtins.locals.__self__ is builtins)"
+    )
+    process = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=30
+    )
+    assert process.stdout == f"{[True] * len(BUILTINS)} True\n", process.stderr
+
+
+def test_builtins_give_cpythons_answers():
+    here = "a local"
+    assert locals()["here"] == here
+    assert vars()["here"] == here
+    assert "here" in dir()
+    assert globals() is sys._getframe().f_globals
+    assert eval("here") == here
+    namespace = {}
+    exec("copied = here", {"here": here}, namespace)
+    assert namespace == {"copied": here}
+    with pytest.raises(TypeError, match="vars.. argument must have __dict__"):
+        vars(1)
+    with pytest.raises(
+        TypeError, match=r"eval\(\) takes at least 1 positional argument"
+    ):
+        eval()
+
+
+def test_frame_attributes_give_cpythons_answers():
+    def inner():
+        here = "a local"
+        return sys._getframe(), sys._getframe().f_lineno
+
+    frame, line = inner()
+    assert frame.f_back is sys._getframe()
+    assert frame.f_locals["here"] == "a local"
+    assert frame.f_lineno == line
+    assert frame.f_lasti >= 0
+    frame.f_trace = None  # CPython's setter is kept
