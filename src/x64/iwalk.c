@@ -47,6 +47,9 @@ struct CallRecord {
        negative where it isn't known */
     int return_address_at;
     int position; /* of the instruction, in bytes, or -1 if not known */
+    /* for a direct call: the function it calls, borrowed from its site
+       (pycompiler.c:DirectCallSite); else NULL */
+    PyFunctionObject *callee;
     /* one for each of the code's co_nlocalsplus, or NULL where the record
        doesn't know the locals */
     LocalPlace *locals;
@@ -293,7 +296,8 @@ local_places(CompilerState *state, const RegisterCopies *copies)
 
 MachineCode *
 write_call_record(CompilerState *state, MachineCode *code,
-                  int return_address_at, const RegisterCopies *copies)
+                  int return_address_at, const RegisterCopies *copies,
+                  PyFunctionObject *callee)
 {
     /* nothing is inlined yet (mergepoints.c): an inlined call's record
        would need its caller's level too */
@@ -310,7 +314,7 @@ write_call_record(CompilerState *state, MachineCode *code,
     }
     call_records[call_record_count] =
         (CallRecord){running_code(state), return_address_at, position(state),
-                     local_places(state, copies)};
+                     callee, local_places(state, copies)};
     NOP_RIP(call_record_count);
     call_record_count++;
     return code;
@@ -355,41 +359,43 @@ compiled_call_local(const CompiledCall *call, int index, PyObject **value)
     return 0;
 }
 
-/* The frame the call of 'record', made at 'rsp', runs in: the one given by
-   what called its code. That is the entry glue, which gives the run's
-   frame, or a direct call, which put the frame just above the arguments
-   (push_direct_call_stack). NULL where that isn't known. */
-static struct _PyInterpreterFrame *
-frame_of(const CallRecord *record, char *rsp,
-         struct _PyInterpreterFrame *run_frame)
+/* The call of 'record', made at 'rsp', as the walk finds it. Its frame
+   comes from what called its code. The entry glue gives the run's frame,
+   and a direct call put the frame just above its arguments
+   (push_direct_call_stack), with the function in that call's record. */
+static CompiledCall
+found_call(CallRecord *record, char *rsp,
+           struct _PyInterpreterFrame *run_frame)
 {
+    CompiledCall found = {record->code, record->position, NULL,
+                          NULL,         record,           rsp};
     if (record->return_address_at < 0) {
-        return NULL;
+        return found; /* the frame isn't known */
     }
     MachineCode *return_address =
         *(MachineCode **)(rsp + record->return_address_at);
     if (return_address == entry_return) {
-        return run_frame;
+        found.frame = run_frame;
     }
-    if (record->code == NULL) {
-        return NULL;
+    else if (record->code != NULL) {
+        char *arguments = rsp + record->return_address_at + sizeof(long);
+        found.frame =
+            (struct _PyInterpreterFrame *)(arguments +
+                                           record->code->co_argcount *
+                                               sizeof(PyObject *));
+        found.function = call_record_at(return_address)->callee;
     }
-    char *arguments = rsp + record->return_address_at + sizeof(long);
-    return (struct _PyInterpreterFrame *)(arguments +
-                                          record->code->co_argcount *
-                                              sizeof(PyObject *));
+    return found;
 }
 
 struct _PyInterpreterFrame *
 calling_frame(void)
 {
     char *rsp = innermost.call;
-    struct _PyInterpreterFrame *frame = frame_of(
-        call_record_at(((MachineCode **)rsp)[-1]), rsp,
-        *(struct _PyInterpreterFrame **)(innermost.entry + ENTRY_SAVED_FRAME));
-    /* while every call sets up its frame, that is the current one */
-    extra_assert(frame == PyThreadState_GetUnchecked()->current_frame);
-    return frame;
+    return found_call(call_record_at(((MachineCode **)rsp)[-1]), rsp,
+                      *(struct _PyInterpreterFrame **)(innermost.entry +
+                                                       ENTRY_SAVED_FRAME))
+        .frame;
 }
 
 /* Visits the calls of one run, from its innermost 'call' out to its
@@ -406,8 +412,7 @@ walk_run(char *call, char *entry, CallVisitor visit, void *data)
             return true;
         }
         CallRecord *record = call_record_at(return_address);
-        CompiledCall found = {record->code, record->position,
-                              frame_of(record, rsp, run_frame), record, rsp};
+        CompiledCall found = found_call(record, rsp, run_frame);
         if (!visit(&found, data)) {
             return false;
         }

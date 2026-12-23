@@ -112,11 +112,12 @@ typedef struct {
 DirectCallStack push_direct_call_stack(CompilerState *state, Value **args,
                                        int count, int frame_size);
 
-/* Calls the compiled code at run-time address 'target', with the stack
-   'call' made. The code pops its arguments. Gives its result as it is: a
-   new reference, or NULL for an error, not checked. */
+/* Calls the compiled code of 'function' at run-time address 'target', with
+   the stack 'call' made. The code pops its arguments. Gives its result as
+   it is: a new reference, or NULL for an error, not checked. */
 Value *machine_call_compiled(CompilerState *state, Value *target,
-                             const DirectCallStack *call);
+                             const DirectCallStack *call,
+                             PyFunctionObject *function);
 
 /* Gives back the stack 'call' made, with the arguments if the code wasn't
    called. Anything pushed since keeps it, until the code next joins code

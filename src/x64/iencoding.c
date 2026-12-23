@@ -561,7 +561,7 @@ push_direct_call_stack(CompilerState *state, Value **args, int count,
 
 Value *
 machine_call_compiled(CompilerState *state, Value *target,
-                      const DirectCallStack *call)
+                      const DirectCallStack *call, PyFunctionObject *function)
 {
     BEGIN_CODE
     /* the arguments are still on top, where the callee pops them */
@@ -584,8 +584,9 @@ machine_call_compiled(CompilerState *state, Value *target,
     }
     CHECK_CALL_ALIGNMENT();
     CALL_R(reg);
-    code = write_call_record(
-        state, code, STACK_DEPTH_SINCE_CALL() - (int)sizeof(long), NULL);
+    code = write_call_record(state, code,
+                             STACK_DEPTH_SINCE_CALL() - (int)sizeof(long),
+                             NULL, function);
     state->stack_depth = call->frame;
     END_CODE
     return run_time_result(state, CfReturnTypePtr);

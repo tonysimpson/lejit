@@ -4,10 +4,10 @@
 static _PyFrameEvalFunction original_eval_frame = NULL;
 
 bool
-enter_compiled_frame(PyThreadState *tstate, _PyInterpreterFrame *frame)
+enter_compiled_call(PyThreadState *tstate)
 {
     /* As ceval does on entry, check that there is C stack left, then count
-       the frame towards the limit that sys.setrecursionlimit sets */
+       the call towards the limit that sys.setrecursionlimit sets */
     if (_Py_EnterRecursiveCallTstate(tstate, "")) {
         return false;
     }
@@ -17,10 +17,22 @@ enter_compiled_frame(PyThreadState *tstate, _PyInterpreterFrame *frame)
         _Py_LeaveRecursiveCallTstate(tstate);
         return false;
     }
-    /* the frame is the current one while it runs, as in ceval, for
-       tracebacks and for the functions it calls */
-    frame->previous = tstate->current_frame;
-    /* and it is begun: past the instructions that make cells and copy
+    return true;
+}
+
+void
+leave_compiled_call(PyThreadState *tstate)
+{
+    tstate->py_recursion_remaining++;
+    psyco_trash_object(NULL); /* free any trashed object now */
+    _Py_LeaveRecursiveCallTstate(tstate);
+}
+
+void
+link_frame(_PyInterpreterFrame *frame, _PyInterpreterFrame **link)
+{
+    frame->previous = *link;
+    /* The frame is begun: past the instructions that make cells and copy
        free variables, as ceval's is when it runs anything. CPython skips a
        frame that isn't (_PyFrame_IsIncomplete). Its position after that is
        only in the calls' records, until something reads it
@@ -29,7 +41,18 @@ enter_compiled_frame(PyThreadState *tstate, _PyInterpreterFrame *frame)
         frame->instr_ptr = _PyFrame_GetBytecode(frame) +
                            _PyFrame_GetCode(frame)->_co_firsttraceable;
     }
-    tstate->current_frame = frame;
+    *link = frame;
+}
+
+bool
+enter_compiled_frame(PyThreadState *tstate, _PyInterpreterFrame *frame)
+{
+    if (!enter_compiled_call(tstate)) {
+        return false;
+    }
+    /* the frame is the current one while it runs, as in ceval, for
+       tracebacks and for the functions it calls */
+    link_frame(frame, &tstate->current_frame);
     return true;
 }
 
@@ -37,9 +60,7 @@ void
 leave_compiled_frame(PyThreadState *tstate, _PyInterpreterFrame *frame)
 {
     tstate->current_frame = frame->previous;
-    tstate->py_recursion_remaining++;
-    psyco_trash_object(NULL); /* free any trashed object now */
-    _Py_LeaveRecursiveCallTstate(tstate);
+    leave_compiled_call(tstate);
 }
 
 void

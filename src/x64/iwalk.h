@@ -35,10 +35,12 @@ bool make_unbuildable_locals_real(CompilerState *state);
 /* Writes, right after a call, the no-op that finds the call's record. The
    frame's own return address is 'return_address_at' bytes above rsp at the
    call, or that is negative where it isn't known. 'copies' is where the call
-   pushed its registers, or NULL. */
+   pushed its registers, or NULL. For a direct call, 'callee' is the
+   function it calls, which the site holds; else NULL. */
 MachineCode *write_call_record(CompilerState *state, MachineCode *code,
                                int return_address_at,
-                               const RegisterCopies *copies);
+                               const RegisterCopies *copies,
+                               PyFunctionObject *callee);
 
 /* Where the entry glue's call returns to
    (iprocessor.c:write_glue_run_code_fn): a run ends there */
@@ -48,10 +50,15 @@ extern MachineCode *entry_return;
 typedef struct {
     PyCodeObject *code; /* NULL for code that isn't Python's */
     int position;       /* of the instruction, in bytes, or -1 */
-    /* the CPython frame the call runs in, given by what called its code:
-       the entry glue gives the run's frame, and a direct call the frame
-       just above the arguments it pushed. NULL where that isn't known. */
+    /* The CPython frame the call runs in, which comes from what called its
+       code. The entry glue gives the run's frame, and a direct call gives
+       the frame just above the arguments it pushed. That frame is only set
+       up when something needs it (framepatch.c:update_frames). NULL where
+       that isn't known. */
     struct _PyInterpreterFrame *frame;
+    /* for a direct call's frame, the function called, to set the frame up
+       with; else NULL */
+    PyFunctionObject *function;
     const struct CallRecord *record;
     char *rsp; /* at the call */
 } CompiledCall;
@@ -65,9 +72,9 @@ bool compiled_call_knows_locals(const CompiledCall *call);
    value failed. */
 int compiled_call_local(const CompiledCall *call, int index, PyObject **value);
 
-/* The frame of the compiled code that has called into C: the code of the
+/* The frame of the compiled code that has called into C, which is the
    innermost compiled call on this thread. Only C functions that compiled
-   code calls can ask. */
+   code calls can ask. The frame is set up only if it is the current one. */
 struct _PyInterpreterFrame *calling_frame(void);
 
 /* Calls 'visit' for each compiled call running in this thread state,

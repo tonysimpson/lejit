@@ -27,9 +27,22 @@ void init_function_frame(PyThreadState *tstate, _PyInterpreterFrame *frame,
                          PyFunctionObject *func, PyObject *const *args,
                          int count);
 
+/* Counts a call of compiled code towards the recursion limits, as ceval
+   does on entry. Gives false, with an exception, if there isn't stack
+   left. */
+bool enter_compiled_call(PyThreadState *tstate);
+
+/* After the call has returned, it no longer counts */
+void leave_compiled_call(PyThreadState *tstate);
+
+/* Links 'frame' into the frame chain where 'link' points, and marks it as
+   begun */
+void link_frame(_PyInterpreterFrame *frame, _PyInterpreterFrame **link);
+
 /* Makes 'frame' the running one for its compiled code, as ceval does on
-   entry. Gives false with an exception where there isn't stack left for
-   it: the caller clears the frame then. */
+   entry, and counts the call (enter_compiled_call). Gives false, with an
+   exception, if there isn't stack left, and the caller then clears the
+   frame. */
 bool enter_compiled_frame(PyThreadState *tstate, _PyInterpreterFrame *frame);
 
 /* After its compiled code has returned: 'frame' stops running, as in ceval

@@ -209,17 +209,30 @@ append_locals(const CompiledCall *call, void *found)
     return appended;
 }
 
+/* Whether 'frame' is set up: in the thread's frame chain */
+static bool
+in_chain(_PyInterpreterFrame *frame)
+{
+    for (_PyInterpreterFrame *linked = PyThreadState_Get()->current_frame;
+         linked != NULL; linked = linked->previous) {
+        if (linked == frame) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool
 append_frame_code(const CompiledCall *call, void *codes)
 {
-    PyObject *code = call->frame != NULL
+    PyObject *code = call->frame != NULL && in_chain(call->frame)
                          ? (PyObject *)_PyFrame_GetCode(call->frame)
                          : Py_None;
     return PyList_Append(codes, code) == 0;
 }
 
 /* For each compiled call running on this thread, innermost first, the
-   code of the CPython frame it runs in, or None if it has none */
+   code of the CPython frame it runs in, or None if it has none set up */
 Py_EXPORTED_SYMBOL PyObject *
 test_compiled_frame_codes(void)
 {

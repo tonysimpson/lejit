@@ -46,7 +46,19 @@ frame_object_exists(CompilerState *state)
     NEED_CC();
     NEED_FREE_REG(frame);
     code = load_own_frame(state, code, frame);
-    CMP_I8_O(0, frame, offsetof(_PyInterpreterFrame, frame_obj));
+    /* Only a frame that is set up counts, and it is set up if it is the
+       current one. Otherwise its space holds old values. */
+    MOV_R_O(REG_TRANSIENT_1, REG_X64_RBP, TSTATE_OFFSET);
+    MOV_R_O(REG_TRANSIENT_1, REG_TRANSIENT_1,
+            offsetof(PyThreadState, current_frame));
+    CMP_R_R(REG_TRANSIENT_1, frame);
+    BEGIN_SHORT_COND_JUMP(not_set_up, CC_NE);
+    MOV_R_O(frame, frame, offsetof(_PyInterpreterFrame, frame_obj));
+    BEGIN_SHORT_JUMP(found);
+    END_SHORT_JUMP(not_set_up);
+    XOR_R_R(frame, frame);
+    END_SHORT_JUMP(found);
+    TEST_R_R(frame, frame);
     END_CODE
     return CC_NE;
 }

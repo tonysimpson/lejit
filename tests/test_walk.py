@@ -221,9 +221,23 @@ def walked_frames(test):
     return process.stdout
 
 
-def test_each_run_has_its_frame():
+def test_a_direct_call_has_no_frame_until_one_is_needed():
+    # run is entered from CPython, with its frame; inner is called directly
     assert walked_frames("""
 def inner():
+    return frame_codes()
+
+def run():
+    return inner()
+""") == "[None, 'run']\n"
+
+
+def test_a_reader_sets_up_the_frame_of_a_direct_call():
+    assert walked_frames("""
+import sys
+
+def inner():
+    sys._getframe()
     return frame_codes()
 
 def run():
@@ -232,7 +246,8 @@ def run():
 
 
 def test_a_closure_has_its_frame():
-    # nothing reaches psyco_call_psyco, so every compiled call has a frame
+    # COPY_FREE_VARS reads the function from the frame, so a closure's frame
+    # is set up at every call
     assert walked_frames("""
 def run():
     def helper():
@@ -383,3 +398,101 @@ def enters():
 def run():
     return enters()
 """) == "[1, 2]\n"
+
+
+def test_a_reader_sees_every_direct_call_as_a_frame():
+    # inner, middle and outer are called directly, so they have no frames
+    # until the reader sets them up and links them in order
+    assert run_compiled("""
+import sys
+
+def inner():
+    frame = sys._getframe()
+    names = []
+    while frame is not None:
+        names.append(frame.f_code.co_name)
+        frame = frame.f_back
+    return names
+
+def middle():
+    return inner()
+
+def outer():
+    return middle()
+
+def run():
+    return outer()
+""") == "['inner', 'middle', 'outer', 'run', '<module>']\n"
+
+
+def test_a_frame_cpython_pushes_points_at_the_direct_call():
+    # list() runs the generator in CPython's interpreter, in a frame pushed
+    # while called had none. The reader sets up called's frame and links it
+    # in behind the generator's.
+    assert run_compiled("""
+import sys
+
+def names():
+    frame = sys._getframe()
+    yield [frame.f_code.co_name, frame.f_back.f_code.co_name,
+           frame.f_back.f_back.f_code.co_name]
+
+def called():
+    return list(names())[0]
+
+def run():
+    return called()
+""") == "['names', 'called', 'run']\n"
+
+
+def test_an_exception_caught_in_a_direct_call():
+    # The traceback sets up called's frame. When called returns, its frame
+    # object keeps a copy whose f_back must be middle's frame, so middle's
+    # frame is set up then.
+    assert run_compiled("""
+def called(a):
+    try:
+        1 / 0
+    except ZeroDivisionError as error:
+        frame = error.__traceback__.tb_frame
+    a = a + 1
+    return frame
+
+def middle():
+    return called(1)
+
+def run():
+    frame = middle()
+    return (frame.f_code.co_name, frame.f_locals["a"],
+            frame.f_back.f_code.co_name, frame.f_back.f_back.f_code.co_name)
+""") == "('called', 2, 'middle', 'run')\n"
+
+
+def test_a_closure_frame_kept_finds_its_caller():
+    # A closure's frame is set up at its call and linked to run's, as middle
+    # has none. When called returns, its frame object keeps a copy whose
+    # f_back must be middle's frame, so middle's frame is set up then.
+    assert run_compiled("""
+def make_called():
+    kept = []
+
+    def called():
+        try:
+            1 / 0
+        except ZeroDivisionError as error:
+            kept.append(error.__traceback__.tb_frame)
+
+    return called, kept
+
+called, kept = make_called()
+
+def middle():
+    called()
+
+def run():
+    kept.clear()
+    middle()
+    frame = kept[0]
+    return [frame.f_code.co_name, frame.f_back.f_code.co_name,
+            frame.f_back.f_back.f_code.co_name]
+""") == "['called', 'middle', 'run']\n"

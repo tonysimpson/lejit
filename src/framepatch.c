@@ -7,20 +7,22 @@
    What we'd want from CPython instead is one hook, called before anything
    reads the frame chain. Then this file goes away.
 
-   Compiled calls still have frames for now. Each patch first brings them
-   up to date from the calls' records (update_frames), then runs CPython's
+   Each patch first sets up the frames of compiled calls and brings them up
+   to date from the calls' records (update_frames), then runs CPython's
    function.
    PyTraceBack_Here is the one exception: it reads only the frame it is
    given. */
 #include "framepatch.h"
 #include "Python/pyframe.h"
 #include "bytecode.h"
+#include "eval_hook.h"
 #include <iencoding.h> /* and with it iwalk.h */
 #include <ipatch.h>
 #include <Python.h>
 #include <stdbool.h>
 #define Py_BUILD_CORE
 #include <internal/pycore_genobject.h> /* _PyCoro_ComputeOrigin */
+#include <internal/pycore_hashtable.h>
 #undef Py_BUILD_CORE
 
 /* Puts the locals and position the call's record knows in the frame it
@@ -73,40 +75,151 @@ bring_up_to_date(const CompiledCall *call)
     }
 }
 
-/* Brings the call's frame up to date if it has one. Code that isn't
-   Python's has no locals. */
+/* Brings the innermost call's frame up to date, if it is set up, which it
+   is when it is the current one */
 static bool
-update_if_frame(const CompiledCall *call, void *unused)
+update_if_current(const CompiledCall *call, void *unused)
 {
-    if (call->frame != NULL && call->code != NULL) {
+    if (call->frame == PyThreadState_Get()->current_frame &&
+        call->code != NULL) {
         bring_up_to_date(call);
     }
-    return true;
-}
-
-static bool
-update_if_frame_stopping(const CompiledCall *call, void *unused)
-{
-    if (call->frame == NULL || call->code == NULL) {
-        return true;
-    }
-    bring_up_to_date(call);
     return false;
 }
 
 void
 update_current_frame(void)
 {
-    walk_compiled_calls(update_if_frame_stopping, NULL);
+    walk_compiled_calls(update_if_current, NULL);
 }
 
-/* Brings the frame of each compiled run on this thread up to date. The
-   exception set, if any, is kept. */
+/* The compiled calls running on this thread, innermost first */
+typedef struct {
+    CompiledCall *items;
+    int count;
+    int room;
+} CompiledCalls;
+
+static bool
+append_call(const CompiledCall *call, void *calls_)
+{
+    CompiledCalls *calls = calls_;
+    if (calls->count == calls->room) {
+        int room = calls->room ? 2 * calls->room : 64;
+        CompiledCall *grown =
+            PyMem_Realloc(calls->items, room * sizeof(CompiledCall));
+        if (grown == NULL) {
+            return false;
+        }
+        calls->items = grown;
+        calls->room = room;
+    }
+    calls->items[calls->count++] = *call;
+    return true;
+}
+
+/* The frames in the thread's frame chain, as a set */
+static _Py_hashtable_t *
+frames_in_chain(PyThreadState *tstate)
+{
+    _Py_hashtable_t *frames = _Py_hashtable_new(_Py_hashtable_hash_ptr,
+                                                _Py_hashtable_compare_direct);
+    if (frames == NULL) {
+        return NULL;
+    }
+    for (_PyInterpreterFrame *frame = tstate->current_frame; frame != NULL;
+         frame = frame->previous) {
+        if (_Py_hashtable_set(frames, frame, frame) < 0) {
+            _Py_hashtable_destroy(frames);
+            return NULL;
+        }
+    }
+    return frames;
+}
+
+/* Sets up the frame of a direct call and links it in where 'link' points.
+   The frame starts with the function and the arguments it was called
+   with, which are just below it in the stack (push_direct_call_stack). */
 static void
+splice_frame(PyThreadState *tstate, const CompiledCall *call,
+             _PyInterpreterFrame **link)
+{
+    _PyInterpreterFrame *frame = call->frame;
+    int count = call->code->co_argcount;
+    PyObject **arguments = (PyObject **)frame - count;
+    init_function_frame(tstate, frame, call->function, arguments, count);
+    link_frame(frame, link);
+}
+
+/* Sets up and links in the frame of each call that hasn't got one, going
+   through 'calls' innermost first.
+
+   A new frame goes just inside the nearest call further out whose frame
+   is set up. Every frame pushed since that call points at its frame, so
+   the link pointing at it is the one to change. A call that can't be given
+   a frame is left with 'frame' NULL. */
+static void
+splice_frames(PyThreadState *tstate, CompiledCalls *calls,
+              _Py_hashtable_t *in_chain)
+{
+    _PyInterpreterFrame **link = &tstate->current_frame;
+    int outer = 0; /* the next call further out with a frame set up */
+    for (int i = 0; i < calls->count; i++) {
+        CompiledCall *call = &calls->items[i];
+        if (call->frame == NULL || call->code == NULL) {
+            continue;
+        }
+        _PyInterpreterFrame *found = call->frame;
+        if (_Py_hashtable_get(in_chain, call->frame) == NULL) {
+            if (outer <= i) {
+                outer = i + 1;
+            }
+            while (outer < calls->count &&
+                   (calls->items[outer].frame == NULL ||
+                    _Py_hashtable_get(in_chain, calls->items[outer].frame) ==
+                        NULL)) {
+                outer++;
+            }
+            if (outer == calls->count || call->function == NULL) {
+                call->frame = NULL; /* no frame to give it */
+                continue;
+            }
+            found = calls->items[outer].frame;
+        }
+        while (*link != NULL && *link != found) {
+            link = &(*link)->previous;
+        }
+        if (*link == NULL) {
+            call->frame = NULL; /* not in the chain: nothing to link to */
+            continue;
+        }
+        if (found != call->frame) {
+            splice_frame(tstate, call, link);
+        }
+        link = &call->frame->previous;
+    }
+}
+
+void
 update_frames(void)
 {
     PyObject *raised = PyErr_GetRaisedException();
-    walk_compiled_calls(update_if_frame, NULL);
+    PyThreadState *tstate = PyThreadState_Get();
+    CompiledCalls calls = {NULL, 0, 0};
+    _Py_hashtable_t *in_chain = NULL;
+    if (walk_compiled_calls(append_call, &calls) &&
+        (in_chain = frames_in_chain(tstate)) != NULL) {
+        splice_frames(tstate, &calls, in_chain);
+        for (int i = 0; i < calls.count; i++) {
+            if (calls.items[i].frame != NULL && calls.items[i].code != NULL) {
+                bring_up_to_date(&calls.items[i]);
+            }
+        }
+    }
+    if (in_chain != NULL) {
+        _Py_hashtable_destroy(in_chain);
+    }
+    PyMem_Free(calls.items);
     PyErr_SetRaisedException(raised);
 }
 

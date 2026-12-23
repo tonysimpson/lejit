@@ -419,14 +419,41 @@ store_locals(_PyInterpreterFrame *frame, PyObject **locals, int count)
     }
 }
 
+/* Whether the calling code's frame has a frame object, which someone could
+   read with no patch between. A frame that isn't the current one isn't set
+   up, so that is checked too. */
+static bool
+calling_frame_has_object(PyThreadState *tstate)
+{
+    _PyInterpreterFrame *current = tstate->current_frame;
+    return current->frame_obj != NULL && calling_frame() == current;
+}
+
+/* The calling code's frame, set up first if it isn't already, as a reader
+   would do it (framepatch.c:update_frames). Gives NULL if that failed. */
+static _PyInterpreterFrame *
+set_up_calling_frame(PyThreadState *tstate)
+{
+    _PyInterpreterFrame *frame = calling_frame();
+    if (frame != tstate->current_frame) {
+        update_frames();
+    }
+    return frame == tstate->current_frame ? frame : NULL;
+}
+
 /* Adds the frame of the compiled code to the traceback, after storing its
    locals in the frame, as ceval keeps them */
 static void
 cimpl_add_frame_traceback(PyObject **locals, int count, int lasti)
 {
     PyObject *raised = PyErr_GetRaisedException();
-    _PyInterpreterFrame *frame = calling_frame();
+    _PyInterpreterFrame *frame = set_up_calling_frame(PyThreadState_Get());
     PyFrameObject *f;
+    if (frame == NULL) {
+        /* the exception goes on without this frame's line */
+        PyErr_SetRaisedException(raised);
+        return;
+    }
     store_locals(frame, locals, count);
     frame->instr_ptr = _PyFrame_GetBytecode(frame) + lasti / CODE_UNIT;
     f = _PyFrame_GetFrameObject(frame);
@@ -1009,7 +1036,7 @@ static PyObject *
 cimpl_call(PyThreadState *tstate, PyObject **stack, int count,
            PyObject *kwnames)
 {
-    if (calling_frame()->frame_obj != NULL) {
+    if (calling_frame_has_object(tstate)) {
         update_current_frame();
     }
     return vectorcall(stack, count, kwnames);
@@ -1021,6 +1048,8 @@ static void
 cimpl_store_frame(PyObject **locals, int count, int position)
 {
     _PyInterpreterFrame *frame = calling_frame();
+    /* only a frame set up has a frame object (frame_object_exists) */
+    extra_assert(frame == PyThreadState_Get()->current_frame);
     store_locals(frame, locals, count);
     frame->instr_ptr = _PyFrame_GetBytecode(frame) + position / CODE_UNIT;
 }
@@ -1095,10 +1124,14 @@ direct_call_site_count(void)
                                      : _Py_hashtable_len(direct_call_sites);
 }
 
-/* The first half of a direct call of the function of 'site' with its
-   'count' positional arguments 'args'. It sets up the function's frame in
-   'frame', space in the caller's machine stack, and makes it the running
-   one.
+/* The first half of a direct call of the function of 'site', with its
+   'count' positional arguments 'args'.
+
+   It counts the call towards the recursion limits, but leaves the frame
+   for later. The frame's space is 'frame', in the caller's machine stack,
+   and it is only set up when something needs it
+   (framepatch.c:update_frames). A closure's frame is set up now, because
+   COPY_FREE_VARS reads the function from it.
 
    Gives the compiled code to call with the arguments.
    Gives NULL to call it slowly instead (cimpl_call_slowly): the compiled
@@ -1110,7 +1143,7 @@ static MachineCode *
 cimpl_enter_direct(PyThreadState *tstate, DirectCallSite *site,
                    PyObject **args, int count, _PyInterpreterFrame *frame)
 {
-    if (calling_frame()->frame_obj != NULL) {
+    if (calling_frame_has_object(tstate)) {
         update_current_frame();
     }
     CodeBufferObject *codebuf = site->entry_point->codebuf;
@@ -1118,6 +1151,9 @@ cimpl_enter_direct(PyThreadState *tstate, DirectCallSite *site,
         site->function->func_code != (PyObject *)site->code ||
         !can_run_compiled(tstate, site->code)) {
         return NULL;
+    }
+    if (site->code->co_nfreevars == 0) {
+        return enter_compiled_call(tstate) ? codebuf->codestart : NULL;
     }
     init_function_frame(tstate, frame, site->function, args, count);
     if (!enter_compiled_frame(tstate, frame)) {
@@ -1127,12 +1163,24 @@ cimpl_enter_direct(PyThreadState *tstate, DirectCallSite *site,
     return codebuf->codestart;
 }
 
-/* The second half: after the compiled code has returned 'result', clears
-   its frame and gives 'result' */
+/* The second half, after the compiled code has returned 'result'. The call
+   stops counting and, if its frame was set up, the frame is unlinked and
+   cleared. A frame that was set up is the current one by now. Gives
+   'result'. */
 static PyObject *
 cimpl_leave_direct(PyThreadState *tstate, _PyInterpreterFrame *frame,
                    PyObject *result)
 {
+    if (tstate->current_frame != frame) {
+        leave_compiled_call(tstate);
+        return result;
+    }
+    if (frame->frame_obj != NULL && frame->previous != calling_frame()) {
+        /* CPython copies the frame into its frame object, and the copy
+           finds f_back from 'previous'. That has to be the caller's frame,
+           so the caller's frame is set up first. */
+        update_frames();
+    }
     leave_compiled_frame(tstate, frame);
     clear_machine_stack_frame(frame);
     return result;
@@ -1204,7 +1252,8 @@ direct_call(CompilerState *state, DirectCallSite *site, ValueArray *stack,
         goto done;
     }
     if (runtime_condition_t(state, entered)) {
-        Value *returned = machine_call_compiled(state, target, &call);
+        Value *returned =
+            machine_call_compiled(state, target, &call, site->function);
         if (returned != NULL) {
             result = psyco_generic_call(state, cimpl_leave_direct,
                                         CfCommonNewRefPyObject, "vrv", tstate,
@@ -1350,10 +1399,14 @@ static void
 cimpl_reraise_exception(PyObject *exception, long lasti, PyObject **locals,
                         int count)
 {
-    _PyInterpreterFrame *frame = calling_frame();
-    store_locals(frame, locals, count);
-    if (lasti >= 0) {
-        frame->instr_ptr = _PyFrame_GetBytecode(frame) + lasti;
+    if (count > 0 || lasti >= 0) {
+        _PyInterpreterFrame *frame = set_up_calling_frame(PyThreadState_Get());
+        if (frame != NULL) {
+            store_locals(frame, locals, count);
+            if (lasti >= 0) {
+                frame->instr_ptr = _PyFrame_GetBytecode(frame) + lasti;
+            }
+        }
     }
     PyErr_SetRaisedException(Py_NewRef(exception));
 }
@@ -1373,6 +1426,8 @@ static int
 cimpl_copy_free_vars(int count, PyObject **cells)
 {
     _PyInterpreterFrame *frame = calling_frame();
+    /* a closure's frame is set up at every call (cimpl_enter_direct) */
+    extra_assert(frame == PyThreadState_Get()->current_frame);
     PyFunctionObject *function =
         (PyFunctionObject *)PyStackRef_AsPyObjectBorrow(frame->f_funcobj);
     for (int i = 0; i < count; i++) {
