@@ -65,6 +65,11 @@ bool compiled_call_knows_locals(const CompiledCall *call);
    value failed. */
 int compiled_call_local(const CompiledCall *call, int index, PyObject **value);
 
+/* The frame of the compiled code that has called into C: the code of the
+   innermost compiled call on this thread. Only C functions that compiled
+   code calls can ask. */
+struct _PyInterpreterFrame *calling_frame(void);
+
 /* Calls 'visit' for each compiled call running in this thread state,
    innermost first. Stops at the first that returns false, and returns false
    then. */

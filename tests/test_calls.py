@@ -581,6 +581,38 @@ print(frame.f_locals, frame.f_back.f_code.co_name, frame.f_back.f_locals,
     assert run_script(script) == ("{'a': 5, 'b': 10} middle {'a': 5} outer\n")
 
 
+def test_a_kept_frame_shows_the_locals_at_its_return():
+    # each frame changes a local after its frame object is made: the frame
+    # keeps the value it had when it returned, called directly or not. A
+    # traceback gives only its own frame a frame object.
+    script = """
+import lejit
+
+kept = []
+
+def inner(a):
+    try:
+        1 / 0
+    except ZeroDivisionError as error:
+        kept.append(error.__traceback__.tb_frame)
+    a = a + 100
+    return a
+
+def outer(a):
+    return inner(a)
+
+for _ in range(3):
+    outer(1)
+    inner(1)
+assert lejit.is_compiled(outer) and lejit.is_compiled(inner)
+kept.clear()
+outer(5)
+inner(7)
+print([frame.f_locals for frame in kept])
+"""
+    assert run_script(script) == "[{'a': 105}, {'a': 107}]\n"
+
+
 def test_function_called_while_it_is_compiled():
     # Compiling can run Python code, here a key's __eq__ when the compiler
     # looks a global up. That code calls the function being compiled, so

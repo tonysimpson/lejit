@@ -153,7 +153,8 @@ bool decref_create_new_lastref(CompilerState *state, Value *w);
 
 /* Is something waiting for this thread, such as a signal handler? */
 Condition eval_breaker_is_set(CompilerState *state);
-/* whether the running frame has a frame object, which outlives it */
+/* whether the frame this code runs in has a frame object, which outlives
+   it */
 Condition frame_object_exists(CompilerState *state);
 /* the thread's tstate->exc_info, which holds the exception being handled */
 Value *thread_exc_info(CompilerState *state);

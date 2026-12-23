@@ -15,15 +15,38 @@ eval_breaker_is_set(CompilerState *state)
     return CC_NE;
 }
 
+/* Loads in 'reg' the frame this code runs in, as iwalk.c:frame_of finds
+   it: the run's frame if the entry glue called the code, else the frame
+   just above the arguments of the direct call that called it */
+static MachineCode *
+load_own_frame(CompilerState *state, MachineCode *code, Register reg)
+{
+    extra_assert(!is_inlining(state));
+    int return_address_at =
+        STACK_POS_OFFSET(getstack(RETURN_ADDRESS()->source));
+    int arguments_size = state->frame.co->co_argcount * (int)sizeof(long);
+    MOV_R_O(reg, REG_X64_RSP, return_address_at);
+    MOV_R_I(REG_TRANSIENT_1, (long)entry_return);
+    CMP_R_R(REG_TRANSIENT_1, reg);
+    BEGIN_SHORT_COND_JUMP(direct, CC_NE);
+    MOV_R_O(reg, REG_X64_RBP, ENTRY_SAVED_FRAME);
+    BEGIN_SHORT_JUMP(found);
+    END_SHORT_JUMP(direct);
+    LEA_R_O(reg, REG_X64_RSP,
+            return_address_at + (int)sizeof(long) + arguments_size);
+    END_SHORT_JUMP(found);
+    return code;
+}
+
 Condition
 frame_object_exists(CompilerState *state)
 {
+    Register frame;
     BEGIN_CODE
     NEED_CC();
-    MOV_R_O(REG_TRANSIENT_1, REG_X64_RBP, TSTATE_OFFSET);
-    MOV_R_O(REG_TRANSIENT_1, REG_TRANSIENT_1,
-            offsetof(PyThreadState, current_frame));
-    CMP_I8_O(0, REG_TRANSIENT_1, offsetof(_PyInterpreterFrame, frame_obj));
+    NEED_FREE_REG(frame);
+    code = load_own_frame(state, code, frame);
+    CMP_I8_O(0, frame, offsetof(_PyInterpreterFrame, frame_obj));
     END_CODE
     return CC_NE;
 }

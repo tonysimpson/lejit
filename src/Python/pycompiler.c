@@ -425,7 +425,7 @@ static void
 cimpl_add_frame_traceback(PyObject **locals, int count, int lasti)
 {
     PyObject *raised = PyErr_GetRaisedException();
-    _PyInterpreterFrame *frame = PyThreadState_Get()->current_frame;
+    _PyInterpreterFrame *frame = calling_frame();
     PyFrameObject *f;
     store_locals(frame, locals, count);
     frame->instr_ptr = _PyFrame_GetBytecode(frame) + lasti / CODE_UNIT;
@@ -1009,7 +1009,7 @@ static PyObject *
 cimpl_call(PyThreadState *tstate, PyObject **stack, int count,
            PyObject *kwnames)
 {
-    if (tstate->current_frame->frame_obj != NULL) {
+    if (calling_frame()->frame_obj != NULL) {
         update_current_frame();
     }
     return vectorcall(stack, count, kwnames);
@@ -1020,7 +1020,7 @@ cimpl_call(PyThreadState *tstate, PyObject **stack, int count,
 static void
 cimpl_store_frame(PyObject **locals, int count, int position)
 {
-    _PyInterpreterFrame *frame = PyThreadState_Get()->current_frame;
+    _PyInterpreterFrame *frame = calling_frame();
     store_locals(frame, locals, count);
     frame->instr_ptr = _PyFrame_GetBytecode(frame) + position / CODE_UNIT;
 }
@@ -1110,7 +1110,7 @@ static MachineCode *
 cimpl_enter_direct(PyThreadState *tstate, DirectCallSite *site,
                    PyObject **args, int count, _PyInterpreterFrame *frame)
 {
-    if (tstate->current_frame->frame_obj != NULL) {
+    if (calling_frame()->frame_obj != NULL) {
         update_current_frame();
     }
     CodeBufferObject *codebuf = site->entry_point->codebuf;
@@ -1350,7 +1350,7 @@ static void
 cimpl_reraise_exception(PyObject *exception, long lasti, PyObject **locals,
                         int count)
 {
-    _PyInterpreterFrame *frame = PyThreadState_Get()->current_frame;
+    _PyInterpreterFrame *frame = calling_frame();
     store_locals(frame, locals, count);
     if (lasti >= 0) {
         frame->instr_ptr = _PyFrame_GetBytecode(frame) + lasti;
@@ -1372,7 +1372,7 @@ cimpl_reraise_exception(PyObject *exception, long lasti, PyObject **locals,
 static int
 cimpl_copy_free_vars(int count, PyObject **cells)
 {
-    _PyInterpreterFrame *frame = PyThreadState_Get()->current_frame;
+    _PyInterpreterFrame *frame = calling_frame();
     PyFunctionObject *function =
         (PyFunctionObject *)PyStackRef_AsPyObjectBorrow(frame->f_funcobj);
     for (int i = 0; i < count; i++) {

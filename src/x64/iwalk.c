@@ -380,6 +380,18 @@ frame_of(const CallRecord *record, char *rsp,
                                               sizeof(PyObject *));
 }
 
+struct _PyInterpreterFrame *
+calling_frame(void)
+{
+    char *rsp = innermost.call;
+    struct _PyInterpreterFrame *frame = frame_of(
+        call_record_at(((MachineCode **)rsp)[-1]), rsp,
+        *(struct _PyInterpreterFrame **)(innermost.entry + ENTRY_SAVED_FRAME));
+    /* while every call sets up its frame, that is the current one */
+    extra_assert(frame == PyThreadState_GetUnchecked()->current_frame);
+    return frame;
+}
+
 /* Visits the calls of one run, from its innermost 'call' out to its
    'entry' */
 static bool
