@@ -167,11 +167,14 @@ compute_float(CompilerState *state, Value *floatobj)
 static PyObject *
 direct_compute_float(Value *floatobj, char *data)
 {
+    /* the part is the double's 64 bits */
+    long bits =
+        direct_read_value(Value_GetItem(floatobj, iFLOAT_OB_FVAL), data);
     double value;
-    value = direct_read_value(Value_GetItem(floatobj, iFLOAT_OB_FVAL), data);
     if (PyErr_Occurred()) {
         return NULL;
     }
+    memcpy(&value, &bits, sizeof(value));
     return PyFloat_FromDouble(value);
 }
 
