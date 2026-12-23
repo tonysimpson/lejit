@@ -22,6 +22,7 @@
 #include <messages.h> /* made by setup.py */
 #include <ipyencoding.h>
 #define Py_BUILD_CORE
+#include <internal/pycore_hashtable.h> /* direct_call_sites */
 #include <internal/pycore_lazyimportobject.h>
 /* _PyObject_GetMethod */
 #include <internal/pycore_object.h>
@@ -1041,14 +1042,58 @@ call_at_run_time(CompilerState *state, ValueArray *stack, int count,
     return result;
 }
 
-/* A call site of a Python function known while compiling. The function is
-   held by the code that loaded it, and the code object here by the site, so
-   that its entry point stays while the site does. */
+/* What a direct call of a Python function known while compiling needs.
+   It holds the function and its code, so that the code's entry point stays
+   while the site does. */
 typedef struct {
     PyFunctionObject *function;
-    PyCodeObject *code; /* the function's code when the site was compiled */
+    PyCodeObject *code;      /* the function's code when the site was made */
     EntryPoint *entry_point; /* for the function's globals and builtins */
 } DirectCallSite;
+
+/* The sites made, by function: a C table, as a Python dict could raise
+   RecursionError when the call is compiled near the limit */
+static _Py_hashtable_t *direct_call_sites;
+
+/* The site for calling 'function' while its code is 'co', made the first
+   time. A call is compiled again in each compile of its code and of the
+   branches that follow, and they all share the site. A site isn't freed,
+   as compiled code isn't: one for an earlier code of the function stays
+   for the code that uses it. */
+static DirectCallSite *
+direct_call_site(PyFunctionObject *function, PyCodeObject *co,
+                 EntryPoint *entry_point)
+{
+    if (direct_call_sites == NULL) {
+        direct_call_sites = _Py_hashtable_new(_Py_hashtable_hash_ptr,
+                                              _Py_hashtable_compare_direct);
+        if (direct_call_sites == NULL) {
+            OUT_OF_MEMORY();
+        }
+    }
+    DirectCallSite *site = _Py_hashtable_get(direct_call_sites, function);
+    if (site != NULL && site->code == co) {
+        return site;
+    }
+    site = PyMem_Calloc(1, sizeof(DirectCallSite));
+    if (site == NULL) {
+        OUT_OF_MEMORY();
+    }
+    site->function = (PyFunctionObject *)Py_NewRef(function);
+    site->code = (PyCodeObject *)Py_NewRef(co);
+    site->entry_point = entry_point;
+    if (_Py_hashtable_set(direct_call_sites, function, site) < 0) {
+        OUT_OF_MEMORY();
+    }
+    return site;
+}
+
+Py_ssize_t
+direct_call_site_count(void)
+{
+    return direct_call_sites == NULL ? 0
+                                     : _Py_hashtable_len(direct_call_sites);
+}
 
 /* The first half of a direct call of the function of 'site' with its
    'count' positional arguments, where 'stack' holds it, NULL and the
@@ -1189,13 +1234,7 @@ call_compiled(CompilerState *state, ValueArray *stack, int count)
     if (entry_point == NULL || !make_unbuildable_locals_real(state)) {
         return NULL;
     }
-    site = PyMem_Calloc(1, sizeof(DirectCallSite));
-    if (site == NULL) {
-        OUT_OF_MEMORY();
-    }
-    site->function = function;
-    site->code = (PyCodeObject *)Py_NewRef(co);
-    site->entry_point = entry_point;
+    site = direct_call_site(function, co, entry_point);
     return direct_call(state, site, stack, count);
 }
 

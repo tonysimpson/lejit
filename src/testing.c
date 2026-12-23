@@ -69,6 +69,12 @@ run_code(TestCode test, Value *result)
     return returned;
 }
 
+Py_EXPORTED_SYMBOL Py_ssize_t
+test_direct_call_site_count(void)
+{
+    return direct_call_site_count();
+}
+
 Py_EXPORTED_SYMBOL void
 test_init(void)
 {

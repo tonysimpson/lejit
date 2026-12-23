@@ -380,6 +380,33 @@ def run_script(script):
     return process.stdout
 
 
+def test_a_direct_call_has_one_site():
+    # the call is compiled more than once: in the loop's compiles, and in the
+    # branch that compiles the callee on the first call
+    script = """
+import ctypes
+import lejit
+
+site_count = ctypes.PyDLL(lejit.__file__).test_direct_call_site_count
+site_count.restype = ctypes.c_ssize_t
+
+def add(a, b):
+    return a + b
+
+def call(n):
+    total = 0
+    for i in range(n):
+        total = add(total, i)
+    return total
+
+before = site_count()
+for _ in range(5):
+    call(100)
+print(site_count() - before)
+"""
+    assert run_script(script) == "1\n"
+
+
 def test_direct_call_after_the_code_changes():
     # a compiled call of a function goes on calling its new code
     script = """

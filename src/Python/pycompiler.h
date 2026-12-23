@@ -327,4 +327,8 @@ CompilerFrame_DeleteSnapshot(CompilerFrame *frame)
     PyMem_FREE(frame);
 }
 
+/* How many direct call sites are made (pycompiler.c:direct_call_site),
+   for the tests */
+Py_ssize_t direct_call_site_count(void);
+
 #endif /* _PYCOMPILER_H */
