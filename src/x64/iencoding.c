@@ -559,10 +559,8 @@ psyco_call_psyco(CompilerState *state, CodeBufferObject *codebuf,
 
     /* add 16 byte aligned stack */
     do {
-        stack_correction =
-            (16 -
-             (((argcount * sizeof(long)) + STACK_DEPTH_SINCE_CALL()) % 16)) %
-            16;
+        stack_correction = alignment_padding(argcount * (int)sizeof(long) +
+                                             STACK_DEPTH_SINCE_CALL());
         STACK_CORRECTION(stack_correction);
         state->stack_depth += stack_correction;
     } while (0);
@@ -615,8 +613,8 @@ psyco_call_psyco(CompilerState *state, CodeBufferObject *codebuf,
 }
 
 Value *
-call_compiled_code(CompilerState *state, Value *target, Value **args,
-                   int count, Value *callee_frame)
+machine_call_compiled(CompilerState *state, Value *target, Value **args,
+                      int count, Value *callee_frame)
 {
     BEGIN_CODE
     NEED_CC();
@@ -624,9 +622,8 @@ call_compiled_code(CompilerState *state, Value *target, Value **args,
         NEED_REGISTER(reg);
     }
     /* the arguments end 16-byte aligned, as the entry glue leaves them */
-    int alignment =
-        (16 - ((count * (int)sizeof(long) + STACK_DEPTH_SINCE_CALL()) % 16)) %
-        16;
+    int alignment = alignment_padding(STACK_DEPTH_SINCE_CALL() +
+                                      count * (int)sizeof(long));
     STACK_CORRECTION(alignment);
     state->stack_depth += alignment;
     int depth_before_arguments = state->stack_depth;

@@ -375,11 +375,12 @@ frame_of(const CallRecord *record, char *rsp,
     if (record->return_address_at < 0) {
         return NULL;
     }
-    MachineCode *caller = *(MachineCode **)(rsp + record->return_address_at);
-    if (caller == entry_return) {
+    MachineCode *return_address =
+        *(MachineCode **)(rsp + record->return_address_at);
+    if (return_address == entry_return) {
         return run_frame;
     }
-    const CallRecord *caller_record = call_record_at(caller);
+    const CallRecord *caller_record = call_record_at(return_address);
     if (caller_record->callee_frame_at < 0) {
         return NULL;
     }

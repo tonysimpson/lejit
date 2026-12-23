@@ -51,9 +51,9 @@ extern MachineCode *entry_return;
 typedef struct {
     PyCodeObject *code; /* NULL for code that isn't Python's */
     int position;       /* of the instruction, in bytes, or -1 */
-    /* the CPython frame the call runs in: its run's, for the run's
-       outermost call. NULL for the others, compiled-to-compiled calls,
-       which have none. */
+    /* the CPython frame the call runs in, given by what called its code:
+       the entry glue gives the run's frame, and a direct call the frame it
+       made (callee_frame_at). NULL where that isn't known. */
     struct _PyInterpreterFrame *frame;
     const struct CallRecord *record;
     char *rsp; /* at the call */

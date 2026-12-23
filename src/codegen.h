@@ -100,8 +100,8 @@ Value *psyco_generic_call(CompilerState *state, void *c_function, int flags,
    'callee_frame', which the walk finds from the call's record. Gives the
    code's result as it is: a new reference, or NULL for an error, not
    checked. */
-Value *call_compiled_code(CompilerState *state, Value *target, Value **args,
-                          int count, Value *callee_frame);
+Value *machine_call_compiled(CompilerState *state, Value *target, Value **args,
+                             int count, Value *callee_frame);
 
 /* To emit the call to other code blocks emitted by Psyco. 'argsources' gives
    the run-time sources for the arguments, as specified by

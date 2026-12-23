@@ -1097,12 +1097,15 @@ direct_call_site_count(void)
 
 /* The first half of a direct call of the function of 'site' with its
    'count' positional arguments, where 'stack' holds it, NULL and the
-   arguments: pushes its frame and makes it the running one. Gives the
-   compiled code to call with the arguments. Gives NULL where the call is
-   made slowly instead (cimpl_call_slowly): the compiled code isn't there
-   yet, or can't run now. Gives NULL with an exception where the frame
-   couldn't be made. The caller's frame is brought up to date first, as in
-   cimpl_call. */
+   arguments. It pushes the function's frame and makes it the running one.
+
+   Gives the compiled code to call with the arguments.
+   Gives NULL to call it slowly instead (cimpl_call_slowly): the compiled
+   code isn't there yet, or can't run now.
+   Gives NULL with an exception where entering failed: no stack left, or
+   no memory.
+
+   The caller's frame is brought up to date first, as in cimpl_call. */
 static MachineCode *
 cimpl_enter_direct(PyThreadState *tstate, DirectCallSite *site,
                    PyObject **stack, int count)
@@ -1135,12 +1138,14 @@ cimpl_leave_direct(PyThreadState *tstate, _PyInterpreterFrame *frame,
 
 /* The call of 'site' when cimpl_enter_direct didn't enter it: the first
    call, which compiles the code, or the callee can't run compiled code
-   now. Nothing to do if entering failed. */
+   now */
 static PyObject *
 cimpl_call_slowly(PyThreadState *tstate, DirectCallSite *site,
                   PyObject **stack, int count)
 {
     if (_PyErr_Occurred(tstate)) {
+        /* entering failed (cimpl_enter_direct): its exception is the
+           call's */
         return NULL;
     }
     if (site->function->func_code == (PyObject *)site->code &&
@@ -1178,8 +1183,8 @@ direct_call(CompilerState *state, DirectCallSite *site, ValueArray *stack,
     }
     if (runtime_condition_t(state, entered)) {
         Value *frame = current_frame(state);
-        Value *returned =
-            call_compiled_code(state, target, stack->items + 2, count, frame);
+        Value *returned = machine_call_compiled(
+            state, target, stack->items + 2, count, frame);
         if (returned != NULL) {
             result = psyco_generic_call(state, cimpl_leave_direct,
                                         CfCommonNewRefPyObject, "vvv", tstate,
@@ -1204,7 +1209,7 @@ done:
    code LeJIT can compile: a direct call (direct_call). Gives NULL
    with no exception set for any other call. */
 static Value *
-call_compiled(CompilerState *state, ValueArray *stack, int count)
+try_direct_call(CompilerState *state, ValueArray *stack, int count)
 {
     Value *callable = stack->items[0];
     PyFunctionObject *function;
@@ -2635,7 +2640,7 @@ psyco_pycompiler_mainloop(CompilerState *state)
                     result = call_meta_version(state, stack->items[0],
                                                stack->items + 2, instr.oparg);
                     if (result == NULL && !Exception_Occurred(state)) {
-                        result = call_compiled(state, stack, instr.oparg);
+                        result = try_direct_call(state, stack, instr.oparg);
                     }
                 }
                 if (result == NULL && !Exception_Occurred(state)) {

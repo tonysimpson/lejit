@@ -1188,6 +1188,14 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
          : ((state->stack_depth - getstack(RETURN_ADDRESS()->source)) +       \
             (int)sizeof(long)))
 
+/* The padding that makes 'depth' bytes of stack, counted from the frame's
+   return address, end 16-byte aligned, as a call needs */
+static inline int
+alignment_padding(int depth)
+{
+    return (16 - depth % 16) % 16;
+}
+
 #define BEGIN_CALL(_num_args)                                                 \
     do {                                                                      \
         int _args_left = (_num_args);                                         \
@@ -1201,7 +1209,7 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
                  (int)sizeof(long));                                          \
         }                                                                     \
         _stack_correction =                                                   \
-            (16 - ((STACK_DEPTH_SINCE_CALL() + _args_depth) % 16)) % 16;      \
+            alignment_padding(STACK_DEPTH_SINCE_CALL() + _args_depth);        \
         STACK_CORRECTION(_stack_correction);                                  \
         state->stack_depth += _stack_correction;                              \
         do {                                                                  \
