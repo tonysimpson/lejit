@@ -3,6 +3,7 @@
 #include "../codemanager.h"
 #include "../dispatcher.h"
 #include "../eval_hook.h"
+#include "../framepatch.h"
 #include "../globalcells.h"
 #include "../mergepoints.h"
 #include "../processor.h"
@@ -998,17 +999,18 @@ vectorcall(PyObject **stack, int count, PyObject *kwnames)
         stack[0], arguments, count | PY_VECTORCALL_ARGUMENTS_OFFSET, kwnames);
 }
 
-/* CALL or CALL_KW at 'position' in the bytecode. While the call runs, the
-   frame is at the call with its locals, as in ceval, for whatever the call
-   reads there: the line that warnings and tracebacks show, locals(),
-   eval(). */
+/* CALL or CALL_KW. A frame with a frame object is brought up to date
+   first. Whoever holds the object can read the frame with no patch
+   between, and the frame mustn't keep values the code has dropped. Other
+   frames are brought up to date by what reads them
+   (framepatch.c:update_frames). */
 static PyObject *
 cimpl_call(PyThreadState *tstate, PyObject **stack, int count,
-           PyObject *kwnames, PyObject **locals, int local_count, int position)
+           PyObject *kwnames)
 {
-    _PyInterpreterFrame *frame = tstate->current_frame;
-    store_locals(frame, locals, local_count);
-    frame->instr_ptr = _PyFrame_GetBytecode(frame) + position / CODE_UNIT;
+    if (tstate->current_frame->frame_obj != NULL) {
+        update_current_frame();
+    }
     return vectorcall(stack, count, kwnames);
 }
 
@@ -1022,35 +1024,20 @@ cimpl_store_frame(PyObject **locals, int count, int position)
     frame->instr_ptr = _PyFrame_GetBytecode(frame) + position / CODE_UNIT;
 }
 
-/* the same, from inlined code, which has no frame of its own */
-static PyObject *
-cimpl_call_inlined(PyObject **stack, int count, PyObject *kwnames)
-{
-    return vectorcall(stack, count, kwnames);
-}
-
 /* A call made at run time: 'stack' holds the callable, self or NULL, and
    the 'count' arguments, with the keywords' names in 'kwnames' */
 static Value *
 call_at_run_time(CompilerState *state, ValueArray *stack, int count,
                  Value *kwnames)
 {
-    ValueArray *locals;
-    Value *tstate;
-    Value *result;
-    if (is_inlining(state)) {
-        return psyco_generic_call(state, cimpl_call_inlined,
-                                  CfCommonNewRefPyObject, "ilv", stack,
-                                  (long)count, kwnames);
+    if (!make_unbuildable_locals_real(state)) {
+        return NULL;
     }
-    locals = frame_locals(state);
-    tstate = thread_state(state);
-    result = psyco_generic_call(state, cimpl_call, CfCommonNewRefPyObject,
-                                "vilvill", tstate, stack, (long)count, kwnames,
-                                locals, (long)locals->count,
-                                (long)state->frame.next_instr);
+    Value *tstate = thread_state(state);
+    Value *result =
+        psyco_generic_call(state, cimpl_call, CfCommonNewRefPyObject, "vilv",
+                           tstate, stack, (long)count, kwnames);
     Value_Decref(tstate, state);
-    ValueArray_Release(locals);
     return result;
 }
 
@@ -1061,7 +1048,6 @@ typedef struct {
     PyFunctionObject *function;
     PyCodeObject *code; /* the function's code when the site was compiled */
     EntryPoint *entry_point; /* for the function's globals and builtins */
-    int position;            /* of the CALL, in the bytecode */
 } DirectCallSite;
 
 /* The call of cimpl_call_compiled when the compiled code of 'site' isn't
@@ -1087,18 +1073,16 @@ call_compiled_slowly(PyThreadState *tstate, DirectCallSite *site,
    where 'stack' holds it, NULL and the arguments. While its code is the
    same, its compiled code is called directly in a frame of its own, without
    vectorcall and the eval hook. No compiled code to call sends the call to
-   call_compiled_slowly. The frame is at the call with its locals, as in
+   call_compiled_slowly. The frame is brought up to date as in
    cimpl_call. */
 static PyObject *
 cimpl_call_compiled(PyThreadState *tstate, DirectCallSite *site,
-                    PyObject **stack, int count, PyObject **locals,
-                    int local_count)
+                    PyObject **stack, int count)
 {
-    _PyInterpreterFrame *frame = tstate->current_frame;
     CodeBufferObject *codebuf = site->entry_point->codebuf;
-    store_locals(frame, locals, local_count);
-    frame->instr_ptr =
-        _PyFrame_GetBytecode(frame) + site->position / CODE_UNIT;
+    if (tstate->current_frame->frame_obj != NULL) {
+        update_current_frame();
+    }
     if (codebuf != NULL &&
         site->function->func_code == (PyObject *)site->code &&
         can_run_compiled(tstate, site->code)) {
@@ -1120,7 +1104,6 @@ call_compiled(CompilerState *state, ValueArray *stack, int count)
     PyCodeObject *co;
     EntryPoint *entry_point;
     DirectCallSite *site;
-    ValueArray *locals;
     Value *tstate;
     Value *result;
     if (is_inlining(state) || !is_compiletime(callable->source)) {
@@ -1143,7 +1126,7 @@ call_compiled(CompilerState *state, ValueArray *stack, int count)
     }
     entry_point =
         get_entry_point(co, function->func_globals, function->func_builtins);
-    if (entry_point == NULL) {
+    if (entry_point == NULL || !make_unbuildable_locals_real(state)) {
         return NULL;
     }
     site = PyMem_Calloc(1, sizeof(DirectCallSite));
@@ -1153,14 +1136,11 @@ call_compiled(CompilerState *state, ValueArray *stack, int count)
     site->function = function;
     site->code = (PyCodeObject *)Py_NewRef(co);
     site->entry_point = entry_point;
-    site->position = state->frame.next_instr;
-    locals = frame_locals(state);
     tstate = thread_state(state);
-    result = psyco_generic_call(
-        state, cimpl_call_compiled, CfCommonNewRefPyObject, "vlilil", tstate,
-        (long)site, stack, (long)count, locals, (long)locals->count);
+    result =
+        psyco_generic_call(state, cimpl_call_compiled, CfCommonNewRefPyObject,
+                           "vlil", tstate, (long)site, stack, (long)count);
     Value_Decref(tstate, state);
-    ValueArray_Release(locals);
     return result;
 }
 

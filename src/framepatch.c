@@ -12,6 +12,7 @@
    function.
    PyTraceBack_Here is the one exception: it reads only the frame it is
    given. */
+#include "framepatch.h"
 #include "Python/pyframe.h"
 #include "bytecode.h"
 #include <iencoding.h> /* and with it iwalk.h */
@@ -25,12 +26,20 @@
 /* Puts the locals and position the call's record knows in the frame it
    runs in. Locals the record doesn't know are left as they are. All the
    new values are taken before the old ones are released, which can run
-   any code. */
+   any code.
+
+   The frame is given a frame object first. Compiled code keeps a frame
+   with one up to date at each call (pycompiler.c:cimpl_call), so that the
+   frame doesn't keep values the code has dropped since. */
 static void
 bring_up_to_date(const CompiledCall *call)
 {
     _PyInterpreterFrame *frame = call->frame;
     extra_assert(call->code == _PyFrame_GetCode(frame));
+    if (_PyFrame_GetFrameObject(frame) == NULL) {
+        PyErr_Clear(); /* out of memory: the frame is left as it was */
+        return;
+    }
     if (call->position >= 0) {
         frame->instr_ptr =
             _PyFrame_GetBytecode(frame) + call->position / CODE_UNIT;
@@ -73,6 +82,22 @@ update_if_frame(const CompiledCall *call, void *unused)
         bring_up_to_date(call);
     }
     return true;
+}
+
+static bool
+update_if_frame_stopping(const CompiledCall *call, void *unused)
+{
+    if (call->frame == NULL || call->code == NULL) {
+        return true;
+    }
+    bring_up_to_date(call);
+    return false;
+}
+
+void
+update_current_frame(void)
+{
+    walk_compiled_calls(update_if_frame_stopping, NULL);
 }
 
 /* Brings the frame of each compiled run on this thread up to date. The

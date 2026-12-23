@@ -272,6 +272,30 @@ def run():
 """) == "({'a': 'a', 'adder': Ellipsis, 'before': 'A', 'line_2': 2}, 3)\n"
 
 
+def test_a_mutable_local_is_made_real_for_a_reader():
+    # a list, an iterator, a function and an exception have no maker that
+    # could build them for a reader at run time
+    assert run_compiled("""
+import sys
+
+def caller_locals():
+    return sys._getframe(1).f_locals
+
+def makes():
+    items = [1, 2]
+    numbers = iter(items)
+    def inner():
+        pass
+    error = ValueError("v")
+    found = caller_locals()
+    return (found["items"], next(found["numbers"]),
+            found["inner"].__name__, found["error"].args)
+
+def run():
+    return makes()
+""") == "([1, 2], 1, 'inner', ('v',))\n"
+
+
 def test_a_frame_is_not_skipped_before_anything_reads_it():
     # the frame of 'raises' finds its f_back when it ends, with no patch
     # between. CPython skips a frame that hasn't reached its first traceable
@@ -294,6 +318,51 @@ catches = make_catches("free")
 def run():
     return catches()
 """) == "('catches', 'free')\n"
+
+
+def test_a_frame_read_once_keeps_no_dropped_value():
+    # as in ceval, a value the code has dropped is freed, though a reader
+    # put it in the frame before
+    assert run_compiled("""
+import weakref
+
+class Thing:
+    pass
+
+def drops():
+    thing = Thing()
+    gone = weakref.ref(thing)
+    locals()
+    del thing
+    return gone()
+
+def run():
+    return drops()
+""") == "None\n"
+
+
+def test_a_frame_written_without_a_frame_object_keeps_no_dropped_value():
+    # exec with its own globals makes no frame object, and the call after
+    # the del is to Python
+    assert run_compiled("""
+import weakref
+
+class Thing:
+    pass
+
+def is_gone(reference):
+    return reference() is None
+
+def drops():
+    thing = Thing()
+    gone = weakref.ref(thing)
+    exec("pass", {})
+    del thing
+    return is_gone(gone)
+
+def run():
+    return drops()
+""") == "True\n"
 
 
 def test_a_subinterpreter_reads_only_its_own_runs():

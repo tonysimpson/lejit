@@ -27,6 +27,11 @@ typedef struct {
    stack slot of its own, so the call's record can find it */
 MachineCode *store_register_locals(CompilerState *state, MachineCode *code);
 
+/* Before a call: makes real each virtual local a reader couldn't make at
+   run time (a mutable kind), so that the call's record knows it. False if
+   that failed. */
+bool make_unbuildable_locals_real(CompilerState *state);
+
 /* Writes, right after a call, the no-op that finds the call's record. The
    frame's own return address is 'return_address_at' bytes above rsp at the
    call, or that is negative where it isn't known. 'copies' is where the call

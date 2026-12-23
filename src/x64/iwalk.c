@@ -204,6 +204,38 @@ frozen_copy(CompilerState *state, Value *value, const RegisterCopies *copies)
     }
 }
 
+/* Whether a reader can make virtual 'value' from its parts at run time,
+   as frozen_copy needs */
+static bool
+can_build(Value *value)
+{
+    if (value == NULL || !is_virtualtime(value->source)) {
+        return true;
+    }
+    if (VirtualTime_Get(value->source)->direct_compute_fn == NULL) {
+        return false;
+    }
+    for (int i = 0; i < value->array->count; i++) {
+        if (!can_build(value->array->items[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool
+make_unbuildable_locals_real(CompilerState *state)
+{
+    int count = local_count(state);
+    for (int i = 0; i < count; i++) {
+        Value *local = LOCALS_ARRAY[i];
+        if (!can_build(local) && !Value_Compute(local, state)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static LocalPlace
 local_place(CompilerState *state, Value *local, const RegisterCopies *copies)
 {
