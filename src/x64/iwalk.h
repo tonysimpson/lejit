@@ -35,12 +35,10 @@ bool make_unbuildable_locals_real(CompilerState *state);
 /* Writes, right after a call, the no-op that finds the call's record. The
    frame's own return address is 'return_address_at' bytes above rsp at the
    call, or that is negative where it isn't known. 'copies' is where the call
-   pushed its registers, or NULL. For a call of compiled code,
-   'callee_frame' is the stack position of the frame that code runs in;
-   else RUNTIME_STACK_NONE. */
+   pushed its registers, or NULL. */
 MachineCode *write_call_record(CompilerState *state, MachineCode *code,
                                int return_address_at,
-                               const RegisterCopies *copies, int callee_frame);
+                               const RegisterCopies *copies);
 
 /* Where the entry glue's call returns to
    (iprocessor.c:write_glue_run_code_fn): a run ends there */
@@ -51,8 +49,8 @@ typedef struct {
     PyCodeObject *code; /* NULL for code that isn't Python's */
     int position;       /* of the instruction, in bytes, or -1 */
     /* the CPython frame the call runs in, given by what called its code:
-       the entry glue gives the run's frame, and a direct call the frame in
-       its caller's stack (callee_frame_at). NULL where that isn't known. */
+       the entry glue gives the run's frame, and a direct call the frame
+       just above the arguments it pushed. NULL where that isn't known. */
     struct _PyInterpreterFrame *frame;
     const struct CallRecord *record;
     char *rsp; /* at the call */

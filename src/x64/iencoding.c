@@ -525,32 +525,23 @@ run_time_call(CompilerState *state, void *c_function, int flags, int arg_count,
     return run_time_result(state, flags);
 }
 
-int
-reserve_stack_space(CompilerState *state, int size)
+DirectCallStack
+push_direct_call_stack(CompilerState *state, Value **args, int count,
+                       int frame_size)
 {
-    extra_assert(size % sizeof(long) == 0);
-    BEGIN_CODE
-    STACK_CORRECTION(size);
-    state->stack_depth += size;
-    END_CODE
-    return state->stack_depth;
-}
-
-Value *
-machine_call_compiled(CompilerState *state, Value *target, Value **args,
-                      int count, int callee_frame)
-{
+    DirectCallStack call;
     BEGIN_CODE
     NEED_CC();
     for (Register reg = 0; reg < REG_TOTAL; reg++) {
         NEED_REGISTER(reg);
     }
+    call.base = state->stack_depth;
     /* the arguments end 16-byte aligned, as the entry glue leaves them */
-    int alignment = alignment_padding(STACK_DEPTH_SINCE_CALL() +
-                                      count * (int)sizeof(long));
-    STACK_CORRECTION(alignment);
-    state->stack_depth += alignment;
-    int depth_before_arguments = state->stack_depth;
+    int padding = alignment_padding(STACK_DEPTH_SINCE_CALL() + frame_size +
+                                    count * (int)sizeof(long));
+    STACK_CORRECTION(padding + frame_size);
+    state->stack_depth += padding + frame_size;
+    call.frame = state->stack_depth;
     for (int i = count; i--;) {
         Source source = args[i]->source;
         if (is_compiletime(source)) {
@@ -563,18 +554,54 @@ machine_call_compiled(CompilerState *state, Value *target, Value **args,
         }
         psyco_inc_stackdepth(state);
     }
-    MOV_R_O(REG_TRANSIENT_1, REG_X64_RSP,
-            STACK_POS_OFFSET(getstack(target->source)));
+    call.arguments = state->stack_depth;
+    END_CODE
+    return call;
+}
+
+Value *
+machine_call_compiled(CompilerState *state, Value *target,
+                      const DirectCallStack *call)
+{
+    BEGIN_CODE
+    /* the arguments are still on top, where the callee pops them */
+    extra_assert(state->stack_depth == call->arguments);
+    Register reg = getreg(target->source);
+    if (reg == REG_NONE) {
+        reg = REG_TRANSIENT_1;
+        MOV_R_O(reg, REG_X64_RSP, STACK_POS_OFFSET(getstack(target->source)));
+    }
+    /* the call may change any register: only 'target' can be in one with
+       no copy in the stack, and it isn't needed after */
+    for (Register other = 0; other < REG_TOTAL; other++) {
+        Value *value = REG_NUMBER(state, other);
+        if (value != NULL) {
+            extra_assert(value == target ||
+                         RUNTIME_STACK(value) != RUNTIME_STACK_NONE);
+            SET_RUNTIME_REG_TO_NONE(value);
+            REG_NUMBER(state, other) = NULL;
+        }
+    }
     CHECK_CALL_ALIGNMENT();
-    CALL_R(REG_TRANSIENT_1);
-    code = write_call_record(state, code,
-                             STACK_DEPTH_SINCE_CALL() - (int)sizeof(long),
-                             NULL, callee_frame);
-    state->stack_depth = depth_before_arguments;
-    STACK_CORRECTION(-alignment);
-    state->stack_depth -= alignment;
+    CALL_R(reg);
+    code = write_call_record(
+        state, code, STACK_DEPTH_SINCE_CALL() - (int)sizeof(long), NULL);
+    state->stack_depth = call->frame;
     END_CODE
     return run_time_result(state, CfReturnTypePtr);
+}
+
+void
+pop_direct_call_stack(CompilerState *state, const DirectCallStack *call)
+{
+    if (state->stack_depth != call->arguments &&
+        state->stack_depth != call->frame) {
+        return;
+    }
+    BEGIN_CODE
+    STACK_CORRECTION(call->base - state->stack_depth);
+    state->stack_depth = call->base;
+    END_CODE
 }
 
 /* internal, see NEED_CC() */

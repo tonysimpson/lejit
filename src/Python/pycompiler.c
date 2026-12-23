@@ -1096,20 +1096,19 @@ direct_call_site_count(void)
 }
 
 /* The first half of a direct call of the function of 'site' with its
-   'count' positional arguments, where 'stack' holds it, NULL and the
-   arguments. It sets up the function's frame in 'frame', space in the
-   caller's machine stack, and makes it the running one.
+   'count' positional arguments 'args'. It sets up the function's frame in
+   'frame', space in the caller's machine stack, and makes it the running
+   one.
 
    Gives the compiled code to call with the arguments.
    Gives NULL to call it slowly instead (cimpl_call_slowly): the compiled
    code isn't there yet, or can't run now.
-   Gives NULL with an exception where entering failed: no stack left, or
-   no memory.
+   Gives NULL with an exception where entering failed: no stack left.
 
    The caller's frame is brought up to date first, as in cimpl_call. */
 static MachineCode *
 cimpl_enter_direct(PyThreadState *tstate, DirectCallSite *site,
-                   PyObject **stack, int count, _PyInterpreterFrame *frame)
+                   PyObject **args, int count, _PyInterpreterFrame *frame)
 {
     if (tstate->current_frame->frame_obj != NULL) {
         update_current_frame();
@@ -1120,7 +1119,7 @@ cimpl_enter_direct(PyThreadState *tstate, DirectCallSite *site,
         !can_run_compiled(tstate, site->code)) {
         return NULL;
     }
-    init_function_frame(tstate, frame, site->function, stack + 2, count);
+    init_function_frame(tstate, frame, site->function, args, count);
     if (!enter_compiled_frame(tstate, frame)) {
         clear_machine_stack_frame(frame);
         return NULL;
@@ -1143,8 +1142,8 @@ cimpl_leave_direct(PyThreadState *tstate, _PyInterpreterFrame *frame,
    call, which compiles the code, or the callee can't run compiled code
    now */
 static PyObject *
-cimpl_call_slowly(PyThreadState *tstate, DirectCallSite *site,
-                  PyObject **stack, int count)
+cimpl_call_slowly(PyThreadState *tstate, DirectCallSite *site, PyObject **args,
+                  int count)
 {
     if (_PyErr_Occurred(tstate)) {
         /* entering failed (cimpl_enter_direct): its exception is the
@@ -1156,11 +1155,11 @@ cimpl_call_slowly(PyThreadState *tstate, DirectCallSite *site,
         CodeBufferObject *codebuf =
             compile_entry_point(site->code, site->entry_point);
         if (codebuf != NULL) {
-            return LeFunction_Run(tstate, site->function, codebuf, stack + 2,
+            return LeFunction_Run(tstate, site->function, codebuf, args,
                                   count);
         }
     }
-    return vectorcall(stack, count, NULL);
+    return PyObject_Vectorcall((PyObject *)site->function, args, count, NULL);
 }
 
 /* CALL of the function of 'site' with its 'count' positional parameters,
@@ -1169,21 +1168,34 @@ cimpl_call_slowly(PyThreadState *tstate, DirectCallSite *site,
    without vectorcall, the eval hook or the entry glue: cimpl_enter_direct,
    the call, cimpl_leave_direct. Else the call is cimpl_call_slowly.
 
-   The frame is in this code's machine stack, rather than CPython's frame
-   stack. */
+   The frame is in this code's machine stack, just above the arguments,
+   rather than CPython's frame stack. */
 static Value *
 direct_call(CompilerState *state, DirectCallSite *site, ValueArray *stack,
             int count)
 {
+    /* Anything the calls make is made before the stack for the call
+       (push_direct_call_stack), which nothing may follow: the arguments as
+       objects, and the exception being handled, for the callee to see */
+    for (int i = 0; i < count; i++) {
+        if (!Value_Compute(stack->items[2 + i], state)) {
+            return NULL;
+        }
+    }
+    if (!psyco_write_exc_info(state)) {
+        return NULL;
+    }
     Value *tstate = thread_state(state);
     Value *result = NULL;
-    int frame_at = reserve_stack_space(
-        state, site->code->co_framesize * (int)sizeof(PyObject *));
-    /* passed by its address */
-    Value *frame = Value_New(RunTime_NewStack(frame_at, false, false));
+    DirectCallStack call = push_direct_call_stack(
+        state, stack->items + 2, count,
+        site->code->co_framesize * (int)sizeof(PyObject *));
+    /* passed by their addresses */
+    Value *frame = Value_New(RunTime_NewStack(call.frame, false, false));
+    Value *args = Value_New(RunTime_NewStack(call.arguments, false, false));
     Value *target =
-        psyco_generic_call(state, cimpl_enter_direct, CfReturnTypePtr, "vlilr",
-                           tstate, (long)site, stack, (long)count, frame);
+        psyco_generic_call(state, cimpl_enter_direct, CfReturnTypePtr, "vlrlr",
+                           tstate, (long)site, args, (long)count, frame);
     if (target == NULL) {
         goto done;
     }
@@ -1192,8 +1204,7 @@ direct_call(CompilerState *state, DirectCallSite *site, ValueArray *stack,
         goto done;
     }
     if (runtime_condition_t(state, entered)) {
-        Value *returned = machine_call_compiled(
-            state, target, stack->items + 2, count, frame_at);
+        Value *returned = machine_call_compiled(state, target, &call);
         if (returned != NULL) {
             result = psyco_generic_call(state, cimpl_leave_direct,
                                         CfCommonNewRefPyObject, "vrv", tstate,
@@ -1203,12 +1214,16 @@ direct_call(CompilerState *state, DirectCallSite *site, ValueArray *stack,
     }
     else {
         result = psyco_generic_call(state, cimpl_call_slowly,
-                                    CfCommonNewRefPyObject, "vlil", tstate,
-                                    (long)site, stack, (long)count);
+                                    CfCommonNewRefPyObject, "vlrl", tstate,
+                                    (long)site, args, (long)count);
     }
 done:
     Value_XDecref(target, state);
     Value_Decref(frame, state);
+    Value_Decref(args, state);
+    if (result != NULL) {
+        pop_direct_call_stack(state, &call);
+    }
     Value_Decref(tstate, state);
     return result;
 }

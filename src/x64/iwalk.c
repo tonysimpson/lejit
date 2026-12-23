@@ -47,9 +47,6 @@ struct CallRecord {
        negative where it isn't known */
     int return_address_at;
     int position; /* of the instruction, in bytes, or -1 if not known */
-    /* for a call of compiled code: where the frame it runs in is, from rsp
-       at the call; else -1 */
-    int callee_frame_at;
     /* one for each of the code's co_nlocalsplus, or NULL where the record
        doesn't know the locals */
     LocalPlace *locals;
@@ -296,8 +293,7 @@ local_places(CompilerState *state, const RegisterCopies *copies)
 
 MachineCode *
 write_call_record(CompilerState *state, MachineCode *code,
-                  int return_address_at, const RegisterCopies *copies,
-                  int callee_frame)
+                  int return_address_at, const RegisterCopies *copies)
 {
     /* nothing is inlined yet (mergepoints.c): an inlined call's record
        would need its caller's level too */
@@ -312,12 +308,9 @@ write_call_record(CompilerState *state, MachineCode *code,
         call_records = grown;
         call_record_room = room;
     }
-    int callee_frame_at = callee_frame == RUNTIME_STACK_NONE
-                              ? -1
-                              : state->stack_depth - callee_frame;
     call_records[call_record_count] =
         (CallRecord){running_code(state), return_address_at, position(state),
-                     callee_frame_at, local_places(state, copies)};
+                     local_places(state, copies)};
     NOP_RIP(call_record_count);
     call_record_count++;
     return code;
@@ -364,8 +357,8 @@ compiled_call_local(const CompiledCall *call, int index, PyObject **value)
 
 /* The frame the call of 'record', made at 'rsp', runs in: the one given by
    what called its code. That is the entry glue, which gives the run's
-   frame, or a call of compiled code, whose record says where the frame is
-   in its stack. NULL where that isn't known. */
+   frame, or a direct call, which put the frame just above the arguments
+   (push_direct_call_stack). NULL where that isn't known. */
 static struct _PyInterpreterFrame *
 frame_of(const CallRecord *record, char *rsp,
          struct _PyInterpreterFrame *run_frame)
@@ -378,13 +371,13 @@ frame_of(const CallRecord *record, char *rsp,
     if (return_address == entry_return) {
         return run_frame;
     }
-    const CallRecord *caller_record = call_record_at(return_address);
-    if (caller_record->callee_frame_at < 0) {
+    if (record->code == NULL) {
         return NULL;
     }
-    char *caller_rsp = rsp + record->return_address_at + sizeof(long);
-    return (struct _PyInterpreterFrame *)(caller_rsp +
-                                          caller_record->callee_frame_at);
+    char *arguments = rsp + record->return_address_at + sizeof(long);
+    return (struct _PyInterpreterFrame *)(arguments +
+                                          record->code->co_argcount *
+                                              sizeof(PyObject *));
 }
 
 /* Visits the calls of one run, from its innermost 'call' out to its

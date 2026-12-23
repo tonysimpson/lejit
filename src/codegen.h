@@ -93,20 +93,35 @@ Value *psyco_generic_call(CompilerState *state, void *c_function, int flags,
 
 #include "cf_flags.h"
 
-/* A direct call of compiled code, at run-time address 'target', with its
-   'count' arguments: pushed last first, as the entry glue does, and popped
-   by the code when it returns. The code may change any register, so the
-   value of each is kept in the stack first. The code runs in the frame at
-   stack position 'callee_frame' (reserve_stack_space), which the walk
-   finds from the call's record. Gives the code's result as it is: a new
-   reference, or NULL for an error, not checked. */
-Value *machine_call_compiled(CompilerState *state, Value *target, Value **args,
-                             int count, int callee_frame);
+/* The stack a direct call of compiled code takes
+   (push_direct_call_stack), by stack position */
+typedef struct {
+    int base;      /* the stack depth before it */
+    int frame;     /* the callee's frame */
+    int arguments; /* the first argument, at the top */
+} DirectCallStack;
 
-/* Reserves 'size' bytes of the machine stack, a whole number of words,
-   from here until the code next joins code compiled earlier. Gives the
-   space's stack position, which is its lowest address. */
-int reserve_stack_space(CompilerState *state, int size);
+/* Makes the stack for a direct call of compiled code with its 'count'
+   arguments, and 'frame_size' bytes for the frame it runs in. From the top
+   down: the arguments, last first, as the entry glue pushes them, then the
+   frame, then padding to keep the call 16-byte aligned. The callee finds
+   its frame just above its arguments (iwalk.c:frame_of).
+
+   Nothing may be pushed after this until the call. The call may change any
+   register, so the value of each is kept in the stack first. */
+DirectCallStack push_direct_call_stack(CompilerState *state, Value **args,
+                                       int count, int frame_size);
+
+/* Calls the compiled code at run-time address 'target', with the stack
+   'call' made. The code pops its arguments. Gives its result as it is: a
+   new reference, or NULL for an error, not checked. */
+Value *machine_call_compiled(CompilerState *state, Value *target,
+                             const DirectCallStack *call);
+
+/* Gives back the stack 'call' made, with the arguments if the code wasn't
+   called. Anything pushed since keeps it, until the code next joins code
+   compiled earlier. */
+void pop_direct_call_stack(CompilerState *state, const DirectCallStack *call);
 
 /*****************************************************************/
 /***   Emit common instructions                                ***/
