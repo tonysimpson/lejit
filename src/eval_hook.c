@@ -31,6 +31,15 @@ LeCode_Run(PyThreadState *tstate, CodeBufferObject *codebuf,
         /* the frame is the current one while it runs, as in ceval, for
            tracebacks and for the functions it calls */
         frame->previous = tstate->current_frame;
+        /* and it is begun: past the instructions that make cells and copy
+           free variables, as ceval's is when it runs anything. CPython
+           skips a frame that isn't (_PyFrame_IsIncomplete). Its position
+           after that is only in the calls' records, until something reads
+           it (framepatch.c:update_frames). */
+        if (_PyFrame_IsIncomplete(frame)) {
+            frame->instr_ptr = _PyFrame_GetBytecode(frame) +
+                               _PyFrame_GetCode(frame)->_co_firsttraceable;
+        }
         tstate->current_frame = frame;
         result = psyco_processor_run(tstate, codebuf, (long *)args);
         tstate->current_frame = frame->previous;

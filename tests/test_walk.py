@@ -270,3 +270,27 @@ def adds(a, adder):
 def run():
     return adds("a", Adds())
 """) == "({'a': 'a', 'adder': Ellipsis, 'before': 'A', 'line_2': 2}, 3)\n"
+
+
+def test_a_frame_is_not_skipped_before_anything_reads_it():
+    # the frame of 'raises' finds its f_back when it ends, with no patch
+    # between. CPython skips a frame that hasn't reached its first traceable
+    # instruction, which comes after the free variables are copied.
+    assert run_compiled("""
+def raises():
+    raise ValueError
+
+def make_catches(name):
+    def catches():
+        try:
+            raises()
+        except ValueError as error:
+            back = error.__traceback__.tb_next.tb_frame.f_back
+            return back.f_code.co_name, name
+    return catches
+
+catches = make_catches("free")
+
+def run():
+    return catches()
+""") == "('catches', 'free')\n"
