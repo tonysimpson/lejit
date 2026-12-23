@@ -15,6 +15,7 @@
    has a record too, or to the entry glue, where C entered compiled
    code. The glue saved the slots of the run before it, so the walk goes on
    there. */
+#include "../codegen.h"
 #include "../vcompiler.h"
 #include "iencoding.h" /* which includes iwalk.h */
 
@@ -174,6 +175,10 @@ frozen_copy(CompilerState *state, Value *value, const RegisterCopies *copies)
         sk_incref(CompileTime_Get(value->source));
         return Value_New(value->source);
     default: {
+        /* calls into C make comparison results values first (NEED_CC) */
+        extra_assert(psyco_vsource_cc(value->source) == CC_ALWAYS_FALSE);
+        /* a mutable kind isn't made for a reader until the frame can be
+           handed to ceval with it */
         if (VirtualTime_Get(value->source)->direct_compute_fn == NULL) {
             return NULL;
         }
