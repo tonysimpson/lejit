@@ -7,9 +7,11 @@
    What we'd want from CPython instead is one hook, called before anything
    reads the frame chain. Then this file goes away.
 
-   Compiled calls still have frames for now, but don't keep their locals
-   and position in them. A patch that reads them brings the frame up to
-   date first (update_frame), then runs CPython's function. */
+   Compiled calls still have frames for now. Each patch first brings them
+   up to date from the calls' records (update_frames), then runs CPython's
+   function.
+   PyTraceBack_Here is the one exception: it reads only the frame it is
+   given. */
 #include "Python/pyframe.h"
 #include "bytecode.h"
 #include <iencoding.h> /* and with it iwalk.h */
@@ -62,39 +64,25 @@ bring_up_to_date(const CompiledCall *call)
     }
 }
 
+/* Brings the call's frame up to date if it has one. Code that isn't
+   Python's has no locals. */
 static bool
-update_if_same_frame(const CompiledCall *call, void *frame)
+update_if_frame(const CompiledCall *call, void *unused)
 {
-    if (call->frame != frame || call->code == NULL) {
-        return true; /* code that isn't Python's has no locals */
+    if (call->frame != NULL && call->code != NULL) {
+        bring_up_to_date(call);
     }
-    bring_up_to_date(call);
-    return false; /* found */
+    return true;
 }
 
-/* Brings 'frame' up to date if compiled code runs in it. The exception
-   set, if any, is kept. */
+/* Brings the frame of each compiled run on this thread up to date. The
+   exception set, if any, is kept. */
 static void
-update_frame(_PyInterpreterFrame *frame)
+update_frames(void)
 {
-    if (frame == NULL) {
-        return;
-    }
     PyObject *raised = PyErr_GetRaisedException();
-    walk_compiled_calls(update_if_same_frame, frame);
+    walk_compiled_calls(update_if_frame, NULL);
     PyErr_SetRaisedException(raised);
-}
-
-static void
-update_current_frame(void)
-{
-    update_frame(PyThreadState_Get()->current_frame);
-}
-
-static void
-update_frame_object(PyObject *frame)
-{
-    update_frame(((PyFrameObject *)frame)->f_frame);
 }
 
 static PyFrameObject *(*cpython_eval_get_frame)(void);
@@ -120,98 +108,111 @@ static int (*cpython_frame_get_lasti)(PyFrameObject *);
 static PyFrameObject *
 LeEval_GetFrame(void)
 {
+    update_frames();
     return cpython_eval_get_frame();
 }
 
 static PyFrameObject *
 LeThreadState_GetFrame(PyThreadState *tstate)
 {
+    update_frames();
     return cpython_thread_state_get_frame(tstate);
 }
 
 static PyObject *
 LeEval_GetGlobals(void)
 {
+    update_frames();
     return cpython_eval_get_globals();
 }
 
 static PyObject *
 LeEval_GetBuiltins(void)
 {
+    update_frames();
     return cpython_eval_get_builtins();
 }
 
 static PyObject *
 LeEval_GetLocals(void)
 {
-    update_current_frame();
+    update_frames();
     return cpython_eval_get_locals();
 }
 
 static PyObject *
 LeEval_GetFrameGlobals(void)
 {
+    update_frames();
     return cpython_eval_get_frame_globals();
 }
 
 static PyObject *
 LeEval_GetFrameBuiltins(void)
 {
+    update_frames();
     return cpython_eval_get_frame_builtins();
 }
 
 static PyObject *
 LeEval_GetFrameLocals(void)
 {
-    update_current_frame();
+    update_frames();
     return cpython_eval_get_frame_locals();
 }
 
 static PyFrameObject *
 LeFrame_GetBack(PyFrameObject *frame)
 {
+    update_frames();
     return cpython_frame_get_back(frame);
 }
 
 static PyObject *
 LeFrame_GetLocals(PyFrameObject *frame)
 {
-    update_frame_object((PyObject *)frame);
+    update_frames();
     return cpython_frame_get_locals(frame);
 }
 
 static PyObject *
 LeFrame_GetVar(PyFrameObject *frame, PyObject *name)
 {
-    update_frame_object((PyObject *)frame);
+    update_frames();
     return cpython_frame_get_var(frame, name);
 }
 
 static PyObject *
 LeFrame_GetVarString(PyFrameObject *frame, const char *name)
 {
-    update_frame_object((PyObject *)frame);
+    update_frames();
     return cpython_frame_get_var_string(frame, name);
 }
 
 static int
 LeEval_MergeCompilerFlags(PyCompilerFlags *flags)
 {
+    update_frames();
     return cpython_eval_merge_compiler_flags(flags);
 }
 
 static PyObject *
 LeThread_CurrentFrames(void)
 {
+    update_frames();
     return cpython_thread_current_frames();
 }
 
 static PyObject *
 LeCoro_ComputeOrigin(int origin_depth, _PyInterpreterFrame *current_frame)
 {
+    update_frames();
     return cpython_coro_compute_origin(origin_depth, current_frame);
 }
 
+/* The one patch that doesn't update the frames: compiled code calls it with
+   its frame up to date already, at the line it raised on
+   (pycompiler.c:cimpl_add_frame_traceback) */
 static int
 LeTraceBack_Here(PyFrameObject *frame)
 {
@@ -221,14 +222,14 @@ LeTraceBack_Here(PyFrameObject *frame)
 static int
 LeFrame_GetLineNumber(PyFrameObject *frame)
 {
-    update_frame_object((PyObject *)frame);
+    update_frames();
     return cpython_frame_get_line_number(frame);
 }
 
 static int
 LeFrame_GetLasti(PyFrameObject *frame)
 {
-    update_frame_object((PyObject *)frame);
+    update_frames();
     return cpython_frame_get_lasti(frame);
 }
 
@@ -302,6 +303,7 @@ static PyObject *
 LeSys_GetFrame(PyObject *module, PyObject *const *args, Py_ssize_t count,
                PyObject *keywords)
 {
+    update_frames();
     return PyObject_Vectorcall(cpython_sys_getframe, args, count, keywords);
 }
 
@@ -309,6 +311,7 @@ static PyObject *
 LeSys_GetFrameModuleName(PyObject *module, PyObject *const *args,
                          Py_ssize_t count, PyObject *keywords)
 {
+    update_frames();
     return PyObject_Vectorcall(cpython_sys_getframemodulename, args, count,
                                keywords);
 }
@@ -317,7 +320,7 @@ static PyObject *
 LeBuiltin_Eval(PyObject *module, PyObject *const *args, Py_ssize_t count,
                PyObject *keywords)
 {
-    update_current_frame();
+    update_frames();
     return PyObject_Vectorcall(cpython_builtin_eval, args, count, keywords);
 }
 
@@ -325,7 +328,7 @@ static PyObject *
 LeBuiltin_Exec(PyObject *module, PyObject *const *args, Py_ssize_t count,
                PyObject *keywords)
 {
-    update_current_frame();
+    update_frames();
     return PyObject_Vectorcall(cpython_builtin_exec, args, count, keywords);
 }
 
@@ -333,6 +336,7 @@ static PyObject *
 LeBuiltin_Globals(PyObject *module, PyObject *const *args, Py_ssize_t count,
                   PyObject *keywords)
 {
+    update_frames();
     return PyObject_Vectorcall(cpython_builtin_globals, args, count, keywords);
 }
 
@@ -340,7 +344,7 @@ static PyObject *
 LeBuiltin_Locals(PyObject *module, PyObject *const *args, Py_ssize_t count,
                  PyObject *keywords)
 {
-    update_current_frame();
+    update_frames();
     return PyObject_Vectorcall(cpython_builtin_locals, args, count, keywords);
 }
 
@@ -348,7 +352,7 @@ static PyObject *
 LeBuiltin_Vars(PyObject *module, PyObject *const *args, Py_ssize_t count,
                PyObject *keywords)
 {
-    update_current_frame();
+    update_frames();
     return PyObject_Vectorcall(cpython_builtin_vars, args, count, keywords);
 }
 
@@ -356,7 +360,7 @@ static PyObject *
 LeBuiltin_Dir(PyObject *module, PyObject *const *args, Py_ssize_t count,
               PyObject *keywords)
 {
-    update_current_frame();
+    update_frames();
     return PyObject_Vectorcall(cpython_builtin_dir, args, count, keywords);
 }
 
@@ -451,30 +455,35 @@ static newfunc cpython_sentinel_new;
 static PyObject *
 LeTypeVar_New(PyTypeObject *type, PyObject *args, PyObject *keywords)
 {
+    update_frames();
     return cpython_typevar_new(type, args, keywords);
 }
 
 static PyObject *
 LeParamSpec_New(PyTypeObject *type, PyObject *args, PyObject *keywords)
 {
+    update_frames();
     return cpython_paramspec_new(type, args, keywords);
 }
 
 static PyObject *
 LeTypeVarTuple_New(PyTypeObject *type, PyObject *args, PyObject *keywords)
 {
+    update_frames();
     return cpython_typevartuple_new(type, args, keywords);
 }
 
 static PyObject *
 LeTypeAliasType_New(PyTypeObject *type, PyObject *args, PyObject *keywords)
 {
+    update_frames();
     return cpython_typealiastype_new(type, args, keywords);
 }
 
 static PyObject *
 LeSentinel_New(PyTypeObject *type, PyObject *args, PyObject *keywords)
 {
+    update_frames();
     return cpython_sentinel_new(type, args, keywords);
 }
 
@@ -530,14 +539,14 @@ static PyObject *
 LeSuper_Vectorcall(PyObject *type, PyObject *const *args, size_t count,
                    PyObject *keywords)
 {
-    update_current_frame();
+    update_frames();
     return cpython_super_vectorcall(type, args, count, keywords);
 }
 
 static int
 LeSuper_Init(PyObject *self, PyObject *args, PyObject *keywords)
 {
-    update_current_frame();
+    update_frames();
     return cpython_super_init(self, args, keywords);
 }
 
@@ -570,27 +579,28 @@ static getter cpython_frame_lasti;
 static PyObject *
 LeFrame_GetBackAttribute(PyObject *frame, void *closure)
 {
+    update_frames();
     return cpython_frame_back(frame, closure);
 }
 
 static PyObject *
 LeFrame_GetLocalsAttribute(PyObject *frame, void *closure)
 {
-    update_frame_object(frame);
+    update_frames();
     return cpython_frame_locals(frame, closure);
 }
 
 static PyObject *
 LeFrame_GetLinenoAttribute(PyObject *frame, void *closure)
 {
-    update_frame_object(frame);
+    update_frames();
     return cpython_frame_lineno(frame, closure);
 }
 
 static PyObject *
 LeFrame_GetLastiAttribute(PyObject *frame, void *closure)
 {
-    update_frame_object(frame);
+    update_frames();
     return cpython_frame_lasti(frame, closure);
 }
 
