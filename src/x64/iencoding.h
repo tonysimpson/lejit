@@ -1227,7 +1227,7 @@ alignment_padding(int depth)
         CALL_R(r);                                                            \
         code = write_call_record(                                             \
             state, code, STACK_DEPTH_SINCE_CALL() - (int)sizeof(long), NULL,  \
-            NULL);                                                            \
+            RUNTIME_STACK_NONE);                                              \
         STACK_CORRECTION(_initial_stack_depth - state->stack_depth);          \
         state->stack_depth = _initial_stack_depth;                            \
     } while (0);                                                              \
@@ -1242,7 +1242,7 @@ alignment_padding(int depth)
         CALL_I(immed);                                                        \
         code = write_call_record(                                             \
             state, code, STACK_DEPTH_SINCE_CALL() - (int)sizeof(long),        \
-            (copies), NULL);                                                  \
+            (copies), RUNTIME_STACK_NONE);                                    \
         STACK_CORRECTION(_initial_stack_depth - state->stack_depth);          \
         state->stack_depth = _initial_stack_depth;                            \
     } while (0);                                                              \

@@ -21,20 +21,24 @@ PyObject *LeFunction_Run(PyThreadState *tstate, PyFunctionObject *func,
                          CodeBufferObject *codebuf, PyObject *const *args,
                          int count);
 
-/* A frame for 'func' with its 'count' positional arguments, pushed on the
-   thread's frame stack but not running yet, or NULL with an exception */
-_PyInterpreterFrame *push_function_frame(PyThreadState *tstate,
-                                         PyFunctionObject *func,
-                                         PyObject *const *args, int count);
+/* Sets up 'frame' for 'func' with its 'count' positional arguments, in
+   memory of co_framesize words, as ceval does. It isn't running yet. */
+void init_function_frame(PyThreadState *tstate, _PyInterpreterFrame *frame,
+                         PyFunctionObject *func, PyObject *const *args,
+                         int count);
 
 /* Makes 'frame' the running one for its compiled code, as ceval does on
-   entry. Gives false with an exception, and the frame popped, where there
-   isn't stack left for it. */
+   entry. Gives false with an exception where there isn't stack left for
+   it: the caller clears the frame then. */
 bool enter_compiled_frame(PyThreadState *tstate, _PyInterpreterFrame *frame);
 
-/* After its compiled code has returned 'result': pops 'frame', as ceval
-   does on return, and gives 'result' */
-PyObject *leave_compiled_frame(PyThreadState *tstate,
-                               _PyInterpreterFrame *frame, PyObject *result);
+/* After its compiled code has returned: 'frame' stops running, as in ceval
+   on return. The caller clears the frame then. */
+void leave_compiled_frame(PyThreadState *tstate, _PyInterpreterFrame *frame);
+
+/* Clears 'frame', which is in compiled code's machine stack, as
+   _PyEval_FrameClearAndPop clears one on CPython's frame stack. A frame
+   object of it takes its own copy. */
+void clear_machine_stack_frame(_PyInterpreterFrame *frame);
 
 #endif /* _EVAL_HOOK_H */

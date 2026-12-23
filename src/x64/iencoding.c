@@ -525,9 +525,20 @@ run_time_call(CompilerState *state, void *c_function, int flags, int arg_count,
     return run_time_result(state, flags);
 }
 
+int
+reserve_stack_space(CompilerState *state, int size)
+{
+    extra_assert(size % sizeof(long) == 0);
+    BEGIN_CODE
+    STACK_CORRECTION(size);
+    state->stack_depth += size;
+    END_CODE
+    return state->stack_depth;
+}
+
 Value *
 machine_call_compiled(CompilerState *state, Value *target, Value **args,
-                      int count, Value *callee_frame)
+                      int count, int callee_frame)
 {
     BEGIN_CODE
     NEED_CC();

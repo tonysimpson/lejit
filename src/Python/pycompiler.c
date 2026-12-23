@@ -1097,7 +1097,8 @@ direct_call_site_count(void)
 
 /* The first half of a direct call of the function of 'site' with its
    'count' positional arguments, where 'stack' holds it, NULL and the
-   arguments. It pushes the function's frame and makes it the running one.
+   arguments. It sets up the function's frame in 'frame', space in the
+   caller's machine stack, and makes it the running one.
 
    Gives the compiled code to call with the arguments.
    Gives NULL to call it slowly instead (cimpl_call_slowly): the compiled
@@ -1108,7 +1109,7 @@ direct_call_site_count(void)
    The caller's frame is brought up to date first, as in cimpl_call. */
 static MachineCode *
 cimpl_enter_direct(PyThreadState *tstate, DirectCallSite *site,
-                   PyObject **stack, int count)
+                   PyObject **stack, int count, _PyInterpreterFrame *frame)
 {
     if (tstate->current_frame->frame_obj != NULL) {
         update_current_frame();
@@ -1119,21 +1120,23 @@ cimpl_enter_direct(PyThreadState *tstate, DirectCallSite *site,
         !can_run_compiled(tstate, site->code)) {
         return NULL;
     }
-    _PyInterpreterFrame *frame =
-        push_function_frame(tstate, site->function, stack + 2, count);
-    if (frame == NULL || !enter_compiled_frame(tstate, frame)) {
+    init_function_frame(tstate, frame, site->function, stack + 2, count);
+    if (!enter_compiled_frame(tstate, frame)) {
+        clear_machine_stack_frame(frame);
         return NULL;
     }
     return codebuf->codestart;
 }
 
-/* The second half: after the compiled code has returned 'result', pops
+/* The second half: after the compiled code has returned 'result', clears
    its frame and gives 'result' */
 static PyObject *
 cimpl_leave_direct(PyThreadState *tstate, _PyInterpreterFrame *frame,
                    PyObject *result)
 {
-    return leave_compiled_frame(tstate, frame, result);
+    leave_compiled_frame(tstate, frame);
+    clear_machine_stack_frame(frame);
+    return result;
 }
 
 /* The call of 'site' when cimpl_enter_direct didn't enter it: the first
@@ -1164,16 +1167,23 @@ cimpl_call_slowly(PyThreadState *tstate, DirectCallSite *site,
    where 'stack' holds it, NULL and the arguments. While its code is the
    same, its compiled code is called directly, in a frame of its own,
    without vectorcall, the eval hook or the entry glue: cimpl_enter_direct,
-   the call, cimpl_leave_direct. Else the call is cimpl_call_slowly. */
+   the call, cimpl_leave_direct. Else the call is cimpl_call_slowly.
+
+   The frame is in this code's machine stack, rather than CPython's frame
+   stack. */
 static Value *
 direct_call(CompilerState *state, DirectCallSite *site, ValueArray *stack,
             int count)
 {
     Value *tstate = thread_state(state);
     Value *result = NULL;
+    int frame_at = reserve_stack_space(
+        state, site->code->co_framesize * (int)sizeof(PyObject *));
+    /* passed by its address */
+    Value *frame = Value_New(RunTime_NewStack(frame_at, false, false));
     Value *target =
-        psyco_generic_call(state, cimpl_enter_direct, CfReturnTypePtr, "vlil",
-                           tstate, (long)site, stack, (long)count);
+        psyco_generic_call(state, cimpl_enter_direct, CfReturnTypePtr, "vlilr",
+                           tstate, (long)site, stack, (long)count, frame);
     if (target == NULL) {
         goto done;
     }
@@ -1182,16 +1192,14 @@ direct_call(CompilerState *state, DirectCallSite *site, ValueArray *stack,
         goto done;
     }
     if (runtime_condition_t(state, entered)) {
-        Value *frame = current_frame(state);
         Value *returned = machine_call_compiled(
-            state, target, stack->items + 2, count, frame);
+            state, target, stack->items + 2, count, frame_at);
         if (returned != NULL) {
             result = psyco_generic_call(state, cimpl_leave_direct,
-                                        CfCommonNewRefPyObject, "vvv", tstate,
+                                        CfCommonNewRefPyObject, "vrv", tstate,
                                         frame, returned);
             Value_Decref(returned, state);
         }
-        Value_Decref(frame, state);
     }
     else {
         result = psyco_generic_call(state, cimpl_call_slowly,
@@ -1200,6 +1208,7 @@ direct_call(CompilerState *state, DirectCallSite *site, ValueArray *stack,
     }
 done:
     Value_XDecref(target, state);
+    Value_Decref(frame, state);
     Value_Decref(tstate, state);
     return result;
 }

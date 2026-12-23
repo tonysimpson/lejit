@@ -514,6 +514,39 @@ except ZeroDivisionError as error:
     )
 
 
+def test_a_frame_kept_after_a_direct_call():
+    # the frames of inner and middle are in their callers' machine stacks:
+    # their frame objects keep copies, which later calls don't overwrite
+    script = """
+import sys
+import lejit
+
+kept = []
+
+def inner(a):
+    b = a * 2
+    kept.append(sys._getframe())
+    return b
+
+def middle(a):
+    return inner(a) + 1
+
+def outer(a):
+    return middle(a) + middle(a + 1)
+
+for _ in range(3):
+    outer(1)
+assert lejit.is_compiled(outer) and lejit.is_compiled(middle)
+kept.clear()
+outer(5)
+outer(100)
+frame = kept[0]
+print(frame.f_locals, frame.f_back.f_code.co_name, frame.f_back.f_locals,
+      frame.f_back.f_back.f_code.co_name)
+"""
+    assert run_script(script) == ("{'a': 5, 'b': 10} middle {'a': 5} outer\n")
+
+
 def test_function_called_while_it_is_compiled():
     # Compiling can run Python code, here a key's __eq__ when the compiler
     # looks a global up. That code calls the function being compiled, so

@@ -9,13 +9,11 @@ enter_compiled_frame(PyThreadState *tstate, _PyInterpreterFrame *frame)
     /* As ceval does on entry, check that there is C stack left, then count
        the frame towards the limit that sys.setrecursionlimit sets */
     if (_Py_EnterRecursiveCallTstate(tstate, "")) {
-        _PyEval_FrameClearAndPop(tstate, frame);
         return false;
     }
     if (tstate->py_recursion_remaining-- <= 0 &&
         _Py_CheckRecursiveCallPy(tstate)) {
         tstate->py_recursion_remaining++;
-        _PyEval_FrameClearAndPop(tstate, frame);
         _Py_LeaveRecursiveCallTstate(tstate);
         return false;
     }
@@ -35,18 +33,21 @@ enter_compiled_frame(PyThreadState *tstate, _PyInterpreterFrame *frame)
     return true;
 }
 
-PyObject *
-leave_compiled_frame(PyThreadState *tstate, _PyInterpreterFrame *frame,
-                     PyObject *result)
+void
+leave_compiled_frame(PyThreadState *tstate, _PyInterpreterFrame *frame)
 {
     tstate->current_frame = frame->previous;
     tstate->py_recursion_remaining++;
     psyco_trash_object(NULL); /* free any trashed object now */
-    /* Python expects us to clean up the frame, as its own eval function
-       does */
-    _PyEval_FrameClearAndPop(tstate, frame);
     _Py_LeaveRecursiveCallTstate(tstate);
-    return result;
+}
+
+void
+clear_machine_stack_frame(_PyInterpreterFrame *frame)
+{
+    /* as ceval.c:clear_thread_frame, without popping */
+    _PyFrame_ClearExceptCode(frame);
+    PyStackRef_CLEAR(frame->f_executable);
 }
 
 static PyObject *
@@ -62,11 +63,16 @@ LeCode_Run(PyThreadState *tstate, CodeBufferObject *codebuf,
     for (int i = 0; i < argc; i++) {
         args[i] = PyStackRef_AsPyObjectBorrow(frame->localsplus[i]);
     }
+    /* Python expects us to clean up the frame, as its own eval function
+       does */
     if (!enter_compiled_frame(tstate, frame)) {
+        _PyEval_FrameClearAndPop(tstate, frame);
         return NULL;
     }
     PyObject *result = psyco_processor_run(tstate, codebuf, (long *)args);
-    return leave_compiled_frame(tstate, frame, result);
+    leave_compiled_frame(tstate, frame);
+    _PyEval_FrameClearAndPop(tstate, frame);
+    return result;
 }
 
 /* Whether any tool is on for any event */
@@ -151,9 +157,23 @@ can_run_compiled(PyThreadState *tstate, PyCodeObject *co)
     return can_run_compiled_slowly(tstate, co);
 }
 
-_PyInterpreterFrame *
-push_function_frame(PyThreadState *tstate, PyFunctionObject *func,
-                    PyObject *const *args, int count)
+void
+init_function_frame(PyThreadState *tstate, _PyInterpreterFrame *frame,
+                    PyFunctionObject *func, PyObject *const *args, int count)
+{
+    /* as _PyEvalFramePushAndInit makes it, with new references to the
+       function and the arguments */
+    _PyFrame_Initialize(
+        tstate, frame, PyStackRef_FromPyObjectNew((PyObject *)func), NULL,
+        (PyCodeObject *)func->func_code, count, tstate->current_frame);
+    for (int i = 0; i < count; i++) {
+        frame->localsplus[i] = PyStackRef_FromPyObjectNew(args[i]);
+    }
+}
+
+PyObject *
+LeFunction_Run(PyThreadState *tstate, PyFunctionObject *func,
+               CodeBufferObject *codebuf, PyObject *const *args, int count)
 {
     PyCodeObject *co = (PyCodeObject *)func->func_code;
     _PyInterpreterFrame *frame =
@@ -162,26 +182,7 @@ push_function_frame(PyThreadState *tstate, PyFunctionObject *func,
         PyErr_NoMemory();
         return NULL;
     }
-    /* as _PyEvalFramePushAndInit makes it, with new references to the
-       function and the arguments */
-    _PyFrame_Initialize(tstate, frame,
-                        PyStackRef_FromPyObjectNew((PyObject *)func), NULL, co,
-                        count, tstate->current_frame);
-    for (int i = 0; i < count; i++) {
-        frame->localsplus[i] = PyStackRef_FromPyObjectNew(args[i]);
-    }
-    return frame;
-}
-
-PyObject *
-LeFunction_Run(PyThreadState *tstate, PyFunctionObject *func,
-               CodeBufferObject *codebuf, PyObject *const *args, int count)
-{
-    _PyInterpreterFrame *frame =
-        push_function_frame(tstate, func, args, count);
-    if (frame == NULL) {
-        return NULL;
-    }
+    init_function_frame(tstate, frame, func, args, count);
     return LeCode_Run(tstate, codebuf, frame);
 }
 

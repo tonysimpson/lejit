@@ -96,12 +96,17 @@ Value *psyco_generic_call(CompilerState *state, void *c_function, int flags,
 /* A direct call of compiled code, at run-time address 'target', with its
    'count' arguments: pushed last first, as the entry glue does, and popped
    by the code when it returns. The code may change any register, so the
-   value of each is kept in the stack first. The code runs in
-   'callee_frame', which the walk finds from the call's record. Gives the
-   code's result as it is: a new reference, or NULL for an error, not
-   checked. */
+   value of each is kept in the stack first. The code runs in the frame at
+   stack position 'callee_frame' (reserve_stack_space), which the walk
+   finds from the call's record. Gives the code's result as it is: a new
+   reference, or NULL for an error, not checked. */
 Value *machine_call_compiled(CompilerState *state, Value *target, Value **args,
-                             int count, Value *callee_frame);
+                             int count, int callee_frame);
+
+/* Reserves 'size' bytes of the machine stack, a whole number of words,
+   from here until the code next joins code compiled earlier. Gives the
+   space's stack position, which is its lowest address. */
+int reserve_stack_space(CompilerState *state, int size);
 
 /*****************************************************************/
 /***   Emit common instructions                                ***/
