@@ -85,9 +85,15 @@ write_psyco_int_mul_ovf(CompilerState *state)
     END_CODE
 }
 
+/* Once only, even when the tests start LeJIT again (testing.c:test_init):
+   runs already going return to the glue they were entered by, and the walk
+   knows only one (entry_return). */
 void
 psyco_processor_init(void)
 {
+    if (glue_run_code != NULL) {
+        return;
+    }
     MachineCode *limit;
     CodeBufferObject *codebuf = psyco_new_code_buffer(NULL, NULL, &limit);
     CompilerState *state = CompilerState_New(0);
