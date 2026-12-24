@@ -169,3 +169,96 @@ def test_count_down_with_compares(run_compiled):
         return steps
 
     assert run_compiled(count, 27) == 86
+
+
+# a comparison's bool is made only where something needs it
+def test_bools_from_comparisons(run_compiled):
+    def use(a, b):
+        less = a < b
+        return [
+            less,
+            not less,
+            (a < b) + (a > b) * 2 + 10,
+            (a < b) is True,
+            (a == b) is False,
+            -(a < b),
+        ]
+
+    assert run_compiled(use, 1, 2) == [True, False, 11, True, True, -1]
+    assert run_compiled(use, 2, 1) == [False, True, 12, False, True, 0]
+
+
+def test_bool_from_a_comparison_kept_across_a_loop(run_compiled):
+    def keep(a, b):
+        less = a < b
+        total = 0
+        for i in range(3):
+            total = total + i
+        if less:
+            return total
+        return -total
+
+    assert run_compiled(keep, 1, 2) == 3
+    assert run_compiled(keep, 2, 1) == -3
+
+
+def test_bool_from_a_comparison_read_from_a_frame(run_compiled):
+    def caller_flag():
+        import sys
+
+        return sys._getframe(1).f_locals["less"]
+
+    def read(a, b):
+        less = a < b
+        return caller_flag()
+
+    assert run_compiled(read, 1, 2, uses=[caller_flag]) is True
+
+
+# 2 // False branches on the bool's own condition, and the first call takes
+# the respawn, which comes back without the flags
+def test_divide_by_a_bool_from_comparisons(run_compiled):
+    def divide(b):
+        try:
+            return b // ((not b) is not (b == 1))
+        except ZeroDivisionError:
+            return "zero"
+
+    assert run_compiled(divide, 2) == "zero"
+
+
+# adding 2**53 to check a / b fits a double is an add, not a lea, so it must
+# save the flags that not (a == 1) lives in
+def test_divide_by_not_a_comparison(run_compiled):
+    def divide(a):
+        try:
+            return a / (not (a == 1))
+        except ZeroDivisionError:
+            return "zero"
+
+    assert run_compiled(divide, 1) == "zero"
+
+
+# the first 2.5 % 0 respawns, and the replay must settle d > c the same way
+# the first compile did after // tested it
+def test_respawn_after_dividing_by_a_comparison(run_compiled):
+    def divide(c, d):
+        d = d // (d > c)
+        try:
+            return 2.5 % c
+        except ZeroDivisionError:
+            return d
+
+    assert run_compiled(divide, 0, 1) == 1
+
+
+# 1 <= i <= 3 jumps with the first bool on the stack to where the second one
+# arrives in the flags, and the code that joins them changes the flags
+def test_chained_comparisons_in_a_loop(run_compiled):
+    def chained(items):
+        out = []
+        for i in items:
+            out.append(1 <= i <= 3)
+        return out
+
+    assert run_compiled(chained, [0, 1, 2, 3, 4]) == [False, True, True, True, False]

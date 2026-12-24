@@ -1801,11 +1801,13 @@ exit_function(CompilerState *state)
 static Condition
 jump_condition(CompilerState *state, int opcode, Value *value)
 {
+    Condition is_true;
     switch (opcode) {
     case POP_JUMP_IF_FALSE:
-        return integer_cmp_i(state, value, (long)Py_False, Py_EQ);
+        is_true = PsycoBool_IsTrue(state, value);
+        return is_true == CC_ERROR ? CC_ERROR : INVERT_CC(is_true);
     case POP_JUMP_IF_TRUE:
-        return integer_cmp_i(state, value, (long)Py_True, Py_EQ);
+        return PsycoBool_IsTrue(state, value);
     case POP_JUMP_IF_NONE:
         return integer_cmp_i(state, value, (long)Py_None, Py_EQ);
     default: /* POP_JUMP_IF_NOT_NONE */
@@ -1978,11 +1980,12 @@ psyco_pycompiler_mainloop(CompilerState *state)
 
             case UNARY_NOT: {
                 /* the value is always a bool */
-                condition = integer_cmp_i(state, TOP(), (long)Py_False, Py_EQ);
+                condition = PsycoBool_IsTrue(state, TOP());
                 if (condition == CC_ERROR) {
                     break;
                 }
-                Value *result = PsycoBool_FromCondition(state, condition);
+                Value *result =
+                    PsycoBool_FromCondition(state, INVERT_CC(condition));
                 POP_DECREF();
                 PUSH(result);
                 goto fine;

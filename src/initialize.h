@@ -33,6 +33,7 @@ void psyco_codegen_init(void);     /* codegen.c */
 void psyco_pycompiler_init(void);  /* Python/pycompiler.c */
 void psyco_bltinmodule_init(void); /* Python/pbltinmodule.c */
 void psy_object_init(void);        /* Objects/pobject.c */
+void psy_boolobject_init(void);    /* Objects/pboolobject.c */
 void psy_classobject_init(void);   /* Objects/pclassobject.c */
 void psy_descrobject_init(void);   /* Objects/pdescrobject.c */
 void psy_dictobject_init(void);    /* Objects/pdictobject.c */
@@ -57,6 +58,7 @@ initialize_all_files(void)
     psyco_pycompiler_init();  /* Python/pycompiler.c */
     psyco_bltinmodule_init(); /* Python/pbltinmodule.c */
     psy_object_init();        /* Objects/pobject.c */
+    psy_boolobject_init();    /* Objects/pboolobject.c */
     psy_classobject_init();   /* Objects/pclassobject.c */
     psy_descrobject_init();   /* Objects/pdescrobject.c */
     psy_dictobject_init();    /* Objects/pdictobject.c */
