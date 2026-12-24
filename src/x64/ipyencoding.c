@@ -63,6 +63,35 @@ frame_object_exists(CompilerState *state)
     return CC_NE;
 }
 
+Condition
+frame_is_current(CompilerState *state, int frame_position)
+{
+    BEGIN_CODE
+    NEED_CC();
+    MOV_R_O(REG_TRANSIENT_1, REG_X64_RBP, TSTATE_OFFSET);
+    MOV_R_O(REG_TRANSIENT_1, REG_TRANSIENT_1,
+            offsetof(PyThreadState, current_frame));
+    LEA_R_O(REG_TRANSIENT_2, REG_X64_RSP, STACK_POS_OFFSET(frame_position));
+    CMP_R_R(REG_TRANSIENT_1, REG_TRANSIENT_2);
+    END_CODE
+    return CC_E;
+}
+
+_Static_assert(sizeof(((PyThreadState *)NULL)->py_recursion_remaining) == 4,
+               "adds to a 32-bit count");
+
+void
+count_call_returned(CompilerState *state)
+{
+    BEGIN_CODE
+    NEED_CC();
+    MOV_R_O(REG_TRANSIENT_1, REG_X64_RBP, TSTATE_OFFSET);
+    LEA_R_O(REG_TRANSIENT_1, REG_TRANSIENT_1,
+            offsetof(PyThreadState, py_recursion_remaining));
+    ADD_DA_I8(REG_TRANSIENT_1, 1);
+    END_CODE
+}
+
 Value *
 thread_exc_info(CompilerState *state)
 {

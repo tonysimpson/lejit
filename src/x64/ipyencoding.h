@@ -156,6 +156,12 @@ Condition eval_breaker_is_set(CompilerState *state);
 /* whether the frame this code runs in has a frame object, which outlives
    it */
 Condition frame_object_exists(CompilerState *state);
+/* whether the thread's current frame is the frame at 'frame_position' in
+   the stack */
+Condition frame_is_current(CompilerState *state, int frame_position);
+/* a call of compiled code that has returned no longer counts towards the
+   recursion limit, as in eval_hook.c:leave_compiled_call */
+void count_call_returned(CompilerState *state);
 /* the thread's tstate->exc_info, which holds the exception being handled */
 Value *thread_exc_info(CompilerState *state);
 /* the thread state, which C functions called from compiled code would

@@ -1163,9 +1163,10 @@ cimpl_enter_direct(PyThreadState *tstate, DirectCallSite *site,
     return codebuf->codestart;
 }
 
-/* The second half, after the compiled code has returned 'result'. The call
-   stops counting and, if its frame was set up, the frame is unlinked and
-   cleared. A frame that was set up is the current one by now. Gives
+/* The second half of a direct call that has returned an error, or whose
+   frame was set up, after the compiled code has returned 'result'. The
+   call stops counting and, if its frame was set up, the frame is unlinked
+   and cleared. A frame that was set up is the current one by now. Gives
    'result'. */
 static PyObject *
 cimpl_leave_direct(PyThreadState *tstate, _PyInterpreterFrame *frame,
@@ -1183,6 +1184,33 @@ cimpl_leave_direct(PyThreadState *tstate, _PyInterpreterFrame *frame,
     }
     leave_compiled_frame(tstate, frame);
     clear_machine_stack_frame(frame);
+    return result;
+}
+
+/* The second half of a direct call that entered, after its compiled code
+   has returned 'returned': a new reference, or NULL with an exception set.
+   The usual case is done inline: a result, and a frame that wasn't set up,
+   which it is if it is the current one. Then only the call's count goes
+   back. Anything else is cimpl_leave_direct's. Gives the call's result. */
+static Value *
+leave_direct_call(CompilerState *state, Value *tstate, Value *frame,
+                  const DirectCallStack *call, Value *returned)
+{
+    Condition succeeded = integer_non_null(state, returned);
+    if (succeeded == CC_ERROR) {
+        Value_Decref(returned, state);
+        return NULL;
+    }
+    if (runtime_condition_t(state, succeeded) &&
+        !runtime_condition_f(state, frame_is_current(state, call->frame))) {
+        count_call_returned(state);
+        returned->source = add_rtref(returned->source);
+        return returned;
+    }
+    Value *result =
+        psyco_generic_call(state, cimpl_leave_direct, CfCommonNewRefPyObject,
+                           "vrv", tstate, frame, returned);
+    Value_Decref(returned, state);
     return result;
 }
 
@@ -1214,7 +1242,7 @@ cimpl_call_slowly(PyThreadState *tstate, DirectCallSite *site, PyObject **args,
    where 'stack' holds it, NULL and the arguments. While its code is the
    same, its compiled code is called directly, in a frame of its own,
    without vectorcall, the eval hook or the entry glue: cimpl_enter_direct,
-   the call, cimpl_leave_direct. Else the call is cimpl_call_slowly.
+   the call, leave_direct_call. Else the call is cimpl_call_slowly.
 
    The frame is in this code's machine stack, just above the arguments,
    rather than CPython's frame stack. */
@@ -1255,10 +1283,7 @@ direct_call(CompilerState *state, DirectCallSite *site, ValueArray *stack,
         Value *returned =
             machine_call_compiled(state, target, &call, site->function);
         if (returned != NULL) {
-            result = psyco_generic_call(state, cimpl_leave_direct,
-                                        CfCommonNewRefPyObject, "vrv", tstate,
-                                        frame, returned);
-            Value_Decref(returned, state);
+            result = leave_direct_call(state, tstate, frame, &call, returned);
         }
     }
     else {
