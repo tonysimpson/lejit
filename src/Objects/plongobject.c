@@ -1,5 +1,6 @@
 #include "plongobject.h"
 #include "pfloatobject.h"
+#include "pboolobject.h"
 #include <float.h> /* DBL_MANT_DIG */
 
 Value *
@@ -518,6 +519,38 @@ plong_rshift(CompilerState *state, Value *v, Value *w)
     return long_operation(state, v, w, word_rshift, plong_rshift_objects);
 }
 
+/* ints compare as words where they are words; anything else is
+   long_richcompare's, which gives a bool for two ints */
+static Value *
+plong_richcompare(CompilerState *state, Value *v, Value *w, int op)
+{
+    switch (both_ints(state, v, w)) {
+    case -1:
+        return NULL;
+    case 0:
+        return Value_NotImplemented();
+    }
+    Value *a = PsycoLong_AsWord(state, v);
+    Value *b = a == NULL ? NULL : PsycoLong_AsWord(state, w);
+    if (b != NULL) {
+        Condition compared = integer_cmp(state, a, b, op);
+        if (compared == CC_ERROR) {
+            return NULL;
+        }
+        return PsycoBool_FromCondition(state, compared);
+    }
+    if (Exception_Occurred(state)) {
+        return NULL;
+    }
+    Value *result =
+        psyco_generic_call(state, PyLong_Type.tp_richcompare,
+                           CfCommonNewRefPyObject, "vvl", v, w, (long)op);
+    if (result != NULL) {
+        Psyco_AssertType(state, result, &PyBool_Type);
+    }
+    return result;
+}
+
 static Value *
 plong_pow(CompilerState *state, Value *v1, Value *v2, Value *v3)
 {
@@ -533,6 +566,7 @@ psy_longobject_init(void)
 {
     PyNumberMethods *m = PyLong_Type.tp_as_number;
 
+    Psyco_DefineMeta(PyLong_Type.tp_richcompare, plong_richcompare);
     Psyco_DefineMeta(m->nb_add, plong_add);
     Psyco_DefineMeta(m->nb_subtract, plong_sub);
     Psyco_DefineMeta(m->nb_multiply, plong_mul);

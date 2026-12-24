@@ -120,3 +120,52 @@ def test_forgetting_a_type_does_not_loop_forever(run_compiled):
         return 2
 
     assert run_compiled(branches, "%s", []) == 1
+
+
+# a < b, a <= b, a == b, a != b, a > b and a >= b
+@pytest.mark.parametrize(
+    "a, b, expected",
+    [
+        (1, 2, [True, True, False, True, False, False]),
+        (2, 1, [False, False, False, True, True, True]),
+        (3, 3, [False, True, True, False, False, True]),
+        (-1, 1, [True, True, False, True, False, False]),
+        (1, -1, [False, False, False, True, True, True]),
+        (-5, -7, [False, False, False, True, True, True]),
+        (2**30 + 5, 2**30 + 4, [False, False, False, True, True, True]),
+        (10**20, 10**20 + 1, [True, True, False, True, False, False]),
+        (True, 1, [False, True, True, False, False, True]),
+        (5, 5.5, [True, True, False, True, False, False]),
+        (0, -0.0, [False, True, True, False, False, True]),
+    ],
+)
+def test_compare_ints(run_compiled, a, b, expected):
+    def compare(a, b):
+        return [a < b, a <= b, a == b, a != b, a > b, a >= b]
+
+    assert run_compiled(compare, a, b) == expected
+
+
+def test_compare_words_past_one_digit(run_compiled):
+    def compare():
+        x = 1
+        for _ in range(62):
+            x = x + x
+        return [x > 2**61, -x < -(2**61), x == 2**62, x + 1 > x, -x - 1 < -x]
+
+    assert run_compiled(compare) == [True, True, True, True, True]
+
+
+def test_count_down_with_compares(run_compiled):
+    def count(n):
+        steps = 0
+        while n != 1:
+            if n % 2 == 0:
+                n = n // 2
+            else:
+                n = 3 * n + 1
+            if n > 100:
+                steps = steps + 1
+        return steps
+
+    assert run_compiled(count, 27) == 86
