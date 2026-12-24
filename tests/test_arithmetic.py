@@ -193,6 +193,45 @@ def test_negating_the_lowest_word_overflows(run_compiled, sign, expected):
     assert run_compiled(negate, sign) == expected
 
 
+@pytest.mark.parametrize(
+    "a, b, expected",
+    [
+        (7, 2, "3.5"),
+        (-7, 2, "-3.5"),
+        (1, 3, "0.3333333333333333"),
+        (0, -5, "-0.0"),
+        (2**30 + 5, 2, "536870914.5"),
+        (2**53 + 1, 3, "3002399751580331.0"),
+        (10**30, 7, "1.4285714285714285e+29"),
+    ],
+)
+def test_true_divide_ints(run_compiled, a, b, expected):
+    def divide(a, b):
+        return repr(a / b)
+
+    assert run_compiled(divide, a, b) == expected
+
+
+# 2**60 + 32 and 2**60 + 65 aren't exact doubles, and rounding them first
+# would give a different result
+def test_true_divide_words_past_53_bits(run_compiled):
+    def divide():
+        x = 1
+        for _ in range(60):
+            x = x + x
+        return [repr((x + 32) / 3), repr(1 / (x + 65))]
+
+    assert run_compiled(divide) == ["3.843071682022824e+17", "8.6736173798840345e-19"]
+
+
+def test_true_divide_int_by_zero(run_compiled):
+    def divide(a, b):
+        return a / b
+
+    with pytest.raises(RuntimeError, match="ZeroDivisionError: division by zero"):
+        run_compiled(divide, 5, 0)
+
+
 def test_multiply_overflow(run_compiled):
     def multiply(a, b):
         return a * b

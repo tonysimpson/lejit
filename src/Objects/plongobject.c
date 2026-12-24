@@ -1,4 +1,6 @@
 #include "plongobject.h"
+#include "pfloatobject.h"
+#include <float.h> /* DBL_MANT_DIG */
 
 Value *
 PsycoLong_AsLong(CompilerState *state, Value *v)
@@ -167,7 +169,7 @@ RETLONG(2, plong_and_objects, nb_and)
 RETLONG(2, plong_xor_objects, nb_xor)
 RETLONG(2, plong_or_objects, nb_or)
 RETLONG(2, plong_div, nb_floor_divide)
-RETFLOAT(2, plong_true_divide, nb_true_divide)
+RETFLOAT(2, plong_true_divide_objects, nb_true_divide)
 
 #undef RETLONG
 #undef RETLONG_PURE
@@ -306,6 +308,52 @@ static Value *
 plong_invert(CompilerState *state, Value *v)
 {
     return long_unary_operation(state, v, word_invert, plong_invert_objects);
+}
+
+/* a word as a double, exactly: as in long_true_divide, a word of at most
+   DBL_MANT_DIG bits. Gives false where it isn't one, or for an error. */
+static bool
+exact_double(CompilerState *state, Value *word)
+{
+    const long limit = 1L << DBL_MANT_DIG;
+    /* -limit <= word <= limit, as one unsigned comparison */
+    Value *shifted = integer_add_i(state, word, limit, false);
+    if (shifted == NULL) {
+        return false;
+    }
+    Condition fits =
+        integer_cmp_i(state, shifted, 2 * limit, Py_LE | COMPARE_UNSIGNED);
+    Value_Decref(shifted, state);
+    return fits != CC_ERROR && runtime_condition_t(state, fits);
+}
+
+static double
+cimpl_long_true_divide(long a, long b)
+{
+    return (double)a / (double)b;
+}
+
+/* two words that are exact doubles divide to the correctly rounded result,
+   as long_true_divide's fast path finds; anything else, dividing by zero
+   too, is CPython's */
+static Value *
+plong_true_divide(CompilerState *state, Value *v, Value *w)
+{
+    Value *a = long_word(state, v);
+    Value *b = a == NULL ? NULL : long_word(state, w);
+    if (b != NULL && exact_double(state, a) && exact_double(state, b)) {
+        Condition nonzero = integer_non_null(state, b);
+        if (nonzero != CC_ERROR && runtime_condition_t(state, nonzero)) {
+            Value *x =
+                psyco_generic_call(state, cimpl_long_true_divide,
+                                   CfPure | CfReturnTypeDouble, "vv", a, b);
+            return x != NULL ? PsycoFloat_FROM_DOUBLE(x) : NULL;
+        }
+    }
+    if (Exception_Occurred(state)) {
+        return NULL;
+    }
+    return plong_true_divide_objects(state, v, w);
 }
 
 static Value *
