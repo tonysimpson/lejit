@@ -52,6 +52,88 @@ PsycoLong_FROM_LONG(CompilerState *state, Value *v)
     return result;
 }
 
+Value *
+PsycoLong_AsWord(CompilerState *state, Value *v)
+{
+    Value *word = Value_GetItem(v, iLONG_WORD);
+    if (word != NULL) {
+        return word;
+    }
+    if (is_compiletime(v->source)) {
+        PyObject *o = (PyObject *)CompileTime_Get(v->source)->value;
+        int overflow;
+        long value = PyLong_AsLongAndOverflow(o, &overflow);
+        if (overflow != 0) {
+            return NULL;
+        }
+        word = Value_New(CompileTime_New(value));
+    }
+    else {
+        /* only a compact int's value is read inline, as
+           _PyLong_CompactValue reads it: its one digit times its sign,
+           which is 1 - (lv_tag & _PyLong_SIGN_MASK) */
+        Value *tag = psyco_get_const(state, v, LONG_lv_tag);
+        if (tag == NULL) {
+            return NULL;
+        }
+        Condition compact = integer_cmp_i(
+            state, tag, 2 << _PyLong_NON_SIZE_BITS, Py_LT | COMPARE_UNSIGNED);
+        if (compact == CC_ERROR || !runtime_condition_t(state, compact)) {
+            return NULL;
+        }
+        Value *first_digit = psyco_get_const(state, v, LONG_digit0);
+        if (first_digit == NULL) {
+            return NULL;
+        }
+        Value *sign_mask = Value_New(CompileTime_New(_PyLong_SIGN_MASK));
+        Value *sign_bits = integer_and(state, tag, sign_mask);
+        Value_Decref(sign_mask, state);
+        if (sign_bits == NULL) {
+            return NULL;
+        }
+        Value *one = Value_New(CompileTime_New(1));
+        Value *sign = integer_sub(state, one, sign_bits, false);
+        Value_Decref(one, state);
+        Value_Decref(sign_bits, state);
+        if (sign == NULL) {
+            return NULL;
+        }
+        word = integer_mul(state, sign, first_digit, false);
+        Value_Decref(sign, state);
+        if (word == NULL) {
+            return NULL;
+        }
+    }
+    Value_SetItem(state, v, iLONG_WORD, word);
+    return word;
+}
+
+static bool
+compute_long(CompilerState *state, Value *v)
+{
+    Value *word = Value_GetItem(v, iLONG_WORD);
+    Value *object = psyco_generic_call(
+        state, PyLong_FromLong, CfPure | CfCommonNewRefPyObject, "v", word);
+    if (object == NULL) {
+        return false;
+    }
+    /* 'v' keeps its word, so it isn't read from the object again */
+    Value_Move(state, v, object);
+    return true;
+}
+
+static PyObject *
+direct_compute_long(Value *v, char *data)
+{
+    long word = direct_read_value(Value_GetItem(v, iLONG_WORD), data);
+    if (PyErr_Occurred()) {
+        return NULL;
+    }
+    return PyLong_FromLong(word);
+}
+
+VirtualSource psyco_computed_long;
+
 #define RETLONG(arity, cname, slotname)                                       \
     DEF_KNOWN_RET_TYPE_##arity(cname, PyLong_Type.tp_as_number->slotname,     \
                                (arity) == 1 ? (CfCommonNewRefPyObject)        \
@@ -71,25 +153,160 @@ PsycoLong_FROM_LONG(CompilerState *state, Value *v)
     DEF_KNOWN_RET_TYPE_2(cname, PyLong_Type.tp_as_number->slotname,           \
                          CfPure | CfCommonCheckNotImplemented, &PyLong_Type)
 
-RETLONG_PURE(plong_add, nb_add)
-RETLONG_PURE(plong_sub, nb_subtract)
-RETLONG(2, plong_mul, nb_multiply)
+RETLONG_PURE(plong_add_objects, nb_add)
+RETLONG_PURE(plong_sub_objects, nb_subtract)
+RETLONG(2, plong_mul_objects, nb_multiply)
 RETLONG(2, plong_mod, nb_remainder)
-RETLONG(1, plong_neg, nb_negative)
+RETLONG(1, plong_neg_objects, nb_negative)
 RETLONG(1, plong_pos, nb_positive)
-RETLONG(1, plong_abs, nb_absolute)
-RETLONG(1, plong_invert, nb_invert)
+RETLONG(1, plong_abs_objects, nb_absolute)
+RETLONG(1, plong_invert_objects, nb_invert)
 RETLONG(2, plong_lshift, nb_lshift)
 RETLONG(2, plong_rshift, nb_rshift)
-RETLONG(2, plong_and, nb_and)
-RETLONG(2, plong_xor, nb_xor)
-RETLONG(2, plong_or, nb_or)
+RETLONG(2, plong_and_objects, nb_and)
+RETLONG(2, plong_xor_objects, nb_xor)
+RETLONG(2, plong_or_objects, nb_or)
 RETLONG(2, plong_div, nb_floor_divide)
 RETFLOAT(2, plong_true_divide, nb_true_divide)
 
 #undef RETLONG
 #undef RETLONG_PURE
 #undef RETFLOAT
+
+/* The value of the int 'v' as a machine word. Gives NULL where 'v' isn't
+   an int, or isn't a word, and then 'Exception_Occurred' tells whether
+   that was an error. */
+static Value *
+long_word(CompilerState *state, Value *v)
+{
+    PyTypeObject *tp = Psyco_NeedType(state, v);
+    if (tp == NULL || !PsycoLong_Check(tp)) {
+        return NULL;
+    }
+    return PsycoLong_AsWord(state, v);
+}
+
+/* An int operation done on machine words where it can be, by 'on_words',
+   which gives NULL with no exception set if the result doesn't fit a word.
+   Anything else is the object version's, 'on_objects', which is also what
+   the slot of either int is called with, as in binary_op1. */
+static Value *
+long_operation(CompilerState *state, Value *v, Value *w,
+               Value *(*on_words)(CompilerState *, Value *, Value *, bool),
+               Value *(*on_objects)(CompilerState *, Value *, Value *))
+{
+    Value *a = long_word(state, v);
+    Value *b = a == NULL ? NULL : long_word(state, w);
+    if (b != NULL) {
+        Value *result = on_words(state, a, b, true);
+        if (result != NULL) {
+            return PsycoLong_FROM_WORD(result);
+        }
+    }
+    if (Exception_Occurred(state)) {
+        return NULL;
+    }
+    return on_objects(state, v, w);
+}
+
+/* the same for an operation on one int */
+static Value *
+long_unary_operation(CompilerState *state, Value *v,
+                     Value *(*on_word)(CompilerState *, Value *, bool),
+                     Value *(*on_object)(CompilerState *, Value *))
+{
+    Value *a = long_word(state, v);
+    if (a != NULL) {
+        Value *result = on_word(state, a, true);
+        if (result != NULL) {
+            return PsycoLong_FROM_WORD(result);
+        }
+    }
+    if (Exception_Occurred(state)) {
+        return NULL;
+    }
+    return on_object(state, v);
+}
+
+/* the operations whose result always fits a word, so they take no
+   overflow test, in the form long_operation calls */
+static Value *
+word_and(CompilerState *state, Value *a, Value *b, bool ovf)
+{
+    return integer_and(state, a, b);
+}
+
+static Value *
+word_or(CompilerState *state, Value *a, Value *b, bool ovf)
+{
+    return integer_or(state, a, b);
+}
+
+static Value *
+word_xor(CompilerState *state, Value *a, Value *b, bool ovf)
+{
+    return integer_xor(state, a, b);
+}
+
+static Value *
+word_invert(CompilerState *state, Value *a, bool ovf)
+{
+    return integer_inv(state, a);
+}
+
+static Value *
+plong_add(CompilerState *state, Value *v, Value *w)
+{
+    return long_operation(state, v, w, integer_add, plong_add_objects);
+}
+
+static Value *
+plong_sub(CompilerState *state, Value *v, Value *w)
+{
+    return long_operation(state, v, w, integer_sub, plong_sub_objects);
+}
+
+static Value *
+plong_mul(CompilerState *state, Value *v, Value *w)
+{
+    return long_operation(state, v, w, integer_mul, plong_mul_objects);
+}
+
+static Value *
+plong_and(CompilerState *state, Value *v, Value *w)
+{
+    return long_operation(state, v, w, word_and, plong_and_objects);
+}
+
+static Value *
+plong_or(CompilerState *state, Value *v, Value *w)
+{
+    return long_operation(state, v, w, word_or, plong_or_objects);
+}
+
+static Value *
+plong_xor(CompilerState *state, Value *v, Value *w)
+{
+    return long_operation(state, v, w, word_xor, plong_xor_objects);
+}
+
+static Value *
+plong_neg(CompilerState *state, Value *v)
+{
+    return long_unary_operation(state, v, integer_neg, plong_neg_objects);
+}
+
+static Value *
+plong_abs(CompilerState *state, Value *v)
+{
+    return long_unary_operation(state, v, integer_abs, plong_abs_objects);
+}
+
+static Value *
+plong_invert(CompilerState *state, Value *v)
+{
+    return long_unary_operation(state, v, word_invert, plong_invert_objects);
+}
 
 static Value *
 plong_pow(CompilerState *state, Value *v1, Value *v2, Value *v3)
@@ -122,4 +339,7 @@ psy_longobject_init(void)
     Psyco_DefineMeta(m->nb_xor, plong_xor);
     Psyco_DefineMeta(m->nb_or, plong_or);
     Psyco_DefineMeta(m->nb_floor_divide, plong_div);
+
+    INIT_SVIRTUAL(psyco_computed_long, compute_long, direct_compute_long, 0, 0,
+                  0);
 }

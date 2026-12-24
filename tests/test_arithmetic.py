@@ -89,6 +89,110 @@ def test_add_overflow(run_compiled, a, b, expected):
     assert run_compiled(add, a, b) == expected
 
 
+@pytest.mark.parametrize(
+    "a, b, expected",
+    [
+        (2**30 + 5, 1, 2**30 + 6),
+        (-(2**30) - 5, 1, -(2**30) - 4),
+        (2**30, -(2**30), 0),
+    ],
+)
+def test_add_ints_of_more_than_one_digit(run_compiled, a, b, expected):
+    def add(a, b):
+        return a + b
+
+    assert run_compiled(add, a, b) == expected
+
+
+@pytest.mark.parametrize("start, expected", [(1, 2**70), (-1, -(2**70))])
+def test_doubling_in_a_loop_overflows_the_word(run_compiled, start, expected):
+    def double(start):
+        x = start
+        for _ in range(70):
+            x = x + x
+        return x
+
+    assert run_compiled(double, start) == expected
+
+
+def test_subtracting_in_a_loop_overflows_the_word(run_compiled):
+    def subtract():
+        x = 0
+        step = 1
+        for _ in range(70):
+            x = x - step
+            step = step + step
+        return x
+
+    assert run_compiled(subtract) == 1 - 2**70
+
+
+# the results are written out, because the tests themselves may run
+# compiled, by the same code
+@pytest.mark.parametrize(
+    "a, b, expected",
+    [
+        (6, 7, [42, 6, 7, 1, -6, 6, -7]),
+        (-6, 7, [-42, 2, -1, -3, 6, 6, 5]),
+        (6, -7, [-42, 0, -1, -1, -6, 6, -7]),
+        (0, 5, [0, 0, 5, 5, 0, 0, -1]),
+        (
+            2**30 + 5,
+            3,
+            [
+                3 * (2**30 + 5),
+                1,
+                2**30 + 7,
+                2**30 + 6,
+                -(2**30) - 5,
+                2**30 + 5,
+                -(2**30) - 6,
+            ],
+        ),
+        (2**20, 2**20, [2**40, 2**20, 2**20, 0, -(2**20), 2**20, -(2**20) - 1]),
+        (-1, -1, [1, -1, -1, 0, 1, 1, 0]),
+    ],
+)
+def test_int_operations(run_compiled, a, b, expected):
+    def operations(a, b):
+        return [a * b, a & b, a | b, a ^ b, -a, abs(a), ~a]
+
+    assert run_compiled(operations, a, b) == expected
+
+
+def test_bool_operations_give_ints(run_compiled):
+    def operations(a):
+        return [-a, abs(a), ~a, a * a]
+
+    result = run_compiled(operations, True)
+    assert result == [-1, 1, -2, 1]
+    assert [type(x) for x in result] == [int] * 4
+
+
+def test_squaring_in_a_loop_overflows_the_word(run_compiled):
+    def square():
+        x = 3
+        for _ in range(7):
+            x = x * x
+        return x
+
+    assert run_compiled(square) == 3**128
+
+
+@pytest.mark.parametrize(
+    "sign, expected",
+    [(1, [-(2**63), 2**63, 2**63]), (-1, [2**63, 2**63, -(2**63)])],
+)
+def test_negating_the_lowest_word_overflows(run_compiled, sign, expected):
+    def negate(sign):
+        x = sign
+        for _ in range(63):
+            x = x + x
+        return [-x, abs(x), -(-x)]
+
+    assert run_compiled(negate, sign) == expected
+
+
 def test_multiply_overflow(run_compiled):
     def multiply(a, b):
         return a * b

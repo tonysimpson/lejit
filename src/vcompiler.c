@@ -607,6 +607,14 @@ psyco_internal_getfld(CompilerState *state, int findex, Field field,
                 result = *((signed short *)ptr);
             }
             break;
+        case 2:
+            if ((long)field & FIELD_UNSIGNED) {
+                result = *((uint32_t *)ptr);
+            }
+            else {
+                result = *((int32_t *)ptr);
+            }
+            break;
         default:
             result = *((long *)ptr);
             if ((long)field & FIELD_PYOBJ_REF) {
