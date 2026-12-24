@@ -588,11 +588,12 @@ psyco_prepare_respawn_ex(CompilerState *state, Condition jmpcondition,
         return closure;
     }
     else {
-        /* respawning: come back at the
-           beginning of the trash memory for
-           the next instructions */
+        /* respawning: come back at the beginning of the trash memory for
+           the next instructions, knowing the cond false as above, so the
+           state is the same as the first time */
         state->code = (MachineCode *)state->respawn_proxy->codestart;
         INIT_CODE_EMISSION(state->code);
+        psyco_resolved_cc(state, INVERT_CC(jmpcondition));
         return NULL;
     }
 }
@@ -601,6 +602,9 @@ bool
 psyco_prepare_respawn(CompilerState *state, Condition jmpcondition)
 {
     if (detect_respawn(state)) {
+        /* the jump was taken, and the flags are lost on the way through
+           do_respawn(), so values made from them are known instead */
+        psyco_resolved_cc(state, jmpcondition);
         return true;
     }
     psyco_prepare_respawn_ex(state, jmpcondition, &do_respawn, 0);
