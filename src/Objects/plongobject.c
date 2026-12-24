@@ -163,7 +163,7 @@ VirtualSource psyco_computed_long;
 RETLONG_PURE(plong_add_objects, nb_add)
 RETLONG_PURE(plong_sub_objects, nb_subtract)
 RETLONG(2, plong_mul_objects, nb_multiply)
-RETLONG(2, plong_mod, nb_remainder)
+RETLONG(2, plong_mod_objects, nb_remainder)
 RETLONG(1, plong_neg_objects, nb_negative)
 RETLONG(1, plong_pos_objects, nb_positive)
 RETLONG(1, plong_abs_objects, nb_absolute)
@@ -173,7 +173,7 @@ RETLONG(2, plong_rshift, nb_rshift)
 RETLONG(2, plong_and_objects, nb_and)
 RETLONG(2, plong_xor_objects, nb_xor)
 RETLONG(2, plong_or_objects, nb_or)
-RETLONG(2, plong_div, nb_floor_divide)
+RETLONG(2, plong_div_objects, nb_floor_divide)
 RETFLOAT(2, plong_true_divide_objects, nb_true_divide)
 
 #undef RETLONG
@@ -291,6 +291,66 @@ word_pos(CompilerState *state, Value *a, bool ovf)
     return a;
 }
 
+/* C's / and % round toward zero, and Python's floor: where there is a
+   remainder of the other sign from the divisor, the quotient is one less
+   and the remainder one divisor more, as in longobject.c's l_divmod */
+static long
+cimpl_floor_divide(long a, long b)
+{
+    long quotient = a / b;
+    long remainder = a % b;
+    return remainder != 0 && (remainder ^ b) < 0 ? quotient - 1 : quotient;
+}
+
+static long
+cimpl_floor_modulo(long a, long b)
+{
+    long remainder = a % b;
+    return remainder != 0 && (remainder ^ b) < 0 ? remainder + b : remainder;
+}
+
+/* Whether 'a' can be divided by 'b' as words: not by zero, which raises,
+   and not the lowest word by -1, whose quotient doesn't fit a word and
+   whose % traps in C. Either test is made while compiling where 'b' is
+   known. */
+static bool
+word_divisible(CompilerState *state, Value *a, Value *b)
+{
+    Condition nonzero = integer_non_null(state, b);
+    if (nonzero == CC_ERROR || !runtime_condition_t(state, nonzero)) {
+        return false;
+    }
+    Condition not_minus_one = integer_cmp_i(state, b, -1, Py_NE);
+    if (not_minus_one == CC_ERROR) {
+        return false;
+    }
+    if (runtime_condition_t(state, not_minus_one)) {
+        return true;
+    }
+    Condition not_lowest = integer_cmp_i(state, a, LONG_MIN, Py_NE);
+    return not_lowest != CC_ERROR && runtime_condition_t(state, not_lowest);
+}
+
+static Value *
+word_floor_divide(CompilerState *state, Value *a, Value *b, bool ovf)
+{
+    if (!word_divisible(state, a, b)) {
+        return NULL;
+    }
+    return psyco_generic_call(state, cimpl_floor_divide,
+                              CfPure | CfReturnTypeLong, "vv", a, b);
+}
+
+static Value *
+word_floor_modulo(CompilerState *state, Value *a, Value *b, bool ovf)
+{
+    if (!word_divisible(state, a, b)) {
+        return NULL;
+    }
+    return psyco_generic_call(state, cimpl_floor_modulo,
+                              CfPure | CfReturnTypeLong, "vv", a, b);
+}
+
 static Value *
 plong_add(CompilerState *state, Value *v, Value *w)
 {
@@ -401,6 +461,18 @@ static Value *
 plong_pos(CompilerState *state, Value *v)
 {
     return long_unary_operation(state, v, word_pos, plong_pos_objects);
+}
+
+static Value *
+plong_div(CompilerState *state, Value *v, Value *w)
+{
+    return long_operation(state, v, w, word_floor_divide, plong_div_objects);
+}
+
+static Value *
+plong_mod(CompilerState *state, Value *v, Value *w)
+{
+    return long_operation(state, v, w, word_floor_modulo, plong_mod_objects);
 }
 
 static Value *

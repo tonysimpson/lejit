@@ -272,6 +272,54 @@ def test_unary_positive(run_compiled):
     assert type(result[3]) is int
 
 
+# a // b, a % b, and by the constants 3, 10 and -1; Python floors, where C
+# rounds toward zero
+@pytest.mark.parametrize(
+    "a, b, expected",
+    [
+        (7, 2, [3, 1, 2, 7, -7]),
+        (-7, 2, [-4, 1, -3, 3, 7]),
+        (7, -2, [-4, -1, 2, 7, -7]),
+        (-7, -2, [3, -1, -3, 3, 7]),
+        (6, 3, [2, 0, 2, 6, -6]),
+        (-6, 3, [-2, 0, -2, 4, 6]),
+        (0, -5, [0, 0, 0, 0, 0]),
+        (-5, 7, [-1, 2, -2, 5, 5]),
+        (2**30 + 5, -3, [-357913943, 0, 357913943, 9, -(2**30) - 5]),
+        (10**20, 7, [14285714285714285714, 2, 33333333333333333333, 0, -(10**20)]),
+        (True, 2, [0, 1, 0, 1, -1]),
+    ],
+)
+def test_floor_divide_and_modulo(run_compiled, a, b, expected):
+    def divide(a, b):
+        return [a // b, a % b, a // 3, a % 10, a // -1]
+
+    assert run_compiled(divide, a, b) == expected
+
+
+def test_floor_divide_the_lowest_word_by_minus_one(run_compiled):
+    def divide(minus_one):
+        x = -1
+        for _ in range(63):
+            x = x + x
+        return [x // minus_one, x % minus_one, x // 2, x % 3]
+
+    assert run_compiled(divide, -1) == [2**63, 0, -(2**62), 1]
+
+
+@pytest.mark.parametrize("operation", ["//", "%"])
+def test_int_floor_divide_by_zero(run_compiled, operation):
+    def floor_divide(a, b):
+        return a // b
+
+    def modulo(a, b):
+        return a % b
+
+    function = floor_divide if operation == "//" else modulo
+    with pytest.raises(RuntimeError, match="ZeroDivisionError"):
+        run_compiled(function, 5, 0)
+
+
 def test_multiply_overflow(run_compiled):
     def multiply(a, b):
         return a * b
