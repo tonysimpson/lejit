@@ -320,6 +320,44 @@ def test_int_floor_divide_by_zero(run_compiled, operation):
         run_compiled(function, 5, 0)
 
 
+# a << b, a >> b, and by the constants 4, 2 and 70
+@pytest.mark.parametrize(
+    "a, b, expected",
+    [
+        (5, 3, [40, 0, 80, 1, 0]),
+        (-5, 3, [-40, -1, -80, -2, -1]),
+        (5, 0, [5, 5, 80, 1, 0]),
+        (1, 62, [2**62, 0, 16, 0, 0]),
+        (1, 63, [2**63, 0, 16, 0, 0]),
+        (-1, 63, [-(2**63), -1, -16, -1, -1]),
+        (3, 62, [3 * 2**62, 0, 48, 0, 0]),
+        (1, 64, [2**64, 0, 16, 0, 0]),
+        (0, 100, [0, 0, 0, 0, 0]),
+        (2**30 + 5, 40, [(2**30 + 5) * 2**40, 0, 17179869264, 268435457, 0]),
+        (-7, 100, [-7 * 2**100, -1, -112, -2, -1]),
+        (10**20, 3, [8 * 10**20, 125 * 10**17, 16 * 10**20, 25 * 10**18, 0]),
+    ],
+)
+def test_shifts(run_compiled, a, b, expected):
+    def shift(a, b):
+        return [a << b, a >> b, a << 4, a >> 2, a >> 70]
+
+    assert run_compiled(shift, a, b) == expected
+
+
+@pytest.mark.parametrize("operation", ["<<", ">>"])
+def test_negative_shift_count(run_compiled, operation):
+    def left(a, b):
+        return a << b
+
+    def right(a, b):
+        return a >> b
+
+    function = left if operation == "<<" else right
+    with pytest.raises(RuntimeError, match="ValueError: negative shift count"):
+        run_compiled(function, 5, -1)
+
+
 def test_multiply_overflow(run_compiled):
     def multiply(a, b):
         return a * b

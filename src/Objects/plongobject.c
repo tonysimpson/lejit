@@ -168,8 +168,8 @@ RETLONG(1, plong_neg_objects, nb_negative)
 RETLONG(1, plong_pos_objects, nb_positive)
 RETLONG(1, plong_abs_objects, nb_absolute)
 RETLONG(1, plong_invert_objects, nb_invert)
-RETLONG(2, plong_lshift, nb_lshift)
-RETLONG(2, plong_rshift, nb_rshift)
+RETLONG(2, plong_lshift_objects, nb_lshift)
+RETLONG(2, plong_rshift_objects, nb_rshift)
 RETLONG(2, plong_and_objects, nb_and)
 RETLONG(2, plong_xor_objects, nb_xor)
 RETLONG(2, plong_or_objects, nb_or)
@@ -351,6 +351,37 @@ word_floor_modulo(CompilerState *state, Value *a, Value *b, bool ovf)
                               CfPure | CfReturnTypeLong, "vv", a, b);
 }
 
+/* a << count fits a word where shifting it back gives a again. That is
+   also so for a count of 64 or more, which gives 0, only where a is 0; a
+   negative count raises ValueError, as in Python. */
+static Value *
+word_lshift(CompilerState *state, Value *a, Value *count, bool ovf)
+{
+    Value *shifted = integer_lshift(state, a, count);
+    if (shifted == NULL) {
+        return NULL;
+    }
+    Value *back = integer_rshift(state, shifted, count);
+    if (back == NULL) {
+        Value_Decref(shifted, state);
+        return NULL;
+    }
+    Condition fits = integer_cmp(state, back, a, Py_EQ);
+    Value_Decref(back, state);
+    if (fits == CC_ERROR || !runtime_condition_t(state, fits)) {
+        Value_Decref(shifted, state);
+        return NULL;
+    }
+    return shifted;
+}
+
+/* a >> count is a's sign for a count of 64 or more, as in Python */
+static Value *
+word_rshift(CompilerState *state, Value *a, Value *count, bool ovf)
+{
+    return integer_rshift(state, a, count);
+}
+
 static Value *
 plong_add(CompilerState *state, Value *v, Value *w)
 {
@@ -473,6 +504,18 @@ static Value *
 plong_mod(CompilerState *state, Value *v, Value *w)
 {
     return long_operation(state, v, w, word_floor_modulo, plong_mod_objects);
+}
+
+static Value *
+plong_lshift(CompilerState *state, Value *v, Value *w)
+{
+    return long_operation(state, v, w, word_lshift, plong_lshift_objects);
+}
+
+static Value *
+plong_rshift(CompilerState *state, Value *v, Value *w)
+{
+    return long_operation(state, v, w, word_rshift, plong_rshift_objects);
 }
 
 static Value *
