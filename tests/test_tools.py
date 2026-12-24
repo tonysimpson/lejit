@@ -74,6 +74,28 @@ print(*events)
     assert run(script) == "add\n"
 
 
+def test_monitoring_one_function_called_from_compiled_code():
+    script = """
+def caller():
+    return add(1, 2)
+
+caller()
+assert lejit.is_compiled(caller)
+tool = sys.monitoring.COVERAGE_ID
+PY_START = sys.monitoring.events.PY_START
+sys.monitoring.use_tool_id(tool, "test")
+sys.monitoring.register_callback(
+    tool, PY_START, lambda code, offset: events.append(code.co_name)
+)
+sys.monitoring.set_local_events(tool, add.__code__, PY_START)
+caller()
+sys.monitoring.set_local_events(tool, add.__code__, 0)
+caller()
+print(*events)
+"""
+    assert run(script) == "add\n"
+
+
 def test_tool_on_again_after_compiled_calls():
     script = """
 def trace(frame, event, arg):

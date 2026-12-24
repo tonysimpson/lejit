@@ -119,7 +119,7 @@ has_tools(uint8_t *tools)
    a signal. The rest is the monitoring version, which CPython changes when
    a tool for all code is turned on or off. So if eval_breaker equals this,
    nothing is waiting, and no tool has been turned on since we last looked. */
-static uintptr_t quiet_eval_breaker = NO_QUIET_EVAL_BREAKER;
+uintptr_t quiet_eval_breaker = NO_QUIET_EVAL_BREAKER;
 
 /* Set when Python starts to shut down, earlier than Py_IsFinalizing() */
 static bool shutting_down;

@@ -1125,7 +1125,8 @@ direct_call_site_count(void)
 }
 
 /* The first half of a direct call of the function of 'site', with its
-   'count' positional arguments 'args'.
+   'count' positional arguments 'args', when it isn't done inline
+   (enter_direct_call).
 
    It counts the call towards the recursion limits, but leaves the frame
    for later. The frame's space is 'frame', in the caller's machine stack,
@@ -1161,6 +1162,34 @@ cimpl_enter_direct(PyThreadState *tstate, DirectCallSite *site,
         return NULL;
     }
     return codebuf->codestart;
+}
+
+/* The first half of a direct call. The usual case is done inline
+   (enter_compiled_inline): a function with no free variables, called from
+   a frame with no frame object. Anything else, or anything the inline
+   checks stop, is cimpl_enter_direct's. Gives the compiled code to call,
+   or 0 to call it slowly. */
+static Value *
+enter_direct_call(CompilerState *state, DirectCallSite *site, Value *tstate,
+                  Value *args, int count, Value *frame)
+{
+    if (site->code->co_nfreevars == 0 &&
+        !runtime_condition_f(state, frame_object_exists(state))) {
+        Value *target = enter_compiled_inline(state, site->function,
+                                              site->code, site->entry_point);
+        Condition entered = integer_non_null(state, target);
+        if (entered == CC_ERROR) {
+            Value_Decref(target, state);
+            return NULL;
+        }
+        if (runtime_condition_t(state, entered)) {
+            return target;
+        }
+        Value_Decref(target, state);
+    }
+    return psyco_generic_call(state, cimpl_enter_direct, CfReturnTypePtr,
+                              "vlrlr", tstate, (long)site, args, (long)count,
+                              frame);
 }
 
 /* The second half of a direct call that has returned an error, or whose
@@ -1241,7 +1270,7 @@ cimpl_call_slowly(PyThreadState *tstate, DirectCallSite *site, PyObject **args,
 /* CALL of the function of 'site' with its 'count' positional parameters,
    where 'stack' holds it, NULL and the arguments. While its code is the
    same, its compiled code is called directly, in a frame of its own,
-   without vectorcall, the eval hook or the entry glue: cimpl_enter_direct,
+   without vectorcall, the eval hook or the entry glue: enter_direct_call,
    the call, leave_direct_call. Else the call is cimpl_call_slowly.
 
    The frame is in this code's machine stack, just above the arguments,
@@ -1269,9 +1298,7 @@ direct_call(CompilerState *state, DirectCallSite *site, ValueArray *stack,
     /* passed by their addresses */
     Value *frame = Value_New(RunTime_NewStack(call.frame, false, false));
     Value *args = Value_New(RunTime_NewStack(call.arguments, false, false));
-    Value *target =
-        psyco_generic_call(state, cimpl_enter_direct, CfReturnTypePtr, "vlrlr",
-                           tstate, (long)site, args, (long)count, frame);
+    Value *target = enter_direct_call(state, site, tstate, args, count, frame);
     if (target == NULL) {
         goto done;
     }

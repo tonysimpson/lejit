@@ -13,6 +13,10 @@
    shutting down */
 bool can_run_compiled(PyThreadState *tstate, PyCodeObject *co);
 
+/* What a thread's eval_breaker holds when compiled code can run, which
+   compiled code checks inline (ipyencoding.c:enter_compiled_inline) */
+extern uintptr_t quiet_eval_breaker;
+
 /* Calls 'func' with its 'count' positional arguments by its compiled code
    'codebuf', in a frame of its own, as ceval would call it. The caller has
    checked that the code can run, and takes the arguments in the order of

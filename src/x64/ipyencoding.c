@@ -1,6 +1,8 @@
 #include "ipyencoding.h"
 #include "../Python/pyframe.h"
 #include "../pycodegen.h"
+#include "../codemanager.h"
+#include "../eval_hook.h"
 
 _Static_assert(_PY_EVAL_EVENTS_MASK == 0xff, "only checks the lowest byte");
 
@@ -90,6 +92,66 @@ count_call_returned(CompilerState *state)
             offsetof(PyThreadState, py_recursion_remaining));
     ADD_DA_I8(REG_TRANSIENT_1, 1);
     END_CODE
+}
+
+Value *
+enter_compiled_inline(CompilerState *state, PyFunctionObject *function,
+                      PyCodeObject *co, EntryPoint *entry_point)
+{
+    Register target;
+    Value *result;
+    BEGIN_CODE
+    NEED_CC();
+    NEED_FREE_REG(target);
+    MOV_R_O(REG_TRANSIENT_1, REG_X64_RBP, TSTATE_OFFSET);
+    /* can_run_compiled's quick check: nothing has changed since all was
+       last clear, and the code has never had a tool of its own */
+    MOV_R_O(REG_TRANSIENT_2, REG_TRANSIENT_1,
+            offsetof(PyThreadState, eval_breaker));
+    MOV_R_I(target, (long)&quiet_eval_breaker);
+    CMP_R_A(REG_TRANSIENT_2, target);
+    BEGIN_SHORT_COND_JUMP(not_quiet, CC_NE);
+    MOV_R_I(target, (long)co);
+    CMP_I8_O(0, target, offsetof(PyCodeObject, _co_monitoring));
+    BEGIN_SHORT_COND_JUMP(monitored, CC_NE);
+    /* the function's code is still the one this call was compiled for */
+    MOV_R_I(REG_TRANSIENT_2, (long)function);
+    MOV_R_O(REG_TRANSIENT_2, REG_TRANSIENT_2,
+            offsetof(PyFunctionObject, func_code));
+    CMP_R_R(target, REG_TRANSIENT_2);
+    BEGIN_SHORT_COND_JUMP(other_code, CC_NE);
+    /* C stack left, as _Py_EnterRecursiveCallTstate checks, so this
+       stack pointer must be above the soft limit */
+    MOV_R_O(REG_TRANSIENT_2, REG_TRANSIENT_1,
+            offsetof(_PyThreadStateImpl, c_stack_soft_limit));
+    CMP_R_R(REG_TRANSIENT_2, REG_X64_RSP);
+    BEGIN_SHORT_COND_JUMP(no_stack, CC_B);
+    /* the limit sys.setrecursionlimit sets isn't reached yet */
+    LEA_R_O(REG_TRANSIENT_1, REG_TRANSIENT_1,
+            offsetof(PyThreadState, py_recursion_remaining));
+    CMP_I8_DA(0, REG_TRANSIENT_1);
+    BEGIN_SHORT_COND_JUMP(too_deep, CC_LE);
+    /* the code is compiled */
+    MOV_R_I(target, (long)entry_point);
+    MOV_R_O(target, target, offsetof(EntryPoint, codebuf));
+    TEST_R_R(target, target);
+    BEGIN_SHORT_COND_JUMP(not_compiled, CC_E);
+    /* then the call is entered, so it counts */
+    MOV_R_O(target, target, offsetof(CodeBufferObject, codestart));
+    SUB_DA_I8(REG_TRANSIENT_1, 1);
+    BEGIN_SHORT_JUMP(entered);
+    END_SHORT_JUMP(not_quiet);
+    END_SHORT_JUMP(monitored);
+    END_SHORT_JUMP(other_code);
+    END_SHORT_JUMP(no_stack);
+    END_SHORT_JUMP(too_deep);
+    END_SHORT_JUMP(not_compiled);
+    XOR_R_R(target, target);
+    END_SHORT_JUMP(entered);
+    END_CODE
+    result = Value_New(RunTime_New(target, false, false));
+    REG_NUMBER(state, target) = result;
+    return result;
 }
 
 Value *

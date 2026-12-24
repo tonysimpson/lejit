@@ -7,6 +7,7 @@
 
 #include "../Objects/pobject.h"
 #include "../dispatcher.h"
+#include "../entrypoint.h"
 #include "../processor.h"
 #include "iencoding.h"
 
@@ -162,6 +163,12 @@ Condition frame_is_current(CompilerState *state, int frame_position);
 /* a call of compiled code that has returned no longer counts towards the
    recursion limit, as in eval_hook.c:leave_compiled_call */
 void count_call_returned(CompilerState *state);
+/* The first half of a direct call of 'function', whose code was 'co', done
+   inline as cimpl_enter_direct would do it for a function with no free
+   variables. Gives the compiled code to call, and the call counts. Gives
+   0 if anything stops that, and then nothing is done. */
+Value *enter_compiled_inline(CompilerState *state, PyFunctionObject *function,
+                             PyCodeObject *co, EntryPoint *entry_point);
 /* the thread's tstate->exc_info, which holds the exception being handled */
 Value *thread_exc_info(CompilerState *state);
 /* the thread state, which C functions called from compiled code would
