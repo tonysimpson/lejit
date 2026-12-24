@@ -259,6 +259,19 @@ def test_true_divide_int_by_zero(run_compiled):
         run_compiled(divide, 5, 0)
 
 
+def test_unary_positive(run_compiled):
+    class Positive:
+        def __pos__(self):
+            return "pos"
+
+    def positive(n, x, b):
+        return [+n, +(n + 1), +x, +b, +Positive()]
+
+    result = run_compiled(positive, 2**30 + 5, -1.5, True, uses=[Positive])
+    assert result == [2**30 + 5, 2**30 + 6, -1.5, 1, "pos"]
+    assert type(result[3]) is int
+
+
 def test_multiply_overflow(run_compiled):
     def multiply(a, b):
         return a * b

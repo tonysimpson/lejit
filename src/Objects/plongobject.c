@@ -165,7 +165,7 @@ RETLONG_PURE(plong_sub_objects, nb_subtract)
 RETLONG(2, plong_mul_objects, nb_multiply)
 RETLONG(2, plong_mod, nb_remainder)
 RETLONG(1, plong_neg_objects, nb_negative)
-RETLONG(1, plong_pos, nb_positive)
+RETLONG(1, plong_pos_objects, nb_positive)
 RETLONG(1, plong_abs_objects, nb_absolute)
 RETLONG(1, plong_invert_objects, nb_invert)
 RETLONG(2, plong_lshift, nb_lshift)
@@ -283,6 +283,14 @@ word_invert(CompilerState *state, Value *a, bool ovf)
     return integer_inv(state, a);
 }
 
+/* +x is x, as a new reference */
+static Value *
+word_pos(CompilerState *state, Value *a, bool ovf)
+{
+    Value_Incref(a);
+    return a;
+}
+
 static Value *
 plong_add(CompilerState *state, Value *v, Value *w)
 {
@@ -387,6 +395,12 @@ plong_true_divide(CompilerState *state, Value *v, Value *w)
         return NULL;
     }
     return plong_true_divide_objects(state, v, w);
+}
+
+static Value *
+plong_pos(CompilerState *state, Value *v)
+{
+    return long_unary_operation(state, v, word_pos, plong_pos_objects);
 }
 
 static Value *

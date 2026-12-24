@@ -22,7 +22,8 @@
 #include <messages.h> /* made by setup.py */
 #include <ipyencoding.h>
 #define Py_BUILD_CORE
-#include <internal/pycore_hashtable.h> /* direct_call_sites */
+#include <internal/pycore_hashtable.h>  /* direct_call_sites */
+#include <internal/pycore_intrinsics.h> /* _PyIntrinsics_UnaryFunctions */
 #include <internal/pycore_lazyimportobject.h>
 /* _PyObject_GetMethod */
 #include <internal/pycore_object.h>
@@ -1989,6 +1990,28 @@ psyco_pycompiler_mainloop(CompilerState *state)
 
             case UNARY_INVERT: {
                 Value *result = PsycoNumber_Invert(state, TOP());
+                if (result == NULL) {
+                    break;
+                }
+                POP_DECREF();
+                PUSH(result);
+                goto fine;
+            }
+
+            case CALL_INTRINSIC_1: {
+                /* +x has metas; the others are rare enough to be called as
+                   CPython calls them, with the thread state */
+                Value *result;
+                if (instr.oparg == INTRINSIC_UNARY_POSITIVE) {
+                    result = PsycoNumber_Positive(state, TOP());
+                }
+                else {
+                    Value *tstate = thread_state(state);
+                    result = psyco_generic_call(
+                        state, _PyIntrinsics_UnaryFunctions[instr.oparg].func,
+                        CfCommonNewRefPyObject, "vv", tstate, TOP());
+                    Value_Decref(tstate, state);
+                }
                 if (result == NULL) {
                     break;
                 }

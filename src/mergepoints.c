@@ -160,6 +160,7 @@ _build_merge_points(PyCodeObject *co, int module)
         case TO_BOOL:
         case UNARY_INVERT:
         case BINARY_OP:
+        case CALL_INTRINSIC_1:
         case COMPARE_OP:
         case IS_OP:
         case CONTAINS_OP:
