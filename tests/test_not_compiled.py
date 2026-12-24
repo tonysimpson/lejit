@@ -28,3 +28,19 @@ assert generator.throw(KeyError) == 2
     command = [sys.executable, "-c", script]
     process = subprocess.run(command, capture_output=True, text=True, timeout=30)
     assert process.returncode == 0, process.stderr
+
+
+def test_code_too_big_to_snapshot_stays_in_ceval():
+    # 1000 locals times about 2000 instructions is past the limit
+    script = """
+import lejit
+names = [f"a{i}" for i in range(1000)]
+exec("def add(" + ", ".join(names) + "):\\n    return " + " + ".join(names))
+for _ in range(3):
+    total = add(*range(1000))
+assert not lejit.is_compiled(add)
+assert total == 499500, total
+"""
+    command = [sys.executable, "-c", script]
+    process = subprocess.run(command, capture_output=True, text=True, timeout=30)
+    assert process.returncode == 0, process.stderr

@@ -236,10 +236,12 @@ assert gc.collect() == 1
 
 # Each local is written for the frame, which makes long code: about 8 KB for
 # a call with 800 locals. Many such functions fill the code buffer, so that
-# one of those calls starts near its end.
+# one of those calls starts near its end. The locals are arguments, so the
+# functions are short enough to compile.
 MANY_LOCALS = """
 names = [f"a{i}" for i in range(800)]
-source = "def many(save):\\n    " + " = ".join(names) + " = None\\n    save()\\n"
+source = "def many(save, " + ", ".join(names) + "):\\n    save()\\n"
+arguments = [None] * len(names)
 functions = []
 for _ in range(200):
     exec(source)
@@ -255,7 +257,7 @@ def save_caller():
     saved.append(sys._getframe(1))
 
 for many in functions:
-    many(save_caller)
+    many(save_caller, *arguments)
 assert lejit.is_compiled(many)
 assert len(saved[-1].f_locals) == 801, len(saved[-1].f_locals)
 """)
@@ -268,7 +270,7 @@ def fail():
 
 for many in functions:
     try:
-        many(fail)
+        many(fail, *arguments)
     except ValueError as e:
         frame = e.__traceback__.tb_next.tb_frame
 assert lejit.is_compiled(many)

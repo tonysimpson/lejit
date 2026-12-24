@@ -116,6 +116,13 @@ _find_merge_points(PyCodeObject *co)
     return report;
 }
 
+/* The compiler snapshots all of a frame's locals and stack at each merge
+   point and promotion, and there can be one at most instructions, so the
+   memory it needs grows as their number times the number of instructions.
+   Bigger code, such as a namedtuple's __new__ of thousands of fields,
+   stays in ceval: 7 of the standard library's 21877 functions do. */
+#define MAX_VALUES_TIMES_INSTRUCTIONS 100000
+
 static PyObject *
 _build_merge_points(PyCodeObject *co, int module)
 {
@@ -135,8 +142,13 @@ _build_merge_points(PyCodeObject *co, int module)
     if (co->co_kwonlyargcount) {
         goto not_ok;
     }
+    long values = co->co_nlocalsplus + co->co_stacksize;
+    long instructions = 0;
     for (pos = 0; pos < size; pos = instr.next) {
         instr = read_instruction(bytecode, pos);
+        if (++instructions * values > MAX_VALUES_TIMES_INSTRUCTIONS) {
+            goto not_ok;
+        }
         switch (instr.opcode) {
         case RESUME:
         case NOT_TAKEN:
