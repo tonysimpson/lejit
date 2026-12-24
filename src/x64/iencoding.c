@@ -655,21 +655,26 @@ Value *
 bint_add_i(CompilerState *state, Value *rt1, long value2, bool unsafe)
 {
     Register reg, dst;
+    bool fits_lea = -2147483648 <= value2 && value2 <= 2147483647;
     extra_assert(is_runtime(rt1->source));
     BEGIN_CODE
+    if (!fits_lea) {
+        /* the add changes the flags, where lea doesn't */
+        NEED_CC();
+    }
     NEED_FREE_REG(dst);
     reg = getreg(rt1->source);
     if (reg == REG_NONE) {
         reg = dst;
         LOAD_REG_FROM(rt1->source, reg);
     }
-    if ((value2 < -2147483648) || (value2 > 2147483647)) {
+    if (fits_lea) {
+        LOAD_REG_FROM_REG_PLUS_IMMED(dst, reg, value2);
+    }
+    else {
         MOV_R_I(REG_TRANSIENT_1, value2);
         ADD_R_R(REG_TRANSIENT_1, reg);
         MOV_R_R(dst, REG_TRANSIENT_1);
-    }
-    else {
-        LOAD_REG_FROM_REG_PLUS_IMMED(dst, reg, value2);
     }
     END_CODE
     return new_runtime_value(
