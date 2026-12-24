@@ -864,6 +864,11 @@ psyco_resume_compile(CompilerState *state, void *extra)
 MachineCode *
 psyco_compile(CompilerState *state, MergePoint *mp, bool continue_compilation)
 {
+    /* values in the flags go to registers first, because the code that moves
+       values into place where code is shared changes the flags */
+    BEGIN_CODE
+    NEED_CC();
+    END_CODE
     Match *cmp = mp == NULL ? NULL : psyco_compatible(state, &mp->versions);
 
     /*psyco_assert_cleared_tmp_marks(&state->values);  -- not needed -- */
