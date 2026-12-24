@@ -16,12 +16,14 @@ SCRIPT = """
 import lejit
 
 try:
-    for _ in range(3):  # later calls reuse the compiled code
-        result = {name}{args}
+    # the first call compiles, and later calls reuse the compiled code
+    results = [repr({name}{args}) for _ in range(3)]
 finally:
     if not lejit.is_compiled({name}):
         raise SystemExit('not compiled')
-print(repr(result))
+if len(set(results)) > 1:
+    raise SystemExit(f'calls differ: {{results}}')
+print(results[-1])
 """
 
 
