@@ -13,13 +13,18 @@ PsycoLong_AsLong(CompilerState *state, Value *v)
 bool
 PsycoLong_AsDouble(CompilerState *state, Value *v, Value **vd)
 {
-    /* XXX implement me */
-    if ((*vd = psyco_generic_call(state, PyLong_AsDouble,
-                                  CfPyErrCheckMinus1 | CfReturnTypeDouble, "v",
-                                  v)) == NULL) {
+    Value *word = PsycoLong_AsWord(state, v);
+    if (word != NULL) {
+        *vd = psyco_generic_call(state, cimpl_fp_from_long,
+                                 CfPure | CfReturnTypeDouble, "v", word);
+        return *vd != NULL;
+    }
+    if (Exception_Occurred(state)) {
         return false;
     }
-    return true;
+    *vd = psyco_generic_call(state, PyLong_AsDouble,
+                             CfPyErrCheckMinus1 | CfReturnTypeDouble, "v", v);
+    return *vd != NULL;
 }
 
 Value *
@@ -188,17 +193,39 @@ long_word(CompilerState *state, Value *v)
     return PsycoLong_AsWord(state, v);
 }
 
+/* As CHECK_BINOP in longobject.c: 1 if both are ints, else 0, so the
+   operation gives NotImplemented at once and the other's slot has it
+   without the int being made into an object; -1 for an error. */
+static int
+both_ints(CompilerState *state, Value *v, Value *w)
+{
+    PyTypeObject *vtp = Psyco_NeedType(state, v);
+    if (vtp == NULL) {
+        return -1;
+    }
+    PyTypeObject *wtp = Psyco_NeedType(state, w);
+    if (wtp == NULL) {
+        return -1;
+    }
+    return PsycoLong_Check(vtp) && PsycoLong_Check(wtp);
+}
+
 /* An int operation done on machine words where it can be, by 'on_words',
    which gives NULL with no exception set if the result doesn't fit a word.
-   Anything else is the object version's, 'on_objects', which is also what
-   the slot of either int is called with, as in binary_op1. */
+   Anything else is the object version's, 'on_objects'. */
 static Value *
 long_operation(CompilerState *state, Value *v, Value *w,
                Value *(*on_words)(CompilerState *, Value *, Value *, bool),
                Value *(*on_objects)(CompilerState *, Value *, Value *))
 {
-    Value *a = long_word(state, v);
-    Value *b = a == NULL ? NULL : long_word(state, w);
+    switch (both_ints(state, v, w)) {
+    case -1:
+        return NULL;
+    case 0:
+        return Value_NotImplemented();
+    }
+    Value *a = PsycoLong_AsWord(state, v);
+    Value *b = a == NULL ? NULL : PsycoLong_AsWord(state, w);
     if (b != NULL) {
         Value *result = on_words(state, a, b, true);
         if (result != NULL) {
@@ -339,8 +366,14 @@ cimpl_long_true_divide(long a, long b)
 static Value *
 plong_true_divide(CompilerState *state, Value *v, Value *w)
 {
-    Value *a = long_word(state, v);
-    Value *b = a == NULL ? NULL : long_word(state, w);
+    switch (both_ints(state, v, w)) {
+    case -1:
+        return NULL;
+    case 0:
+        return Value_NotImplemented();
+    }
+    Value *a = PsycoLong_AsWord(state, v);
+    Value *b = a == NULL ? NULL : PsycoLong_AsWord(state, w);
     if (b != NULL && exact_double(state, a) && exact_double(state, b)) {
         Condition nonzero = integer_non_null(state, b);
         if (nonzero != CC_ERROR && runtime_condition_t(state, nonzero)) {

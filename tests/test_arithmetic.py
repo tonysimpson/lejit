@@ -34,6 +34,33 @@ def test_add_different_types(run_compiled, a, b, expected):
     assert run_compiled(add, a, b) == expected
 
 
+def test_int_operations_leave_other_types_to_their_slots(run_compiled):
+    class Right:
+        def __radd__(self, other):
+            return ("radd", other)
+
+        def __rtruediv__(self, other):
+            return ("rtruediv", other)
+
+    def operations(n):
+        return [(n + 1) * [0], [0] * (n + 1), (n + 1) + Right(), n / Right()]
+
+    assert run_compiled(operations, 2, uses=[Right]) == [
+        [0, 0, 0],
+        [0, 0, 0],
+        ("radd", 3),
+        ("rtruediv", 2),
+    ]
+
+
+def test_int_plus_str_is_a_type_error(run_compiled):
+    def add(n):
+        return (n + 1) + "a"
+
+    with pytest.raises(RuntimeError, match="unsupported operand type"):
+        run_compiled(add, 2)
+
+
 @pytest.mark.parametrize("a, b", [(1.0, 0.0), (1.5, 0), (1, 0.0), (1, 0)])
 def test_divide_by_zero(run_compiled, a, b):
     def divide(a, b):
@@ -256,6 +283,33 @@ def test_int_plus_float(run_compiled, n, expected):
         return n + 1.5
 
     assert run_compiled(add, n) == expected
+
+
+# a word past 53 bits rounds to the nearest double, and a tie to the even
+# one, as PyLong_AsDouble rounds it; doubles near 2**60 are 256 apart
+def test_word_to_float_rounds_to_nearest(run_compiled):
+    def to_float():
+        x = 1
+        for _ in range(60):
+            x = x + x
+        return [
+            int(x + 200 + 0.0) - x,
+            int(x - 200 + 0.0) - x,
+            int(x + 128 + 0.0) - x,
+            int(x + 384 + 0.0) - x,
+        ]
+
+    assert run_compiled(to_float) == [256, -256, 0, 512]
+
+
+def test_float_with_words(run_compiled):
+    def mixed(n):
+        t = 0.0
+        for i in range(n):
+            t = t + i * i * 0.5 - i / 4
+        return t
+
+    assert run_compiled(mixed, 10) == 131.25
 
 
 def test_int_too_large_for_float(run_compiled):

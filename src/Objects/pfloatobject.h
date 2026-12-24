@@ -61,13 +61,9 @@ int psyco_convert_to_double(CompilerState *state, Value *vobj, Value **pv);
 /*Condition float_cmp(CompilerState* state, Value* a1, Value* a2,
   Value* b1, Value* b2, int op);*/
 
-/* Some C implementations made visible for Modules/pmath.c */
-/*
-void
-cimpl_fp_from_long(long value, double* result);
-void
-cimpl_fp_from_float(float value, double* result);
-*/
+/* a machine word as a double, rounded to nearest as PyLong_AsDouble
+   rounds */
+double cimpl_fp_from_long(long value);
 
 #endif /* HAVE_FP_FN_CALLS */
 
