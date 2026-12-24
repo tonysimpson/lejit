@@ -1170,28 +1170,34 @@ cimpl_enter_direct(PyThreadState *tstate, DirectCallSite *site,
    (enter_compiled_inline): a function with no free variables, called from
    a frame with no frame object. Anything else, or anything the inline
    checks stop, is cimpl_enter_direct's. Gives the compiled code to call,
-   or 0 to call it slowly. */
+   or 0 to call it slowly, and sets 'entered' to when it isn't 0, which the
+   inline path has tested already. */
 static Value *
 enter_direct_call(CompilerState *state, DirectCallSite *site, Value *tstate,
-                  Value *args, int count, Value *frame)
+                  Value *args, int count, Value *frame, Condition *entered)
 {
     if (site->code->co_nfreevars == 0 &&
         !runtime_condition_f(state, frame_object_exists(state))) {
         Value *target = enter_compiled_inline(state, site->function,
                                               site->code, site->entry_point);
-        Condition entered = integer_non_null(state, target);
-        if (entered == CC_ERROR) {
+        Condition inline_entered = integer_non_null(state, target);
+        if (inline_entered == CC_ERROR) {
             Value_Decref(target, state);
             return NULL;
         }
-        if (runtime_condition_t(state, entered)) {
+        if (runtime_condition_t(state, inline_entered)) {
+            *entered = CC_ALWAYS_TRUE;
             return target;
         }
         Value_Decref(target, state);
     }
-    return psyco_generic_call(state, cimpl_enter_direct, CfReturnTypePtr,
-                              "vlrlr", tstate, (long)site, args, (long)count,
-                              frame);
+    Value *target =
+        psyco_generic_call(state, cimpl_enter_direct, CfReturnTypePtr, "vlrlr",
+                           tstate, (long)site, args, (long)count, frame);
+    if (target != NULL) {
+        *entered = integer_non_null(state, target);
+    }
+    return target;
 }
 
 /* The second half of a direct call that has returned an error, or whose
@@ -1300,11 +1306,12 @@ direct_call(CompilerState *state, DirectCallSite *site, ValueArray *stack,
     /* passed by their addresses */
     Value *frame = Value_New(RunTime_NewStack(call.frame, false, false));
     Value *args = Value_New(RunTime_NewStack(call.arguments, false, false));
-    Value *target = enter_direct_call(state, site, tstate, args, count, frame);
+    Condition entered;
+    Value *target =
+        enter_direct_call(state, site, tstate, args, count, frame, &entered);
     if (target == NULL) {
         goto done;
     }
-    Condition entered = integer_non_null(state, target);
     if (entered == CC_ERROR) {
         goto done;
     }
