@@ -40,32 +40,33 @@
 /*****************************************************************/
 /***   Meta functions                                          ***/
 
-PyObject *Psyco_Meta_Dict = NULL;
+/* the meta version of each C function, by its address, in a table that
+   never calls Python, so a lookup gives the same answer even when the
+   compiler runs at the C stack limit, where a dict's compare would fail */
+static _Py_hashtable_t *metas;
 
 void
 Psyco_DefineMeta(void *c_function, void *psyco_function)
 {
-    PyObject *key;
-    PyObject *value;
-    if (Psyco_Meta_Dict == NULL) {
-        Psyco_Meta_Dict = PyDict_New();
-        if (Psyco_Meta_Dict == NULL) {
-            return;
+    if (metas == NULL) {
+        metas = _Py_hashtable_new(_Py_hashtable_hash_ptr,
+                                  _Py_hashtable_compare_direct);
+        if (metas == NULL) {
+            OUT_OF_MEMORY();
         }
     }
     if (c_function == NULL) {
-        /* should not occur */
-        return;
+        return; /* a slot the type doesn't have */
     }
-    key = PyLong_FromLong((long)c_function);
-    if (key != NULL) {
-        value = PyLong_FromLong((long)psyco_function);
-        if (value != NULL) {
-            PyDict_SetItem(Psyco_Meta_Dict, key, value);
-            Py_DECREF(value);
-        }
-        Py_DECREF(key);
+    if (_Py_hashtable_set(metas, c_function, psyco_function) < 0) {
+        OUT_OF_MEMORY();
     }
+}
+
+void *
+Psyco_Lookup(void *c_function)
+{
+    return metas == NULL ? NULL : _Py_hashtable_get(metas, c_function);
 }
 
 PyObject *

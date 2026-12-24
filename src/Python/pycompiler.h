@@ -206,28 +206,9 @@ psyco_known_NULL(Value *value)
    from the standard version).
 */
 
-extern PyObject *Psyco_Meta_Dict; /* key is a PyLong holding the
-                                        address of the C function, value is
-                                        a PyLong holding the address
-                                        of the corresponding Psyco function. */
 void Psyco_DefineMeta(void *c_function, void *psyco_function);
-static inline void *
-Psyco_Lookup(void *c_function)
-{
-    PyObject *value;
-    PyObject *key = PyLong_FromLong((long)c_function);
-    if (key == NULL) {
-        OUT_OF_MEMORY();
-    }
-    value = PyDict_GetItem(Psyco_Meta_Dict, key);
-    Py_DECREF(key);
-    if (value != NULL) {
-        return (void *)PyLong_AS_LONG(value);
-    }
-    else {
-        return NULL;
-    }
-}
+/* the meta version of 'c_function', or NULL if it has none */
+void *Psyco_Lookup(void *c_function);
 
 /*** To map the content of a Python module to meta-implementations. ***/
 /* Returns the module object (refcount *incremented*) or NULL if
